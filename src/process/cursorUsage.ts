@@ -12,7 +12,7 @@ import type { CursorAgentBins } from "./cursorAgent";
  *     API      11% used
  *   On-Demand  Disabled
  *
- * The CLI fetches it with its own login, so MirrorMix never handles the credential. It is opened in a hidden
+ * The CLI fetches it with its own login, so MirrorMixCloud never handles the credential. It is opened in a hidden
  * terminal in a folder of its own, asked for /usage, read, and closed again.
  */
 export interface CursorUsage {

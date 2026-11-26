@@ -171,7 +171,7 @@ export function holds(rule: WorkflowCondition, scope: Scope): boolean {
   }
 }
 
-// ---------- What a step needs from the rest of MirrorMix. ----------
+// ---------- What a step needs from the rest of MirrorMixCloud. ----------
 
 export interface AiRequest {
   tool: ToolId;
@@ -302,11 +302,11 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
       .filter((run): run is WorkflowRun => Boolean(run));
   };
 
-  // A run that was going when MirrorMix stopped cannot carry on: its steps' processes went with it.
+  // A run that was going when MirrorMixCloud stopped cannot carry on: its steps' processes went with it.
   for (const run of allRuns()) {
     if (run.status !== "running") continue;
     run.status = "failed";
-    run.error = "MirrorMix 重启，运行中断";
+    run.error = "MirrorMixCloud 重启，运行中断";
     run.endedAt = new Date().toISOString();
     for (const step of run.steps) if (step.status === "running") step.status = "stopped";
     writeJson(runFile(run.id), run);

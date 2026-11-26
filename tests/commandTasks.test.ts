@@ -96,11 +96,11 @@ describe("command tasks", () => {
     expect(fake.handedOff).toEqual([]);
   });
 
-  it("hands the restart of MirrorMix itself to a helper outside its tree", async () => {
+  it("hands the restart of MirrorMixCloud itself to a helper outside its tree", async () => {
     const dir = tempDir();
     const fake = fakeHost();
     const tasks = createCommandTasks(dir, fake.host);
-    const task = tasks.create({ name: "MirrorMix", cwd: dir, command: "npm run dev", kind: "service" });
+    const task = tasks.create({ name: "MirrorMixCloud", cwd: dir, command: "npm run dev", kind: "service" });
     tasks.start(task.id);
     fake.trees.set(4000, { ports: [4789], self: true });
     const answer = await tasks.restart(task.id);
@@ -110,7 +110,7 @@ describe("command tasks", () => {
     expect(answer).toMatchObject({ status: "running", pid: 4000, self: true, ports: [4789] });
   });
 
-  it("keeps tracking a running process after MirrorMix restarts", () => {
+  it("keeps tracking a running process after MirrorMixCloud restarts", () => {
     const dir = tempDir();
     const fake = fakeHost();
     const first = createCommandTasks(dir, fake.host);
@@ -185,7 +185,7 @@ describe("command tasks", () => {
     let newPid = 0;
     for (let i = 0; i < 100 && !newPid; i++) {
       await new Promise((r) => setTimeout(r, 100));
-      // A MirrorMix started after the restart reads the run the helper recorded.
+      // A MirrorMixCloud started after the restart reads the run the helper recorded.
       const seen = createCommandTasks(dir, windowsHost).list()[0];
       if (seen.status === "running" && seen.pid !== oldPid) newPid = seen.pid!;
     }
@@ -199,7 +199,7 @@ describe("command tasks", () => {
   it.runIf(process.platform === "win32")("stops a real long-running command and its children", async () => {
     const dir = tempDir();
     const tasks = createCommandTasks(dir, windowsHost);
-    // Prints its own PID, so the test can check the grandchild ends too, not only the process MirrorMix started.
+    // Prints its own PID, so the test can check the grandchild ends too, not only the process MirrorMixCloud started.
     const task = tasks.create({
       name: "wait",
       cwd: dir,

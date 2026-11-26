@@ -15,7 +15,7 @@ const APP_PATTERNS: Record<ToolId, RegExp[]> = {
   codex: [/[\\/]OpenAI\.Codex_[^"]*[\\/](ChatGPT|Codex)\.exe/i, /[\\/]Programs[\\/]Codex[\\/][^"]*Codex\.exe/i, /Codex\.app[\\/]Contents[\\/]MacOS/i],
   cursor: [/[\\/]cursor[\\/]Cursor\.exe/i, /Cursor\.app[\\/]Contents[\\/]MacOS/i],
   // The app's main process only, whatever it was started with (`--updated` after an update): its helpers carry
-  // `--type=…`, and its command line (MirrorMix's own replies too) runs with `--expose-internals`.
+  // `--type=…`, and its command line (MirrorMixCloud's own replies too) runs with `--expose-internals`.
   deepseek: [/[\\/]DeepSeek Harness\.exe"?(?![\s\S]*--(?:type=|expose-internals))/i, /DeepSeek Harness\.app[\\/]Contents[\\/]MacOS/i],
 };
 
@@ -40,7 +40,7 @@ export function detectTools(processes: ProcessInfo[]): Record<ToolId, ToolStatus
 export interface ToolSettings {
   /** Tools the person chose to show, in display order. */
   tools: ToolId[];
-  /** Sessions pinned in MirrorMix itself (`tool:id`). Kept apart from the tools' own pins, which are never touched. */
+  /** Sessions pinned in MirrorMixCloud itself (`tool:id`). Kept apart from the tools' own pins, which are never touched. */
   pinned: string[];
   /** Interface language; omitted until the person makes an explicit choice. */
   language?: Language;

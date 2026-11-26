@@ -16,7 +16,7 @@ export interface SessionMeta {
   status: SessionStatus;
   sendEnabled: boolean;
   attached: "process" | "claude" | "desktop";
-  /** The desktop app could not take a message, so MirrorMix resumed the session in its own Claude Code. */
+  /** The desktop app could not take a message, so MirrorMixCloud resumed the session in its own Claude Code. */
   takenOver?: boolean;
   /** The terminal is asking whether to trust the session folder. */
   question?: "trust";

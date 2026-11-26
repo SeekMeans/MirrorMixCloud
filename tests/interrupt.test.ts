@@ -26,7 +26,7 @@ function fixture() {
 }
 
 describe("stopping a reply from the page", () => {
-  it("presses Esc in MirrorMix's own terminal", async () => {
+  it("presses Esc in MirrorMixCloud's own terminal", async () => {
     const f = fixture();
     const writes: string[] = [];
     const spawn = vi.fn((_spec: LaunchRequest) => ({ pid: 1, write: (data: string) => void writes.push(data), resize() {}, kill() {}, onData() {}, onExit() {} }));

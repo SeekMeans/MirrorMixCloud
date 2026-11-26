@@ -21,6 +21,10 @@ interface Entry {
 
 export interface LoginSessions {
   has(token: string): boolean;
+  /** Who a valid sign-in belongs to ("access" for the access password, "user:<slug>" for a user), or null. */
+  user(token: string): string | null;
+  /** Signs one person out everywhere: their password changed, or they were removed. */
+  dropUser(username: string): void;
   add(token: string, username: string): void;
   delete(token: string): void;
   /** Pushes a valid sign-in's end out to a full lifetime from now. True when it moved (send the cookie again). */
@@ -83,6 +87,24 @@ export function createLoginSessions(file?: string, now: () => number = Date.now)
       entries.delete(hash(token));
       save();
       return false;
+    },
+    user(token) {
+      const entry = entries.get(hash(token));
+      if (!entry) return null;
+      if (entry.expiresAt > now()) return entry.username;
+      entries.delete(hash(token));
+      save();
+      return null;
+    },
+    dropUser(username) {
+      let changed = false;
+      for (const [key, entry] of entries) {
+        if (entry.username === username) {
+          entries.delete(key);
+          changed = true;
+        }
+      }
+      if (changed) save();
     },
     add(token, username) {
       prune();

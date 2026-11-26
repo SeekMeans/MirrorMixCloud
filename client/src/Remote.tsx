@@ -30,7 +30,7 @@ function errorText(failure: Failure | undefined): string {
   if (code === "bad_access_password") return tr(`访问密码至少 ${ACCESS_MIN} 位。`, `The access password needs at least ${ACCESS_MIN} characters.`);
   if (code === "access_password_required") return tr("开启外网访问前要先设置访问密码。", "Set an access password before turning on remote access.");
   if (code === "api_unreachable") return tr("连不上地址服务器，稍后再试。", "Cannot reach the address server. Try again later.");
-  return tr("没有完成。确认 MirrorMix 还在运行，再试一次。", "Not done. Check that MirrorMix is still running and try again.");
+  return tr("没有完成。确认 MirrorMixCloud 还在运行，再试一次。", "Not done. Check that MirrorMixCloud is still running and try again.");
 }
 
 /** The image DNSMgr sends is WeChat's: JPEG as a rule, PNG in local testing. */
@@ -86,7 +86,7 @@ function SlugField({
  * Settings for reaching this PC from outside through the shared server.
  * 绑定: an approved address is bound to this PC by its subdomain, which gives it the connection token.
  * 申请: a subdomain goes to DNSMgr for review; the 申请记录 below follow it until approved.
- * 绑定微信 shows a mini program code: whoever scans it opens this PC from the MirrorMix mini program.
+ * 绑定微信 shows a mini program code: whoever scans it opens this PC from the MirrorMixCloud mini program.
  */
 export function RemotePanel() {
   const [view, setView] = useState<RemoteView | null>(null);
@@ -122,7 +122,7 @@ export function RemotePanel() {
   const [copiedSlug, setCopiedSlug] = useState("");
 
   const load = useCallback(async () => {
-    const unreadable = tr("读不到外网访问的设置。确认 MirrorMix 还在运行。", "Cannot read the remote access settings. Check that MirrorMix is still running.");
+    const unreadable = tr("读不到外网访问的设置。确认 MirrorMixCloud 还在运行。", "Cannot read the remote access settings. Check that MirrorMixCloud is still running.");
     try {
       setView(await api.remote());
       // Read again after a restart: the warning from the missed read no longer holds.
@@ -375,8 +375,8 @@ export function RemotePanel() {
         {!view.enabled && !enableAfterAccess && (
           <p className="remote-message">
             {tr(
-              `打开后用域名标识和连接口令绑定这台电脑，就能从外网打开 子域名.${domain}。还没有地址的，在下面申请。MirrorMix 会在后台运行 frpc，退出时一起停止。`,
-              `Once on, bind this computer with its subdomain and connection token, and open it at subdomain.${domain} from outside. No address yet? Apply below. MirrorMix runs frpc in the background and stops it when it exits.`,
+              `打开后用域名标识和连接口令绑定这台电脑，就能从外网打开 子域名.${domain}。还没有地址的，在下面申请。MirrorMixCloud 会在后台运行 frpc，退出时一起停止。`,
+              `Once on, bind this computer with its subdomain and connection token, and open it at subdomain.${domain} from outside. No address yet? Apply below. MirrorMixCloud runs frpc in the background and stops it when it exits.`,
             )}
           </p>
         )}
@@ -554,7 +554,7 @@ export function RemotePanel() {
                   <span className="remote-wechat-state">
                     {bindingInfo.wechat
                       ? tr(`已绑定微信${bindingInfo.nickname ? `：${bindingInfo.nickname}` : ""}`, `Bound to WeChat${bindingInfo.nickname ? `: ${bindingInfo.nickname}` : ""}`)
-                      : tr("还没绑定微信。绑定后，用微信打开 MirrorMix 小程序就直接进这台电脑。", "Not bound yet. Once bound, the MirrorMix mini program opens this computer.")}
+                      : tr("还没绑定微信。绑定后，用微信打开 MirrorMixCloud 小程序就直接进这台电脑。", "Not bound yet. Once bound, the MirrorMixCloud mini program opens this computer.")}
                   </span>
                 </div>
               </>
@@ -625,7 +625,7 @@ export function RemotePanel() {
                         </button>
                         <p className="remote-keep">
                           {tr(
-                            "请妥善保管连接口令：换电脑、重装 MirrorMix 后要用域名标识和它重新绑定。不要发给别人，拿到它的人能把这个地址绑到自己电脑上。",
+                            "请妥善保管连接口令：换电脑、重装 MirrorMixCloud 后要用域名标识和它重新绑定。不要发给别人，拿到它的人能把这个地址绑到自己电脑上。",
                             "Keep this token safe: you need it with the subdomain to bind again on another computer or after reinstalling. Do not share it; whoever has it can bind this address to their computer.",
                           )}
                         </p>
@@ -734,7 +734,7 @@ function BindDialog({ view, onView, onClose }: { view: RemoteView; onView: (view
             <CloseIcon />
           </button>
         </header>
-        <p>{tr("绑定后，用这个微信打开 MirrorMix 小程序就直接进入这台电脑。管理员也会看到你的微信头像和昵称。", "Once bound, opening the MirrorMix mini program with this WeChat goes straight to this computer. The administrator sees the avatar and nickname.")}</p>
+        <p>{tr("绑定后，用这个微信打开 MirrorMixCloud 小程序就直接进入这台电脑。管理员也会看到你的微信头像和昵称。", "Once bound, opening the MirrorMixCloud mini program with this WeChat goes straight to this computer. The administrator sees the avatar and nickname.")}</p>
         {(done || loading || code) && (
           <div className={`remote-bind-code${expired ? " is-expired" : ""}`}>
             {done ? (

@@ -40,13 +40,13 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
           </li>
           <li>For a conversation open in the Claude desktop app, messages are written into the app, so both sides see them.</li>
           <li>
-            When the computer is <strong>locked</strong>, the desktop app cannot be typed into, so MirrorMix switches route: it writes into the running Claude process first, and if that fails, takes over the conversation with its own Claude; the input box says MirrorMix has taken over. Reopen the conversation in the desktop app to see what was added meanwhile, and do not send from the app at the same time.
+            When the computer is <strong>locked</strong>, the desktop app cannot be typed into, so MirrorMixCloud switches route: it writes into the running Claude process first, and if that fails, takes over the conversation with its own Claude; the input box says MirrorMixCloud has taken over. Reopen the conversation in the desktop app to see what was added meanwhile, and do not send from the app at the same time.
           </li>
           <li>
             Cursor messages still go into the Cursor window while locked. A minimized window is fine: while locked it is restored in the background, sent, and minimized again; while unlocked the window is not pulled in front of you and Cursor&apos;s command line replies instead. If Cursor is on its settings page, that is closed first. Only when the window cannot send does Cursor&apos;s command line reply, which needs agent login run once in a terminal on the computer.
           </li>
           <li>
-            When the Codex desktop app is open and has the conversation, messages go into the Codex window. While locked they go to Codex&apos;s background service; when the app is closed or cannot send, MirrorMix&apos;s own Codex replies, and you reopen the conversation in Codex to see it.
+            When the Codex desktop app is open and has the conversation, messages go into the Codex window. While locked they go to Codex&apos;s background service; when the app is closed or cannot send, MirrorMixCloud&apos;s own Codex replies, and you reopen the conversation in Codex to see it.
           </li>
         </ul>
       </Topic>
@@ -55,7 +55,7 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
         <ul>
           <li>In a tool&apos;s list, click the + to the right of a folder.</li>
           <li>
-            A new Claude conversation is created when you send the first message. If the Claude desktop app is open, unlocked and lists that folder, it is created there and shows in the app&apos;s list, and the app switches to it. Otherwise MirrorMix&apos;s own Claude creates it and it shows only on this page.
+            A new Claude conversation is created when you send the first message. If the Claude desktop app is open, unlocked and lists that folder, it is created there and shows in the app&apos;s list, and the app switches to it. Otherwise MirrorMixCloud&apos;s own Claude creates it and it shows only on this page.
           </li>
           <li>
             The first time Claude or Codex runs from the command line in a folder, it asks <strong>whether to trust the folder</strong>. Click Trust and continue on the page; it will not ask again.
@@ -73,7 +73,7 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
           <li>Shortcuts keeps commands you use often, run with one click.</li>
           <li>Services detects or lets you set the project&apos;s start commands. Each service runs in its own terminal tab and can be stopped or restarted on its own.</li>
           <li>On a phone, type the whole line in the box below and tap Run; Tab, ↑, ↓, Ctrl+C and Esc are next to it.</li>
-          <li>Terminals end when MirrorMix restarts.</li>
+          <li>Terminals end when MirrorMixCloud restarts.</li>
         </ul>
       </Topic>
 
@@ -93,7 +93,7 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
             Add hosts under Hosts: address, port, user name, and a sign-in method of password, key, identity or SSH Agent. Import ~/.ssh/config brings in existing hosts and keys at once. Hosts can go into (nested) groups and get tags and colours; search names, addresses, users and tags at the top.
           </li>
           <li>
-            Click a host card to connect, which adds a terminal tab; a host can have several. Closing the page or switching to a phone leaves the terminal running in MirrorMix, and it carries on when you come back. Snippets above the terminal types common commands in one click, and SFTP opens the host&apos;s files.
+            Click a host card to connect, which adds a terminal tab; a host can have several. Closing the page or switching to a phone leaves the terminal running in MirrorMixCloud, and it carries on when you come back. Snippets above the terminal types common commands in one click, and SFTP opens the host&apos;s files.
           </li>
           <li>
             The first connection shows the server&apos;s <strong>host key fingerprint</strong>; check it, then click Trust and connect. Unconfirmed hosts have a shield icon by their name. If the fingerprint later changes, you get a red warning: the server may have been reinstalled, or someone may be impersonating it.
@@ -140,14 +140,14 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
             <strong>Cursor</strong>: billed monthly, so it shows how much of <strong>this month&apos;s allowance</strong> is used; hover to see the plan, Auto and API usage and the reset day. It comes from /usage in Cursor&apos;s command line, read every 15 minutes, which needs agent login run once in a terminal on the computer.
           </li>
           <li>
-            <strong>Claude</strong>: shows the <strong>5-hour limit</strong>, read from the Claude desktop app&apos;s usage panel. Opening that panel brings the Claude window to the front, so MirrorMix reads it only while the computer is locked (once a minute, closing it right after); while you are at the computer it keeps the last reading, and after 5 hours without one it shows the weekly limit. To keep it live while you are at the computer, you can have Claude&apos;s status line hand the data to MirrorMix (optional):
+            <strong>Claude</strong>: shows the <strong>5-hour limit</strong>, read from the Claude desktop app&apos;s usage panel. Opening that panel brings the Claude window to the front, so MirrorMixCloud reads it only while the computer is locked (once a minute, closing it right after); while you are at the computer it keeps the last reading, and after 5 hours without one it shows the weekly limit. To keep it live while you are at the computer, you can have Claude&apos;s status line hand the data to MirrorMixCloud (optional):
             <ol>
               <li>
                 Open <code>%USERPROFILE%\.claude\settings.json</code> and add this inside the outermost braces:
                 <pre>{statusLine}</pre>
-                Change the path to where MirrorMix is on your computer; replace any existing statusLine.
+                Change the path to where MirrorMixCloud is on your computer; replace any existing statusLine.
               </li>
-              <li>From then on, using Claude from the command line (including conversations MirrorMix starts) updates the 5-hour limit here.</li>
+              <li>From then on, using Claude from the command line (including conversations MirrorMixCloud starts) updates the 5-hour limit here.</li>
             </ol>
             Conversations in the Claude desktop app do not run the status line, so with only the desktop app this figure does not change.
           </li>
@@ -156,9 +156,9 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
 
       <Topic title="Remote access">
         <ul>
-          <li>Request an address in the MirrorMix mini program first. Once approved, it shows the subdomain and connection token.</li>
+          <li>Request an address in the MirrorMixCloud mini program first. Once approved, it shows the subdomain and connection token.</li>
           <li>Turn on the switch in Settings → General → Remote access, fill in both, save, then visit https://subdomain.mm.seekmeans.cn.</li>
-          <li>frpc.exe is built into MirrorMix and runs by itself while remote access is on; there is nothing to download or set.</li>
+          <li>frpc.exe is built into MirrorMixCloud and runs by itself while remote access is on; there is nothing to download or set.</li>
           <li>Remote sign-in uses this computer&apos;s Windows account and password.</li>
         </ul>
       </Topic>
@@ -169,11 +169,11 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
           <dd>Read the note above the input box first. While locked the route switches by itself; if it says this turn is still going, wait for it or send to queue.</dd>
           <dt>A conversation shows &quot;Process exited&quot; right after opening</dt>
           <dd>The red note has the program&apos;s last output. Usually the CLI is not installed or not signed in; run claude or codex once in a terminal on the computer.</dd>
-          <dt>A preview opens to &quot;open it from MirrorMix&quot;</dt>
-          <dd>A preview link works once and for one minute. Go back to MirrorMix and click the globe again.</dd>
+          <dt>A preview opens to &quot;open it from MirrorMixCloud&quot;</dt>
+          <dd>A preview link works once and for one minute. Go back to MirrorMixCloud and click the globe again.</dd>
           <dt>A code change did not take effect</dt>
           <dd>
-            Started with npm run dev, changes apply by themselves: page changes refresh directly, and server changes restart MirrorMix, which ends open terminals and taken-over conversations. Started with npm start, nothing updates by itself; press Ctrl+C and start it again.
+            Started with npm run dev, changes apply by themselves: page changes refresh directly, and server changes restart MirrorMixCloud, which ends open terminals and taken-over conversations. Started with npm start, nothing updates by itself; press Ctrl+C and start it again.
           </dd>
         </dl>
       </Topic>

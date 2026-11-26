@@ -68,7 +68,7 @@ describe("the file browser's view of a workspace", () => {
     expect(insideFolder(work, "leak.txt")).toBeNull();
   });
 
-  it("serves a file in a sandbox, so a page in the workspace cannot run on MirrorMix's address", async () => {
+  it("serves a file in a sandbox, so a page in the workspace cannot run on MirrorMixCloud's address", async () => {
     const { work } = workspace();
     const { response, sent, done } = fakeResponse();
     expect(sendFolderFile(work, "page.html", false, response)).toBe(true);

@@ -25,7 +25,7 @@ type PickedPort = { port: number; name?: string };
 /**
  * The browser button of the session tools. It lists what this project folder keeps for previewing, shared by every
  * session in the folder: HTML files (added from the file browser's preview) and local services by name and port
- * (added here). Picking one opens it in a new tab through MirrorMix, so it works from a phone and the tunnel too.
+ * (added here). Picking one opens it in a new tab through MirrorMixCloud, so it works from a phone and the tunnel too.
  */
 export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
   const [open, setOpen] = useState(false);
@@ -98,8 +98,8 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
       const code = (failure as { code?: string }).code;
       setError(
         code === "picks_bad_port"
-          ? tr("这个端口不能预览：要在 1024 到 65535 之间，且不是 MirrorMix 自己的端口。", "This port cannot be previewed: it must be between 1024 and 65535 and not MirrorMix's own.")
-          : tr("没有保存。确认 MirrorMix 还在运行。", "Not saved. Check that MirrorMix is still running."),
+          ? tr("这个端口不能预览：要在 1024 到 65535 之间，且不是 MirrorMixCloud 自己的端口。", "This port cannot be previewed: it must be between 1024 and 65535 and not MirrorMixCloud's own.")
+          : tr("没有保存。确认 MirrorMixCloud 还在运行。", "Not saved. Check that MirrorMixCloud is still running."),
       );
       return false;
     } finally {
@@ -129,10 +129,10 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
         code === "preview_unavailable"
           ? tr("外网访问下的预览地址还没准备好。确认外网访问已开启，子域名不超过 55 个字符。", "The remote preview address is not ready yet. Check that remote access is on and the subdomain is at most 55 characters.")
           : code === "bad_port"
-            ? tr("这个端口不能预览。端口要在 1024 到 65535 之间，且不是 MirrorMix 自己的端口。", "This port cannot be previewed. It must be between 1024 and 65535 and not MirrorMix's own.")
+            ? tr("这个端口不能预览。端口要在 1024 到 65535 之间，且不是 MirrorMixCloud 自己的端口。", "This port cannot be previewed. It must be between 1024 and 65535 and not MirrorMixCloud's own.")
             : code === "no_file"
               ? tr("找不到这个文件，它可能被移走或改名了。", "The file was not found; it may have been moved or renamed.")
-              : tr("没有打开预览。确认 MirrorMix 还在运行。", "The preview did not open. Check that MirrorMix is still running."),
+              : tr("没有打开预览。确认 MirrorMixCloud 还在运行。", "The preview did not open. Check that MirrorMixCloud is still running."),
       );
     } finally {
       setOpening(null);
@@ -204,7 +204,7 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
           <div className="preview-body">
           {loadFailed ? (
             <p className="preview-empty">
-              {tr("没有读到这个项目的浏览器列表。确认 MirrorMix 还在运行。", "Could not load this project's browser list. Check that MirrorMix is still running.")}
+              {tr("没有读到这个项目的浏览器列表。确认 MirrorMixCloud 还在运行。", "Could not load this project's browser list. Check that MirrorMixCloud is still running.")}
               <button type="button" className="link-button" onClick={() => void refresh()}>
                 {tr("重试", "Retry")}
               </button>

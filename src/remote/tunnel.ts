@@ -6,7 +6,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 
 /**
- * Reaching this desk from outside: MirrorMix runs frpc, which keeps a tunnel open to the frps on your server.
+ * Reaching this desk from outside: MirrorMixCloud runs frpc, which keeps a tunnel open to the frps on your server.
  * Your server's nginx answers https://<subdomain>.<domain> and hands the traffic to frps, which passes it down
  * the tunnel to 127.0.0.1 here. Several PCs can share one server, each under its own subdomain.
  */
@@ -47,6 +47,19 @@ export interface RemoteApplication {
   hasToken?: boolean;
   /** Approved, but binding it to this PC did not work (another PC is connected to it, for one). */
   bindError?: string;
+  /** Applied for one of 用户管理's users: never bound as this PC's own address, connected alongside it instead. */
+  forUser?: boolean;
+}
+
+/** A 用户管理 user's address: how its application stands, and its own frpc. */
+export interface UserAddress {
+  url: string;
+  application: ApplicationStatus | "none";
+  /** Why the application was turned down. */
+  message: string;
+  state: RemoteState;
+  /** Why it is not connected. */
+  stateMessage: string;
 }
 
 /** A record as kept on disk: the key this PC applied with and the token it got, both encrypted. Never sent to the page. */
@@ -86,7 +99,7 @@ export interface RemoteStatus {
   message: string;
   /** The address to open from outside, once a domain and subdomain are set. */
   url: string;
-  /** When MirrorMix tries again on its own (ms since 1970), while it is not connected and a retry is waiting. */
+  /** When MirrorMixCloud tries again on its own (ms since 1970), while it is not connected and a retry is waiting. */
   retryAt?: number;
 }
 
@@ -173,15 +186,15 @@ export interface FrpcProcess {
 export interface TunnelDeps {
   /** Folder for remote.json and frpc's short-lived config. */
   dir: string;
-  /** The port MirrorMix listens on here. */
+  /** The port MirrorMixCloud listens on here. */
   localPort: number;
-  /** MirrorMix's preview listener, published on <subdomain>-preview when given. */
+  /** MirrorMixCloud's preview listener, published on <subdomain>-preview when given. */
   previewPort?: number;
   /** The shared server. Defaults to DEFAULT_SERVER. */
   server?: RemoteServer;
   /** Shown on the page as where the server settings live. */
   configFile?: string;
-  /** The frpc.exe shipped with MirrorMix and launched for this tunnel. */
+  /** The frpc.exe shipped with MirrorMixCloud and launched for this tunnel. */
   bundledFrpc?: string;
   spawn?: (file: string, args: string[], env: Record<string, string>) => FrpcProcess;
   seal?: (secret: string) => string;
@@ -271,7 +284,7 @@ function tomlString(value: string): string {
   return JSON.stringify(value);
 }
 
-/** The subdomain local web pages are shown on, next to MirrorMix's own. Null when the name would be too long. */
+/** The subdomain local web pages are shown on, next to MirrorMixCloud's own. Null when the name would be too long. */
 export function previewSubdomain(subdomain: string): string | null {
   const name = `${subdomain}-preview`;
   return subdomain && name.length <= 63 ? name : null;
@@ -304,7 +317,7 @@ export function frpcConfig(config: RemoteConfig & Omit<RemoteServer, "api">, loc
     `localPort = ${localPort}`,
     `subdomain = ${tomlString(config.subdomain)}`,
     ``,
-    // Pages running on this PC (a dev server), relayed by MirrorMix's preview listener at the root of their own address.
+    // Pages running on this PC (a dev server), relayed by MirrorMixCloud's preview listener at the root of their own address.
     ...(preview
       ? [
           `[[proxies]]`,
@@ -335,7 +348,7 @@ export function readFrpcLine(line: string): { state: RemoteState; message: strin
   if (/proxy \[[^\]]*\] already exists/i.test(text)) {
     return {
       state: "error",
-      message: "这个子域名正被另一条连接占用：可能是另一台电脑上的 MirrorMix 也用了这个子域名，也可能是服务器上还挂着一条没断开的旧连接。关掉另一台电脑的外网访问，或者等几分钟，这里会自动连上；一直不行就重启服务器上的 frps。",
+      message: "这个子域名正被另一条连接占用：可能是另一台电脑上的 MirrorMixCloud 也用了这个子域名，也可能是服务器上还挂着一条没断开的旧连接。关掉另一台电脑的外网访问，或者等几分钟，这里会自动连上；一直不行就重启服务器上的 frps。",
     };
   }
   if (/subdomain/i.test(text) && /(used|exist|conflict)/i.test(text)) {
@@ -415,8 +428,15 @@ export interface Tunnel {
   hasAccessPassword(): boolean;
   /** Whether this is the access password. False while none is set. */
   checkAccess(password: string): boolean;
-  /** Applies to DNSMgr for <subdomain>.<domain>; the subdomain is the one key. The application shows in this PC's records. */
-  apply(subdomain: string): Promise<RemoteView>;
+  /**
+   * Applies to DNSMgr for <subdomain>.<domain>; the subdomain is the one key. The application shows in this PC's records.
+   * `forUser`: the address is a 用户管理 user's, connected next to this PC's own once approved, never bound in its place.
+   */
+  apply(subdomain: string, options?: { forUser?: boolean }): Promise<RemoteView>;
+  /** The users whose approved addresses are connected too, each by an frpc of its own, while remote access is on. */
+  setUsers?(slugs: string[]): void;
+  /** Each user's address, by slug. */
+  userAddresses?(): Record<string, UserAddress>;
   /** Binds this PC to an approved address with its subdomain and connection token; DNSMgr refuses while another PC is connected to it. */
   bind(subdomain: string, token: string): Promise<RemoteView>;
   /** Asks DNSMgr how the applications under review and this PC's address stand now. */
@@ -543,7 +563,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     }
     const binary = frpcBinary();
     if (!binary) {
-      setStatus("error", "MirrorMix 自带的 frpc.exe 不存在。请重新安装 MirrorMix。");
+      setStatus("error", "MirrorMixCloud 自带的 frpc.exe 不存在。请重新安装 MirrorMixCloud。");
       return;
     }
     let token: string;
@@ -710,10 +730,12 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     }
   };
 
-  /** Keeps a record of an application, newest first, one per subdomain, at most 20. */
+  /** Keeps a record of an application, newest first, one per subdomain, at most 20 besides the users' own. */
   const keepRecord = (record: StoredApplication) => {
     const others = records().filter((item) => item.slug !== record.slug);
-    stored = { ...stored, applications: [record, ...others].slice(0, 20) };
+    const all = [record, ...others];
+    let kept = 0;
+    stored = { ...stored, applications: all.filter((item) => item.forUser || ++kept <= 20) };
   };
 
   const setRecord = (slug: string, change: Partial<StoredApplication>) => {
@@ -807,13 +829,14 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
             ...(state !== "ready" ? { sealedToken: undefined } : {}),
           });
           const kept = token || opened(records().find((item) => item.slug === record.slug)?.sealedToken);
-          if (state === "ready" && kept && !bound()) {
+          if (state === "ready" && kept && !bound() && !record.forUser) {
             const refused = await bindNow(record.slug, kept, mine);
             if (dropped()) return view();
             setRecord(record.slug, refused ? { bindError: refused } : { bindError: undefined });
           }
         }
         save();
+        syncUsers();
         // This PC's address: the WeChat account bound to it, and whether the token still works.
         const token = currentToken();
         if (bound() && token) {
@@ -843,7 +866,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     void refresh().catch(() => undefined);
   };
 
-  const apply = (subdomain: string): Promise<RemoteView> =>
+  const apply = (subdomain: string, applyOptions: { forUser?: boolean } = {}): Promise<RemoteView> =>
     serial(async () => {
       const mine = epoch;
       const slug = cleanSlug(subdomain);
@@ -864,10 +887,18 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
         throw new RemoteError(text(answer.body.error) || "apply_failed", text(answer.body.message));
       }
       const state = (["pending", "ready", "rejected"] as const).find((value) => value === answer.body.status) ?? "pending";
-      keepRecord({ slug, status: state, message: "", submittedAt: Date.now(), checkedAt: Date.now(), sealedKey: seal(key) });
+      keepRecord({
+        slug,
+        status: state,
+        message: "",
+        submittedAt: Date.now(),
+        checkedAt: Date.now(),
+        sealedKey: seal(key),
+        ...(applyOptions.forUser ? { forUser: true } : {}),
+      });
       apiError = "";
       save();
-      if (stored.enabled && !bound()) start();
+      if (stored.enabled && !bound() && !applyOptions.forUser) start();
       schedulePoll();
       return view();
     });
@@ -928,6 +959,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     apiError = "";
     save();
     setStatus("off");
+    syncUsers();
     return view();
   };
 
@@ -972,11 +1004,147 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     } else {
       status = { ...status, url: urlOf(stored) };
     }
+    syncUsers();
     return view();
   };
 
+  // ---- 用户管理: each user's approved address, connected by an frpc of its own ----
+
+  interface UserRun {
+    proc: FrpcProcess | null;
+    token: string;
+    state: RemoteState;
+    message: string;
+    retry: NodeJS.Timeout | null;
+    attempts: number;
+    generation: number;
+    forget: (() => void) | null;
+  }
+  let userSlugs: string[] = [];
+  const userRuns = new Map<string, UserRun>();
+  let userRunCount = 0;
+
+  const userRecord = (slug: string) => records().find((item) => item.slug === slug && item.forUser);
+
+  const stopUser = (slug: string) => {
+    const run = userRuns.get(slug);
+    if (!run) return;
+    run.generation += 1;
+    if (run.retry) clearTimeout(run.retry);
+    run.forget?.();
+    try {
+      run.proc?.kill();
+    } catch {
+      /* already gone */
+    }
+    userRuns.delete(slug);
+  };
+
+  const launchUser = (slug: string, run: UserRun) => {
+    const binary = frpcBinary();
+    if (!binary) {
+      run.state = "error";
+      run.message = "MirrorMixCloud 自带的 frpc.exe 不存在。";
+      return;
+    }
+    if (!existsSync(deps.dir)) mkdirSync(deps.dir, { recursive: true });
+    const mine = ++run.generation;
+    const runFile = path.join(deps.dir, `frpc-run-${process.pid}-u${++userRunCount}.toml`);
+    writeFileSync(runFile, frpcConfig({ enabled: true, subdomain: slug, ...frpsServer() }, deps.localPort, run.token), { mode: 0o600 });
+    let removed = false;
+    const forget = () => {
+      if (removed) return;
+      removed = true;
+      clearTimeout(timer);
+      removeFile(runFile);
+    };
+    const timer = setTimeout(forget, 15_000);
+    run.forget = forget;
+    run.state = "starting";
+    run.message = "";
+    const again = () => {
+      if (run.retry || mine !== run.generation) return;
+      const wait = retryMs(run.attempts);
+      run.attempts += 1;
+      run.retry = setTimeout(() => {
+        run.retry = null;
+        if (mine === run.generation && userRuns.get(slug) === run) launchUser(slug, run);
+      }, wait);
+    };
+    try {
+      run.proc = spawn(binary, ["-c", runFile], {});
+    } catch {
+      forget();
+      run.state = "error";
+      run.message = "frpc 没有启动。";
+      again();
+      return;
+    }
+    run.proc.onLine((line) => {
+      forget();
+      if (mine !== run.generation) return;
+      const change = readFrpcLine(line);
+      if (!change) return;
+      if (change.state === "connected") run.attempts = 0;
+      if (change.state === "starting" && run.state === "connected") return;
+      run.state = change.state;
+      run.message = change.message;
+      if (change.state === "error") again();
+    });
+    run.proc.onExit(() => {
+      forget();
+      if (mine !== run.generation) return;
+      run.proc = null;
+      if (run.state !== "error") {
+        run.state = "error";
+        run.message = "frpc 退出了，正在重新连接。";
+      }
+      again();
+    });
+  };
+
+  /** Starts an frpc for each user with an approved address while remote access is on; stops the rest. */
+  function syncUsers() {
+    const want = new Map<string, string>();
+    if (stored.enabled && !disposed) {
+      for (const slug of userSlugs) {
+        const record = userRecord(slug);
+        const token = record?.status === "ready" ? opened(record.sealedToken) : null;
+        if (token) want.set(slug, token);
+      }
+    }
+    for (const [slug, run] of userRuns) if (want.get(slug) !== run.token) stopUser(slug);
+    for (const [slug, token] of want) {
+      if (userRuns.has(slug)) continue;
+      const run: UserRun = { proc: null, token, state: "starting", message: "", retry: null, attempts: 0, generation: 0, forget: null };
+      userRuns.set(slug, run);
+      launchUser(slug, run);
+    }
+  }
+
+  const setUsers = (slugs: string[]) => {
+    userSlugs = [...new Set(slugs.filter((slug) => SUBDOMAIN.test(slug)))];
+    syncUsers();
+  };
+
+  const userAddresses = (): Record<string, UserAddress> => {
+    const result: Record<string, UserAddress> = {};
+    for (const slug of new Set([...userSlugs, ...records().filter((item) => item.forUser).map((item) => item.slug)])) {
+      const record = userRecord(slug);
+      const run = userRuns.get(slug);
+      result[slug] = {
+        url: publicUrl(slug, shared.domain),
+        application: record?.status ?? "none",
+        message: record?.message ?? "",
+        state: run ? run.state : "off",
+        stateMessage: run ? run.message : record?.status === "ready" && !stored.enabled ? "外网访问没有开启，开启后会自动连上。" : "",
+      };
+    }
+    return result;
+  };
+
   if (stored.enabled) start();
-  // Catch up with DNSMgr once at startup: approved while MirrorMix was closed, a token reset, a WeChat account bound.
+  // Catch up with DNSMgr once at startup: approved while MirrorMixCloud was closed, a token reset, a WeChat account bound.
   if (records().some((record) => record.status === "pending") || (stored.subdomain && stored.sealedToken)) {
     poll = setTimeout(() => void refresh().catch(() => undefined), 1_000);
     poll.unref?.();
@@ -991,6 +1159,8 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     bind,
     refresh,
     bindCode,
+    setUsers,
+    userAddresses,
     origin: () => (stored.enabled ? urlOf(stored) || null : null),
     previewOrigin: () => {
       const name = stored.enabled && deps.previewPort ? previewSubdomain(stored.subdomain) : null;
@@ -1011,6 +1181,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       if (poll) clearTimeout(poll);
       poll = null;
       stop();
+      for (const slug of [...userRuns.keys()]) stopUser(slug);
     },
   };
 }

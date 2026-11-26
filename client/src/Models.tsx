@@ -169,7 +169,7 @@ export function ModelManager() {
       const result = await api.testModel(model.id);
       putCheck(model.id, result.ok ? { ok: true, ms: result.ms, reply: result.reply, at: Date.now() } : { ok: false, message: result.message, at: Date.now() });
     } catch {
-      putCheck(model.id, { ok: false, message: "测试请求没有发到 MirrorMix，检查一下网络", at: Date.now() });
+      putCheck(model.id, { ok: false, message: "测试请求没有发到 MirrorMixCloud，检查一下网络", at: Date.now() });
     }
   };
 
@@ -331,7 +331,7 @@ export function ModelManager() {
 
         <section className={`model-line is-${lamp}`} aria-live="polite">
           <div className="model-line-path">
-            <span className="model-line-end">MirrorMix</span>
+            <span className="model-line-end">MirrorMixCloud</span>
             <span className="model-line-wire" aria-hidden="true" />
             <span className="model-line-end">{hostOf(open.baseUrl)}</span>
           </div>

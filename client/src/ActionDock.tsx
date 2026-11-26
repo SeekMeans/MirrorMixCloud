@@ -22,7 +22,8 @@ export function ActionDock({
   workspacePath: string;
   cmdOpen: boolean;
   filesOpen: boolean;
-  onCmd: () => void;
+  /** Absent for a user of 用户管理: the command line is the PC owner's alone. */
+  onCmd?: () => void;
   onFiles: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -57,7 +58,7 @@ export function ActionDock({
     <div className={open ? "dock is-open" : "dock"} ref={box}>
       {open && (
         <div className="dock-items" role="group" aria-label={tr("会话工具", "Conversation tools")}>
-          <button
+          {onCmd && <button
             type="button"
             className={cmdOpen ? "dock-item is-on" : "dock-item"}
             aria-label={cmdOpen ? tr("收起命令行", "Hide the terminal") : tr("打开命令行", "Open the terminal")}
@@ -67,7 +68,7 @@ export function ActionDock({
             onClick={onCmd}
           >
             <ConsoleIcon />
-          </button>
+          </button>}
           <button
             type="button"
             className={filesOpen ? "dock-item is-on" : "dock-item"}

@@ -33,12 +33,12 @@ export function oneLine(text: string): string {
 const ERRORS: Record<string, [string, string]> = {
   unauthenticated: ["登录已失效，请重新登录。", "Your sign-in has expired. Please sign in again."],
   claude_cli_missing: [
-    "这台电脑没装 Claude Code 命令行，不能在这里启动它。在电脑终端里运行 npm install -g @anthropic-ai/claude-code 后重启 MirrorMix。",
-    "Claude Code's command line is not installed on this computer, so it cannot be started here. Run npm install -g @anthropic-ai/claude-code in a terminal on the computer, then restart MirrorMix.",
+    "这台电脑没装 Claude Code 命令行，不能在这里启动它。在电脑终端里运行 npm install -g @anthropic-ai/claude-code 后重启 MirrorMixCloud。",
+    "Claude Code's command line is not installed on this computer, so it cannot be started here. Run npm install -g @anthropic-ai/claude-code in a terminal on the computer, then restart MirrorMixCloud.",
   ],
   codex_cli_missing: [
-    "这台电脑没装 Codex 命令行，不能在这里启动它。在电脑终端里运行 npm install -g @openai/codex 后重启 MirrorMix。",
-    "Codex's command line is not installed on this computer, so it cannot be started here. Run npm install -g @openai/codex in a terminal on the computer, then restart MirrorMix.",
+    "这台电脑没装 Codex 命令行，不能在这里启动它。在电脑终端里运行 npm install -g @openai/codex 后重启 MirrorMixCloud。",
+    "Codex's command line is not installed on this computer, so it cannot be started here. Run npm install -g @openai/codex in a terminal on the computer, then restart MirrorMixCloud.",
   ],
   session_running: ["这条会话正在回复。等回复结束，或先点“终止”，再删除。", "This conversation is replying. Wait for it to finish, or click Stop first, then delete it."],
   not_made_here: ["只能删除在网页上新建的会话。AI 工具里建的会话，请在原来的应用里删除。", "Only conversations started on this page can be deleted here. Delete one started in an AI tool from that app."],
@@ -56,7 +56,7 @@ const ERRORS: Record<string, [string, string]> = {
     "电脑锁屏了，改用 Cursor 命令行回复，但它还没登录。在这台电脑的终端里运行一次 agent login，登录后锁屏也能发。",
     "The computer is locked, so Cursor's command line would reply, but it is not signed in. Run agent login once in a terminal on this computer; then you can send while it is locked.",
   ],
-  cursor_cli_failed: ["电脑锁屏了，改用 Cursor 命令行回复，但它启动后马上失败了。MirrorMix 的终端输出里有原因。", "The computer is locked, so Cursor's command line took over, but it failed right after starting. MirrorMix's terminal output says why."],
+  cursor_cli_failed: ["电脑锁屏了，改用 Cursor 命令行回复，但它启动后马上失败了。MirrorMixCloud 的终端输出里有原因。", "The computer is locked, so Cursor's command line took over, but it failed right after starting. MirrorMixCloud's terminal output says why."],
   cursor_locked: ["电脑锁屏了，消息没法写进 Cursor 窗口，本机也没有找到 Cursor 的命令行 agent。", "The computer is locked, so the message cannot go into the Cursor window, and Cursor's command-line agent was not found here."],
   codex_locked: ["电脑锁屏了，这条消息没能交给 Codex 的后台。", "The computer is locked and the message could not be handed to Codex in the background."],
   codex_unavailable: ["没有在 Codex 桌面窗口里找到这条会话。先在 Codex 里点开它，再从这里发送。", "This conversation was not found in the Codex window. Open it in Codex first, then send from here."],
@@ -83,10 +83,10 @@ const ERRORS: Record<string, [string, string]> = {
     "这条会话是在 DSH 桌面端建的，DSH 没有开着，它的命令行又只能继续自己建的会话，所以这里暂时只能查看。打开 DSH 后就能从这里发送。",
     "This conversation was started in the DSH app, which is not open, and DSH's command line can only continue its own conversations, so it is view only for now. Open DSH to send from here.",
   ],
-  deepseek_app_refused: ["DSH 没有接受这条消息。MirrorMix 的终端输出里有它给的原因。", "DSH did not accept the message. MirrorMix's terminal output has the reason it gave."],
+  deepseek_app_refused: ["DSH 没有接受这条消息。MirrorMixCloud 的终端输出里有它给的原因。", "DSH did not accept the message. MirrorMixCloud's terminal output has the reason it gave."],
   deepseek_key: ["DSH 的命令行没有拿到 API Key。先在 DSH 的模型设置里填好 Key，再从这里发送。", "DSH's command line has no API key. Set the key in DSH's model settings, then send from here."],
   deepseek_auth: ["DeepSeek 拒绝了这个 API Key。到 DSH 的模型设置里检查 Key 是否有效。", "DeepSeek refused the API key. Check that it is valid in DSH's model settings."],
-  deepseek_failed: ["DSH 的命令行启动后马上失败了。MirrorMix 的终端输出里有原因。", "DSH's command line failed right after starting. MirrorMix's terminal output says why."],
+  deepseek_failed: ["DSH 的命令行启动后马上失败了。MirrorMixCloud 的终端输出里有原因。", "DSH's command line failed right after starting. MirrorMixCloud's terminal output says why."],
   cursor_failed: ["消息没有写进 Cursor 的输入框。", "The message was not written into Cursor's input box."],
   queue_send: ["没有在 Cursor 的队列里立刻发出这条。", "Cursor did not send this from its queue right away."],
   cursor_unavailable: ["没有在 Cursor 窗口里找到这场对话。先在 Cursor 里点开它，再从这里发送。", "This chat was not found in the Cursor window. Open it in Cursor first, then send from here."],
@@ -110,7 +110,7 @@ const ERRORS: Record<string, [string, string]> = {
 ERRORS.option_missing = ERRORS.no_option;
 
 export function errorText(code: string | undefined): string {
-  const [zh, en] = (code && ERRORS[code]) || ["请求没有完成，检查服务是否还在运行。", "The request did not complete. Check that MirrorMix is still running."];
+  const [zh, en] = (code && ERRORS[code]) || ["请求没有完成，检查服务是否还在运行。", "The request did not complete. Check that MirrorMixCloud is still running."];
   return tr(zh, en);
 }
 

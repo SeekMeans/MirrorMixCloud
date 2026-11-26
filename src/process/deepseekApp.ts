@@ -9,7 +9,7 @@ import type { ProcessInfo } from "./occupancy";
  * including the ones the app made (its one-shot command line refuses those).
  *
  * The server admits a browser cookie signed with the app's stored secret
- * (`records["client-connection/browser-session"].payload.secret` in `~/.dsh/.credentials.yaml`). MirrorMix signs one
+ * (`records["client-connection/browser-session"].payload.secret` in `~/.dsh/.credentials.yaml`). MirrorMixCloud signs one
  * per call. The secret never leaves this process and is never logged. Calls are `POST /api/<endpoint>` with
  * `{ type: "client-request", rpcId, method, payload: { args: { <parameter>: value } } }`.
  */

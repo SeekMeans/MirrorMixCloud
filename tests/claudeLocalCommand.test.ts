@@ -33,7 +33,7 @@ describe("slash commands run in the client", () => {
   });
 });
 
-describe("messages sent from MirrorMix through Claude's inbox", () => {
+describe("messages sent from MirrorMixCloud through Claude's inbox", () => {
   it("counts the meta record as the person's own message and starts a round", () => {
     const content = [
       user("hello"),

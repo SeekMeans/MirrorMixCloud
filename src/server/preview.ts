@@ -7,15 +7,15 @@ import net from "node:net";
 import path from "node:path";
 
 /**
- * Shows a web page running on this PC (a dev server on localhost:5173, say) in the browser that MirrorMix is open in.
+ * Shows a web page running on this PC (a dev server on localhost:5173, say) in the browser that MirrorMixCloud is open in.
  *
- * It is a separate listener rather than a path under MirrorMix, because such pages load their files from "/":
+ * It is a separate listener rather than a path under MirrorMixCloud, because such pages load their files from "/":
  * under a prefix like /preview/5173/ every one of those would miss. Here the page sits at the root of its own address.
  * Locally that is http://127.0.0.1:<preview port>; through the tunnel it is its own subdomain.
  *
  * It only ever forwards to this machine's loopback (127.0.0.1, or [::1] for servers that listen there only), so it cannot
  * be used to reach other machines. A browser gets in with a
- * one-time ticket that the signed-in MirrorMix page asks for; the ticket becomes a cookie that also says which port.
+ * one-time ticket that the signed-in MirrorMixCloud page asks for; the ticket becomes a cookie that also says which port.
  */
 
 /** What one browser is let in to see: a local web server, or the files in one folder (generated HTML and what it links to). */
@@ -23,7 +23,7 @@ export type PreviewTarget = { port: number } | { root: string; entry: string };
 
 export interface PreviewDeps {
   port: number;
-  /** Ports that are not offered as pages: MirrorMix itself and this listener. */
+  /** Ports that are not offered as pages: MirrorMixCloud itself and this listener. */
   blocked: number[];
 }
 
@@ -163,7 +163,7 @@ export function createPreview(deps: PreviewDeps) {
       const ticket = url.searchParams.get("ticket") ?? "";
       const found = tickets.get(ticket);
       tickets.delete(ticket);
-      if (!found) return page(response, 403, "预览链接已失效", "这个链接只能用一次，并且一分钟内有效。回到 MirrorMix，再点一次浏览器图标。");
+      if (!found) return page(response, 403, "预览链接已失效", "这个链接只能用一次，并且一分钟内有效。回到 MirrorMixCloud，再点一次浏览器图标。");
       const key = randomBytes(24).toString("base64url");
       passes.set(key, { target: found.target, at: Date.now() });
       response.writeHead(302, {
@@ -175,7 +175,7 @@ export function createPreview(deps: PreviewDeps) {
       return;
     }
     const found = passOf(request);
-    if (!found) return page(response, 401, "需要从 MirrorMix 打开", "这个地址用来查看这台电脑上的网页。请在 MirrorMix 里点浏览器图标，选择要看的文件或端口。");
+    if (!found) return page(response, 401, "需要从 MirrorMixCloud 打开", "这个地址用来查看这台电脑上的网页。请在 MirrorMixCloud 里点浏览器图标，选择要看的文件或端口。");
     if ("root" in found.target) return serveFile(found.target.root, url.pathname, request, response);
     const pass = { port: found.target.port };
     // Held until the loopback is known; the body waits in the request stream meanwhile.

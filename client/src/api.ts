@@ -5,7 +5,7 @@ export const ALL_TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek"];
 /** Which tools the person chose to show, and whether each one's app is open on this machine. */
 export interface ToolPrefs {
   tools: ToolId[];
-  /** Sessions pinned inside MirrorMix (`tool:id`); the tools' own pins are separate and never changed. */
+  /** Sessions pinned inside MirrorMixCloud (`tool:id`); the tools' own pins are separate and never changed. */
   pinned?: string[];
   /** An explicit interface-language choice. Without one, the browser decides. */
   language?: "zh-CN" | "en";
@@ -141,7 +141,7 @@ export interface SessionView {
   status: SessionStatus;
   sendEnabled: boolean;
   attached: "process" | "claude" | "desktop";
-  /** The desktop app could not take a message, so MirrorMix resumed the session in its own Claude Code. */
+  /** The desktop app could not take a message, so MirrorMixCloud resumed the session in its own Claude Code. */
   takenOver?: boolean;
   /** The terminal is asking whether to trust the session folder. */
   question?: "trust";
@@ -420,11 +420,11 @@ export interface CommandTask extends TaskDraft {
   pid?: number;
   startedAt?: string;
   endedAt?: string;
-  /** Null when the process ended while MirrorMix was not watching it (it restarted in between). */
+  /** Null when the process ended while MirrorMixCloud was not watching it (it restarted in between). */
   exitCode?: number | null;
   /** Running only: TCP ports its processes listen on. Absent until they were looked up. */
   ports?: number[];
-  /** Running only: it is the MirrorMix serving this page. */
+  /** Running only: it is the MirrorMixCloud serving this page. */
   self?: boolean;
 }
 
@@ -554,7 +554,7 @@ export const api = {
   /** Answers what the tool asked (`SessionWindow.prompt`) with one of its options. */
   answerPrompt: (tool: ToolId, id: string, promptId: string, optionId: string) =>
     request<SessionWindow>("/api/sessions/prompt", { method: "POST", body: JSON.stringify({ tool, id, promptId, optionId }) }),
-  /** Stops the reply under way: Esc in MirrorMix's own terminal, the Stop button in the desktop app. */
+  /** Stops the reply under way: Esc in MirrorMixCloud's own terminal, the Stop button in the desktop app. */
   interrupt: (tool: ToolId, id: string) =>
     request<{ ok: true }>("/api/sessions/interrupt", { method: "POST", body: JSON.stringify({ tool, id }) }),
   sendNow: (tool: ToolId, id: string, text: string) =>

@@ -1,4 +1,4 @@
-/* MirrorMix: a desk that patches you through to coding sessions already living on this machine.
+/* MirrorMixCloud: a desk that patches you through to coding sessions already living on this machine.
    A narrow panel of AI tools on the left (white in light mode, graphite in dark), a quiet neutral list, and the
    conversation. One teal "line is live" signal (mint in dark mode), amber only when something needs a person. */
 
@@ -2813,7 +2813,7 @@ body.is-resizing-x iframe { pointer-events: none; }
 .remote-eye:disabled { cursor: default; opacity: 0.5; }
 @media (max-width: 760px) { .remote-eye { width: 46px; } }
 
-/* frpc path: a download link for the frpc.exe that ships with MirrorMix sits after the field. */
+/* frpc path: a download link for the frpc.exe that ships with MirrorMixCloud sits after the field. */
 .remote-path { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
 .remote-path input { flex: 1; min-width: 0; }
 .remote-download {
@@ -4841,7 +4841,7 @@ button.pref-row:active { background: var(--rail); }
 .quiet-button.is-delete { color: var(--model-bad); }
 .quiet-button.is-delete:hover { border-color: var(--model-bad); }
 
-/* The connection: MirrorMix on one end, the service's host on the other, and the wire between them. */
+/* The connection: MirrorMixCloud on one end, the service's host on the other, and the wire between them. */
 .model-line { --wire: var(--line); display: grid; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .model-line.is-ok { --wire: var(--signal); }
 .model-line.is-bad { --wire: var(--model-bad); }
@@ -4970,7 +4970,7 @@ button.pref-row:active { background: var(--rail); }
 .ssh-kind-badge.is-python { background: color-mix(in srgb, #10846e 14%, var(--surface)); color: #10846e; }
 
 
-/* ---------- Select: MirrorMix's own dropdown (client/src/Select.tsx) ---------- */
+/* ---------- Select: MirrorMixCloud's own dropdown (client/src/Select.tsx) ---------- */
 .mm-select {
   width: 100%;
   min-width: 0;
@@ -5358,3 +5358,35 @@ button.pref-row:active { background: var(--rail); }
 
 /* Under the access password while none is set: nobody can sign in from outside yet. */
 .remote-fields .remote-warning { display: block; margin-top: 6px; color: var(--warn, #b45309); font-size: 12px; font-weight: 400; }
+
+/* ---- 用户管理 (Settings → Users, only on this PC) ---- */
+.users { display: grid; gap: 22px; padding-top: 14px; }
+.users .banner { margin: 0; }
+.users-block { display: grid; gap: 10px; }
+.users-block h3 { margin: 0; font-size: 14px; font-weight: 650; }
+.users-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 12px; max-width: 640px; }
+.users-fields .remote-slug { max-width: none; }
+.users-list li { grid-template-columns: minmax(0, 1fr) auto; }
+.users-list .remote-record-main strong { font-size: 14px; }
+.users-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; }
+.users-list .remote-record-token code { font-family: var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+.users-reset { grid-column: 1 / -1; align-items: flex-end; }
+.users .remote-hint code { font-family: var(--mono); color: var(--ink); }
+
+/* 用量统计 */
+.usage { display: grid; gap: 14px; }
+.usage-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.usage-range { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.usage-range button { border: 0; background: transparent; color: var(--muted); padding: 6px 12px; font: inherit; cursor: pointer; }
+.usage-range button + button { border-left: 1px solid var(--line); }
+.usage-range button.active { background: var(--panel-strong, rgba(127, 127, 127, 0.14)); color: var(--ink); }
+.usage-date { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); }
+.usage-stamp { color: var(--muted); font-size: 12px; margin-left: auto; }
+.usage-scroll { overflow-x: auto; }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.usage-table th, .usage-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.usage-table th[scope="row"], .usage-table thead th:first-child { text-align: left; font-weight: 500; }
+.usage-table thead th { color: var(--muted); font-weight: 500; font-size: 12px; }
+.usage-table th[scope="row"] code { color: var(--muted); font-size: 12px; margin-left: 4px; }
+.usage-table tr.is-idle td, .usage-table tr.is-idle th { color: var(--muted); }
+.usage-table tfoot th, .usage-table tfoot td { font-weight: 600; border-bottom: 0; }

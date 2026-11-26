@@ -331,7 +331,7 @@ function Find-Button($win, [string[]]$names) {
   return $null
 }
 
-# Stay inside this composer: Codex can embed MirrorMix itself in another document.
+# Stay inside this composer: Codex can embed MirrorMixCloud itself in another document.
 # A whole-window search could otherwise click the web page's Send button.
 function Find-ComposerButton($prompt, [string[]]$names) {
   $scope = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($prompt)

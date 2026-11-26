@@ -165,7 +165,7 @@ describe("original transports", () => {
     } finally { supervisor.dispose(); }
   });
 
-  it("runs the thread in MirrorMix's own Codex when the Codex window cannot take the message", async () => {
+  it("runs the thread in MirrorMixCloud's own Codex when the Codex window cannot take the message", async () => {
     const f = fixture();
     const writes: string[] = [];
     const spawn = vi.fn((_spec: LaunchRequest) => {

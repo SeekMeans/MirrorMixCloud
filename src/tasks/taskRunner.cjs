@@ -1,7 +1,7 @@
-// Runs one command task. MirrorMix starts this detached, so it outlives a MirrorMix restart. A detached process has
+// Runs one command task. MirrorMixCloud starts this detached, so it outlives a MirrorMixCloud restart. A detached process has
 // no console, and console programs started under it (node, npm, PowerShell) would print into a console of their own
 // instead of the log; so the command runs in a child that gets a hidden console and inherits the log as its output.
-// The exit code is written to a file, so a restarted MirrorMix still learns how the run ended.
+// The exit code is written to a file, so a restarted MirrorMixCloud still learns how the run ended.
 const { spawn } = require("node:child_process");
 const { writeFileSync } = require("node:fs");
 

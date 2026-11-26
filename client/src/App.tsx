@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ALL_TOOLS, api, type Catalog, type ScheduleJob, type ToolId, type ToolPrefs, type WorkspaceGroup } from "./api";
 import { CmdBox } from "./CmdBox";
+import { isMember } from "./role";
 import { ActionDock } from "./ActionDock";
 import { RUN_COMMAND, type RunRequest } from "./runCommand";
 import { OPEN_FILE, type OpenFileRequest } from "./openFile";
@@ -72,12 +73,12 @@ function desktopHint(state: SessionState | null): string {
   if (!meta || meta.status !== "running") return tr("进程没有在运行，重新接入后才能发送", "The process is not running. Reconnect to send");
   if (meta.takenOver) {
     return turnOpen(state)
-      ? tr("已由 MirrorMix 接管。这一轮还在进行，现在发送会排进队列", "MirrorMix has taken over. This turn is still going, so a message sent now is queued")
+      ? tr("已由 MirrorMixCloud 接管。这一轮还在进行，现在发送会排进队列", "MirrorMixCloud has taken over. This turn is still going, so a message sent now is queued")
       : meta.tool === "deepseek"
         ? tr("这条由 DSH 的命令行在后台回复。桌面端要重新打开这条会话才看得到新内容", "DSH's command line replies to this in the background. Reopen the conversation in the desktop app to see new content")
         : meta.tool === "cursor"
         ? tr("Cursor 窗口发不出去（比如锁屏了），这条由 Cursor 命令行在后台回复。Cursor 窗口里可能看不到", "The Cursor window cannot send (the screen may be locked), so Cursor's command line replies in the background. It may not show in the Cursor window")
-        : tr("Claude 桌面版发不出去（比如锁屏了），已由 MirrorMix 接管。桌面版要重新点开这条会话才看得到新内容", "The Claude desktop app cannot send (the screen may be locked), so MirrorMix has taken over. Reopen the conversation in the desktop app to see new content");
+        : tr("Claude 桌面版发不出去（比如锁屏了），已由 MirrorMixCloud 接管。桌面版要重新点开这条会话才看得到新内容", "The Claude desktop app cannot send (the screen may be locked), so MirrorMixCloud has taken over. Reopen the conversation in the desktop app to see new content");
   }
   if (meta.inputPrompt) return tr("终端正在等待确认，请查看上方提示", "The terminal is waiting for a confirmation. See the prompt above");
   if (meta.attached !== "process" && turnOpen(state)) return tr("消息响应中...", "Replying...");
@@ -226,7 +227,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   // Read through a ref so two switches flipped in quick succession both count.
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
-  /** Pins or unpins a session in MirrorMix (never in the tool itself). Shown at once, undone if it was not saved. */
+  /** Pins or unpins a session in MirrorMixCloud (never in the tool itself). Shown at once, undone if it was not saved. */
   const togglePin = useCallback((item: ToolId, id: string) => {
     const before = prefsRef.current;
     if (!before) return;
@@ -242,7 +243,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       },
       () => {
         if (prefsRef.current === next) setPrefs(before);
-        setNotice(tr("没有钉住。确认 MirrorMix 进程还在运行，再试一次。", "Not pinned. Check that MirrorMix is still running and try again."));
+        setNotice(tr("没有钉住。确认 MirrorMixCloud 进程还在运行，再试一次。", "Not pinned. Check that MirrorMixCloud is still running and try again."));
       },
     );
   }, []);
@@ -261,7 +262,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       },
       () => {
         if (prefsRef.current === next) setPrefs(before);
-        setSettingsError(tr("设置没有保存。确认 MirrorMix 进程还在运行，再试一次。", "Settings were not saved. Check that MirrorMix is still running and try again."));
+        setSettingsError(tr("设置没有保存。确认 MirrorMixCloud 进程还在运行，再试一次。", "Settings were not saved. Check that MirrorMixCloud is still running and try again."));
       },
     );
   }, []);
@@ -270,7 +271,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     setChecking(true);
     setSettingsError("");
     const reached = await refreshPrefs();
-    if (!reached) setSettingsError(tr("检测没有完成。确认 MirrorMix 进程还在运行，再试一次。", "The check did not finish. Check that MirrorMix is still running and try again."));
+    if (!reached) setSettingsError(tr("检测没有完成。确认 MirrorMixCloud 进程还在运行，再试一次。", "The check did not finish. Check that MirrorMixCloud is still running and try again."));
     setChecking(false);
   }, [refreshPrefs]);
 
@@ -710,13 +711,18 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         offlineTools={offlineTools}
         onSettings={openSettings}
         onHelp={() => mobile ? setScreen("help") : setHelpOpen(true)}
-        onPlugins={() => {
-          setWorkflowsOpen(false);
-          setPluginsOpen(true);
-        }}
+        onPlugins={
+          // A user of 用户管理 gets none of this PC's plugins.
+          isMember()
+            ? undefined
+            : () => {
+                setWorkflowsOpen(false);
+                setPluginsOpen(true);
+              }
+        }
         pluginsActive={!mobile && pluginsOpen}
         onWorkflows={
-          WORKFLOWS_SHOWN
+          WORKFLOWS_SHOWN && !isMember()
             ? () => {
                 setPluginsOpen(false);
                 setWorkflowsOpen(true);
@@ -771,15 +777,15 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               <>
                 <h1>{tr("钉住的会话", "Pinned conversations")}</h1>
                 <p>{tr("左侧是你在各个 AI 工具里钉住的会话，按工具分组。点开一条就能接着聊。", "On the left are the conversations you pinned in each AI tool, grouped by tool. Open one to carry on.")}</p>
-                <p>{tr("要钉住一条会话，打开它，点右上角的钉；再点一次取消。钉只记在 MirrorMix 里，不会改动 AI 工具自己的置顶。", "To pin a conversation, open it and click the pin at the top right; click again to unpin. Pins live only in MirrorMix and do not change the AI tool's own pinning.")}</p>
+                <p>{tr("要钉住一条会话，打开它，点右上角的钉；再点一次取消。钉只记在 MirrorMixCloud 里，不会改动 AI 工具自己的置顶。", "To pin a conversation, open it and click the pin at the top right; click again to unpin. Pins live only in MirrorMixCloud and do not change the AI tool's own pinning.")}</p>
               </>
             ) : railView === "running" ? null : usable ? (
               <>
                 <h1>{tr("选一条会话，接着聊", "Pick a conversation and carry on")}</h1>
                 <p>
                   {tr(
-                    `左侧按工作区列出了这台机器上 ${toolName[tool]} 的会话。打开其中一条，MirrorMix 会在它的工作区里接入进程，你在这里写的话会直接送进去。`,
-                    `The list on the left shows this computer's ${toolName[tool]} conversations by workspace. Open one and MirrorMix connects to it in its workspace, so what you write here goes straight in.`,
+                    `左侧按工作区列出了这台机器上 ${toolName[tool]} 的会话。打开其中一条，MirrorMixCloud 会在它的工作区里接入进程，你在这里写的话会直接送进去。`,
+                    `The list on the left shows this computer's ${toolName[tool]} conversations by workspace. Open one and MirrorMixCloud connects to it in its workspace, so what you write here goes straight in.`,
                   )}
                 </p>
                 <p>{tr("想从头开始，点工作区名字右边的加号。", "To start fresh, click the plus next to a workspace's name.")}</p>
@@ -944,7 +950,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                 workspacePath={workspacePath}
                 cmdOpen={cmdOpen && cmdMode === "cmd"}
                 filesOpen={filesOpen}
-                onCmd={() => { setCmdMode("cmd"); setCmdOpen((open) => cmdMode === "cmd" ? !open : true); }}
+                onCmd={isMember() ? undefined : () => { setCmdMode("cmd"); setCmdOpen((open) => cmdMode === "cmd" ? !open : true); }}
                 onFiles={() => setFilesOpen((open) => !open)}
               />
 

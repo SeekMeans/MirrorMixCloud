@@ -101,7 +101,7 @@ export const RoundRow = memo(function RoundRow({ round }: { round: TranscriptMes
   );
 });
 
-/** Under a round MirrorMix closed itself: its last command never answered. */
+/** Under a round MirrorMixCloud closed itself: its last command never answered. */
 function StalledNote({ tool, limitMs }: { tool: string; limitMs: number }) {
   const limit = limitMs >= 60_000 ? tr(`${Math.round(limitMs / 60_000)} 分钟`, `${Math.round(limitMs / 60_000)} min`) : tr("立即返回", "return at once");
   return (

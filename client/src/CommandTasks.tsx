@@ -17,7 +17,7 @@ const ERRORS = (): Record<string, string> => ({
 
 function errorText(error: unknown): string {
   // fetch itself failed: the server is down for a moment, usually restarting.
-  if (error instanceof TypeError) return tr("连不上 MirrorMix，可能正在重启。恢复后列表会自动刷新。", "Cannot reach MirrorMix; it may be restarting. The list refreshes once it is back.");
+  if (error instanceof TypeError) return tr("连不上 MirrorMixCloud，可能正在重启。恢复后列表会自动刷新。", "Cannot reach MirrorMixCloud; it may be restarting. The list refreshes once it is back.");
   const code = (error as { code?: string }).code ?? "";
   return ERRORS()[code] ?? tr("操作没有成功，请稍后再试。", "That did not work. Please try again later.");
 }
@@ -167,7 +167,7 @@ export function CommandTasks() {
   const [acting, setActing] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
-  /** The last poll failed. Passing: a task like "restart MirrorMix" takes the server away for a few seconds. */
+  /** The last poll failed. Passing: a task like "restart MirrorMixCloud" takes the server away for a few seconds. */
   const [offline, setOffline] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -218,7 +218,7 @@ export function CommandTasks() {
       }
       setConfirming(null);
       if (action === "stop") replace(await api.stopTask(task.id));
-      // The server restarts the task itself; for MirrorMix it hands the job to a helper and goes away for a moment.
+      // The server restarts the task itself; for MirrorMixCloud it hands the job to a helper and goes away for a moment.
       if (action === "restart") replace(await api.restartTask(task.id));
       if (action === "start") {
         replace(await api.startTask(task.id));
@@ -236,7 +236,7 @@ export function CommandTasks() {
   if (!tasks) {
     return (
       <div className="remote-loading">
-        {offline ? <p className="banner is-warning">{tr("暂时连不上 MirrorMix，正在重试。", "Cannot reach MirrorMix right now; retrying.")}</p> : <Spinner />}
+        {offline ? <p className="banner is-warning">{tr("暂时连不上 MirrorMixCloud，正在重试。", "Cannot reach MirrorMixCloud right now; retrying.")}</p> : <Spinner />}
       </div>
     );
   }
@@ -246,7 +246,7 @@ export function CommandTasks() {
       {offline && (
         <p className="task-offline" role="status">
           <Spinner />
-          {tr("暂时连不上 MirrorMix，可能正在重启，恢复后自动刷新。", "Cannot reach MirrorMix right now; it may be restarting and refreshes once it is back.")}
+          {tr("暂时连不上 MirrorMixCloud，可能正在重启，恢复后自动刷新。", "Cannot reach MirrorMixCloud right now; it may be restarting and refreshes once it is back.")}
         </p>
       )}
       {error && !offline && <p className="banner is-warning">{error}</p>}
@@ -271,8 +271,8 @@ export function CommandTasks() {
                 <strong title={task.name}>{task.name}</strong>
                 <span className={`task-kind-tag is-${task.kind}`}>{KIND_LABEL()[task.kind]}</span>
                 {running && task.self && (
-                  <span className="task-kind-tag is-self" title={tr("这个任务运行的就是当前这个 MirrorMix", "This task is the MirrorMix you are using")}>
-                    {tr("MirrorMix 本身", "MirrorMix itself")}
+                  <span className="task-kind-tag is-self" title={tr("这个任务运行的就是当前这个 MirrorMixCloud", "This task is the MirrorMixCloud you are using")}>
+                    {tr("MirrorMixCloud 本身", "MirrorMixCloud itself")}
                   </span>
                 )}
                 <span className={`task-status is-${status.tone}`} role="status">
@@ -295,7 +295,7 @@ export function CommandTasks() {
                         <button type="button" className="link-button" onClick={() => setConfirming(null)}>
                           {tr("取消", "Cancel")}
                         </button>
-                        <span className="task-warn">{tr("停止后网页会断开，要在电脑上重新启动 MirrorMix。", "Stopping disconnects this page; you will need to start MirrorMix again on the computer.")}</span>
+                        <span className="task-warn">{tr("停止后网页会断开，要在电脑上重新启动 MirrorMixCloud。", "Stopping disconnects this page; you will need to start MirrorMixCloud again on the computer.")}</span>
                       </>
                     ) : (
                       <button

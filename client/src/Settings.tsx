@@ -12,6 +12,8 @@ import {
   LeaveIcon,
   Mark,
   ModelIcon,
+  PersonIcon,
+  ChartIcon,
   PuzzleIcon,
   SlidersIcon,
   Spinner,
@@ -24,8 +26,11 @@ import { toolName } from "./text";
 import { PLUGINS, PluginMarket, type PluginId } from "./Plugins";
 import { THEME_LABEL, useTheme, type Theme } from "./theme";
 import { WORKFLOWS_SHOWN } from "./features";
+import { UsersPanel } from "./Users";
+import { UsagePanel } from "./Usage";
+import { isLocal, isMember } from "./role";
 
-export type Section = "general" | "tools" | "remote" | "models" | "market";
+export type Section = "general" | "tools" | "remote" | "models" | "market" | "users" | "usage";
 
 const HEADINGS = (): Record<Section, { title: string; lead: string }> => ({
   general: {
@@ -36,10 +41,12 @@ const HEADINGS = (): Record<Section, { title: string; lead: string }> => ({
   remote: { title: tr("外网访问", "Remote access"), lead: "" },
   models: { title: tr("模型管理", "Models"), lead: "" },
   market: { title: tr("插件市场", "Plugin market"), lead: tr("把需要的插件添加到“我的插件”，从左下角的菜单打开使用。", "Add the plugins you need to My plugins, then open them from the menu at the bottom left.") },
+  users: { title: tr("用户管理", "Users"), lead: tr("只在这台电脑上显示，经外网打开时没有这一项。", "Only shown on this computer itself; not available through the public address.") },
+  usage: { title: tr("用量统计", "Usage"), lead: tr("每个用户每天使用 AI 工具的情况。只有这台电脑和管理员能看到。", "Each user's daily use of the AI tools. Only this computer and admins can see it.") },
 });
 
 /** On a phone, settings open as a menu; each entry is a page of its own. */
-export type MenuPage = "tools" | "appearance" | "remote" | "models" | "market";
+export type MenuPage = "tools" | "appearance" | "remote" | "models" | "market" | "usage";
 
 const PAGES = (): Record<MenuPage, { title: string; lead: string; Icon: () => ReactNode }> => {
   const headings = HEADINGS();
@@ -52,11 +59,12 @@ const PAGES = (): Record<MenuPage, { title: string; lead: string; Icon: () => Re
     },
     remote: { title: tr("外网访问", "Remote access"), lead: "", Icon: GlobeIcon },
     models: { title: headings.models.title, lead: headings.models.lead, Icon: ModelIcon },
+    usage: { title: headings.usage.title, lead: headings.usage.lead, Icon: ChartIcon },
     market: { title: headings.market.title, lead: tr("把需要的插件添加到“我的插件”，在底部的“插件”页打开使用。", "Add the plugins you need to My plugins, then open them from the Plugins tab at the bottom."), Icon: StoreIcon },
   };
 };
 
-const MENU_PAGES: MenuPage[] = ["tools", "appearance", "remote", "models", "market"];
+const MENU_PAGES: MenuPage[] = ["tools", "appearance", "remote", "models", "market", "usage"];
 
 /** Each language is named in its own words, so it can be found whichever language the page is in. */
 const LANGUAGES: { id: UiLanguage; label: string }[] = [
@@ -334,7 +342,8 @@ export function SettingsDialog({
         </div>
       </div>
     </div>
-    <div className="setting is-inline-control">
+    {/* It clears this PC's remote access: the owner's to do, not a user's. */}
+    {!isMember() && <div className="setting is-inline-control">
       <div className="setting-label">
         <h3>{tr("恢复默认", "Restore defaults")}</h3>
         <p>{tr("清掉这台电脑上保存的外网访问配置，语言改回跟随浏览器，外观改回跟随系统。", "Clears the remote access saved on this computer. Language follows the browser again, and appearance follows the system.")}</p>
@@ -345,7 +354,7 @@ export function SettingsDialog({
           {restoring ? tr("正在恢复", "Restoring") : tr("恢复默认", "Restore defaults")}
         </button>
       </div>
-    </div>
+    </div>}
     </>
   );
 
@@ -368,6 +377,7 @@ export function SettingsDialog({
       appearance: THEME_LABEL()[theme],
       remote: tr("从手机或别的电脑打开", "Open from a phone or another computer"),
       models: tr("工作流可以调用的模型", "Models workflows can use"),
+      usage: tr("每个用户每天的用量", "Each user's daily use"),
       market: installed ? tr(`已添加 ${installed.length} / ${PLUGINS.length} 个插件`, `${installed.length} of ${PLUGINS.length} plugins added`) : tr("正在读取", "Loading"),
     };
 
@@ -399,7 +409,9 @@ export function SettingsDialog({
                     ? market
                     : sub === "models"
                       ? <ModelManager />
-                      : null}
+                      : sub === "usage" && !isMember()
+                        ? <UsagePanel />
+                        : null}
           </div>
         </section>
       );
@@ -474,20 +486,24 @@ export function SettingsDialog({
                 <ChevronIcon />
               </span>
             </button>
-            <button type="button" className="pref-row" onClick={() => openSub("remote")}>
-              <span className="pref-icon"><GlobeIcon /></span>
-              <span className="pref-title">{PAGES().remote.title}</span>
-              <span className="pref-value">{summary.remote}</span>
-              <span className="pref-caret"><ChevronIcon /></span>
-            </button>
-            <button type="button" className="pref-row" disabled={restoring} onClick={restoreDefaults}>
-              <span className="pref-title">{tr("恢复默认", "Restore defaults")}</span>
-              <span className="pref-value">{restoring ? tr("正在恢复", "Restoring") : ""}</span>
-            </button>
+            {!isMember() && (
+              <button type="button" className="pref-row" onClick={() => openSub("remote")}>
+                <span className="pref-icon"><GlobeIcon /></span>
+                <span className="pref-title">{PAGES().remote.title}</span>
+                <span className="pref-value">{summary.remote}</span>
+                <span className="pref-caret"><ChevronIcon /></span>
+              </button>
+            )}
+            {!isMember() && (
+              <button type="button" className="pref-row" disabled={restoring} onClick={restoreDefaults}>
+                <span className="pref-title">{tr("恢复默认", "Restore defaults")}</span>
+                <span className="pref-value">{restoring ? tr("正在恢复", "Restoring") : ""}</span>
+              </button>
+            )}
           </div>
 
           {/* Each added plugin is a row of its own, opened straight from here; the market adds more. */}
-          {onPlugins && (
+          {onPlugins && !isMember() && (
             <div className="pref-group">
               {PLUGINS.filter((plugin) => installed?.includes(plugin.id)).map(({ id, name, Icon }) => (
                 <button key={id} type="button" className="pref-row" onClick={() => onPlugins(id)}>
@@ -515,7 +531,7 @@ export function SettingsDialog({
           )}
 
           <div className="pref-group">
-            {(WORKFLOWS_SHOWN ? (["models"] as MenuPage[]) : []).map((key) => {
+            {(isMember() ? [] : [...(WORKFLOWS_SHOWN ? ["models"] : []), "usage"] as MenuPage[]).map((key) => {
               const { title, Icon } = PAGES()[key];
               return (
                 <button key={key} type="button" className="pref-row" onClick={() => openSub(key)}>
@@ -549,6 +565,10 @@ export function SettingsDialog({
         <ModelManager />
       ) : section === "market" ? (
         market
+      ) : section === "users" && isLocal() ? (
+        <UsersPanel />
+      ) : section === "usage" && !isMember() ? (
+        <UsagePanel />
       ) : (
         appearance
       )}
@@ -579,12 +599,14 @@ export function SettingsDialog({
         <nav className="settings-nav" aria-label={tr("设置分类", "Settings sections")}>
           <div className="brand">
             <Mark />
-            <span>MirrorMix</span>
+            <span>MirrorMixCloud</span>
           </div>
           {tab("tools", ComputerIcon, tr("AI 工具", "AI tools"))}
           {tab("general", SlidersIcon, tr("通用设置", "General"))}
-          {tab("remote", GlobeIcon, tr("外网访问", "Remote access"))}
-          {WORKFLOWS_SHOWN && tab("models", ModelIcon, tr("模型管理", "Models"))}
+          {!isMember() && tab("remote", GlobeIcon, tr("外网访问", "Remote access"))}
+          {WORKFLOWS_SHOWN && !isMember() && tab("models", ModelIcon, tr("模型管理", "Models"))}
+          {isLocal() && tab("users", PersonIcon, tr("用户管理", "Users"))}
+          {!isMember() && tab("usage", ChartIcon, tr("用量统计", "Usage"))}
         </nav>
 
         <div className="settings-main">

@@ -25,7 +25,7 @@ const GAP = 6;
 const PHONE = "(max-width: 640px)";
 
 /**
- * MirrorMix's dropdown, in place of the browser's own: the trigger reads like the chosen option (icon, label, and
+ * MirrorMixCloud's dropdown, in place of the browser's own: the trigger reads like the chosen option (icon, label, and
  * with `rich` its hint), the list shows what each choice is, long lists get a search box, and on a phone the list
  * comes up from the bottom of the screen. Keyboard: arrows, Home/End, Enter, Escape.
  */

@@ -6,6 +6,6 @@ const source = readFileSync(path.join(process.cwd(), "src", "process", "supervis
 
 describe("Cursor today statistics", () => {
   it("hydrates Cursor transcripts before counting today's rounds", () => {
-    expect(source).toContain("cursor: today.cursor.map((session) => readSession(\"cursor\", session.filePath, options.roots.cursorStateDb) ?? session)");
+    expect(source).toContain("tool === \"cursor\" ? readSession(\"cursor\", session.filePath, options.roots.cursorStateDb) ?? session");
   });
 });

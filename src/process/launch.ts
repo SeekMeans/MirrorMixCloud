@@ -79,7 +79,7 @@ export function launchSpec(
 }
 
 /**
- * Where the Claude Code and Codex CLIs are. One that is not installed is left empty: MirrorMix still runs, follows
+ * Where the Claude Code and Codex CLIs are. One that is not installed is left empty: MirrorMixCloud still runs, follows
  * the desktop apps and Cursor, and says so only when that CLI would have to be started.
  */
 export function resolveBins(where: (name: string) => string | null, nodeExe: string, readHelp?: (file: string) => string): ToolBins {

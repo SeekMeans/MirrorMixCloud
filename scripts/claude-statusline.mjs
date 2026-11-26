@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// Claude Code status line for MirrorMix.
+// Claude Code status line for MirrorMixCloud.
 //
 // Claude Code runs this script whenever it redraws its status line and passes it a JSON description of the session
 // on stdin. For subscribers that includes rate_limits.five_hour / seven_day (used_percentage 0-100, resets_at in
-// Unix seconds). The script keeps the latest of those in ~/.mirrormix/claude-usage.json for MirrorMix to read, and
+// Unix seconds). The script keeps the latest of those in ~/.mirrormix/claude-usage.json for MirrorMixCloud to read, and
 // prints a short status line of its own.
 //
 // Set it up in ~/.claude/settings.json:
 //   "statusLine": { "type": "command", "command": "node \"E:/Me/AIMiss/scripts/claude-statusline.mjs\"" }
 //
-// It only runs in Claude Code's terminal interface (`claude`, and the sessions MirrorMix starts), not inside the
+// It only runs in Claude Code's terminal interface (`claude`, and the sessions MirrorMixCloud starts), not inside the
 // Claude desktop app.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";

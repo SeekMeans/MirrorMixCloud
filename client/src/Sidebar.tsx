@@ -1,3 +1,4 @@
+import { isMember } from "./role";
 import {
   memo,
   useEffect,
@@ -262,7 +263,7 @@ export interface SidebarProps {
   creatingPath: string | null;
   canCreate?: boolean;
   onRunning: () => void;
-  /** Sessions pinned in MirrorMix (`tool:id`), from any AI tool. */
+  /** Sessions pinned in MirrorMixCloud (`tool:id`), from any AI tool. */
   pinned: string[];
   onPinned: () => void;
   onTool: (tool: ToolId) => void;
@@ -393,7 +394,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     : (catalog?.quotas?.[tool] ?? null);
 
   // Sessions pinned in the tool itself are listed once, in 置顶 above the projects, and not again in their project.
-  // Projects keep the tool's own order. MirrorMix only reads these pins; they are changed in the tool.
+  // Projects keep the tool's own order. MirrorMixCloud only reads these pins; they are changed in the tool.
   const pinnedRows = useMemo(() => {
     const found = new Map<string, { session: SessionSummary; place: string }>();
     for (const group of groups) {
@@ -418,7 +419,8 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
               }
             : group,
         )
-        .filter((group) => tool === "codex" || group.sessions.length > 0),
+        // A user of 用户管理 always sees their own folder, empty or not, to start a session in it.
+        .filter((group) => tool === "codex" || isMember() || group.sessions.length > 0),
     [groups, tool],
   );
 
@@ -671,7 +673,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
           ) : (
             <div className="brand">
               <Mark />
-              <span>MirrorMix</span>
+              <span>MirrorMixCloud</span>
               <button
                 type="button"
                 className="icon-button rail-dismiss"
@@ -735,7 +737,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         <div className="rail-list">
           {offline && (
             <p className="rail-note is-warning">
-              {tr("连不上本机服务。确认 MirrorMix 进程还在运行，列表会自动恢复。", "Cannot reach the local service. Check that MirrorMix is still running; the list recovers by itself.")}
+              {tr("连不上本机服务。确认 MirrorMixCloud 进程还在运行，列表会自动恢复。", "Cannot reach the local service. Check that MirrorMixCloud is still running; the list recovers by itself.")}
             </p>
           )}
           {!offline && !blocked && catalog === null && (

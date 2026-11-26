@@ -501,7 +501,7 @@ export function createSshManager(store: SshStore, connect: Connect) {
     return stateOf(id);
   };
 
-  // Forwards marked to start with MirrorMix.
+  // Forwards marked to start with MirrorMixCloud.
   const autoStart = setTimeout(() => {
     for (const forward of store.state().forwards) if (forward.autoStart) void startForward(forward.id);
   }, 3000);

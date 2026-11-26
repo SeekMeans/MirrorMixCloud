@@ -1,8 +1,8 @@
-# MirrorMix
+# MirrorMixCloud
 
 [English](README.md)
 
-本机的会话台。打开 Claude Code、Codex、Cursor 里已有的会话，在浏览器里接着写。MirrorMix **不调用模型接口**，只读写这三个工具在本机上的记录，并在需要时操作桌面端窗口。
+本机的会话台。打开 Claude Code、Codex、Cursor 里已有的会话，在浏览器里接着写。MirrorMixCloud **不调用模型接口**，只读写这三个工具在本机上的记录，并在需要时操作桌面端窗口。
 
 默认地址：<http://127.0.0.1:3789>
 
@@ -20,7 +20,7 @@
 
 ## Windows 安装包
 
-维护者可在 Windows 上用本地（已被 gitignore）的 `deploy/build.ps1` 打出 Setup 安装包。安装包不内嵌 Node.js，目标机器需 Node.js 22+，并提供托盘面板启停 MirrorMix。
+维护者可在 Windows 上用本地（已被 gitignore）的 `deploy/build.ps1` 打出 Setup 安装包。安装包不内嵌 Node.js，目标机器需 Node.js 22+，并提供托盘面板启停 MirrorMixCloud。
 
 ## 快速开始
 
@@ -29,7 +29,7 @@ npm install
 npm start
 ```
 
-`npm start` 会先构建页面，再启动服务。终端出现 `MirrorMix listening on http://127.0.0.1:3789` 后，用浏览器打开该地址。
+`npm start` 会先构建页面，再启动服务。终端出现 `MirrorMixCloud listening on http://127.0.0.1:3789` 后，用浏览器打开该地址。
 
 开发模式（服务端热更新）：
 
@@ -75,7 +75,7 @@ $env:AIMISS_CONNECTION_MODE = "desktop"
 
 ## 安全
 
-MirrorMix **只监听 `127.0.0.1`**，不要改成 `0.0.0.0`。它能往 Claude / Codex / Cursor 发指令，也能在工作目录打开命令行——直接挂到公网等于交出这台电脑。
+MirrorMixCloud **只监听 `127.0.0.1`**，不要改成 `0.0.0.0`。它能往 Claude / Codex / Cursor 发指令，也能在工作目录打开命令行——直接挂到公网等于交出这台电脑。
 
 从手机或其它电脑访问时，在本机前面放反向代理或隧道，转发到 `127.0.0.1:3789`，并做到：
 

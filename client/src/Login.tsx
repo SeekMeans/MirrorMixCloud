@@ -2,20 +2,22 @@ import { useEffect, useState, type FormEvent } from "react";
 import { App } from "./App";
 import { AUTH_EXPIRED } from "./api";
 import { readAuthStatus } from "./authStatus";
+import { setRole, type Role } from "./role";
 import { Mark, Spinner } from "./icons";
 
 import { tr } from "./i18n";
 type Phase = "checking" | "in" | "out";
 
-function loginError(code: string | undefined): string {
-  if (code === "bad_credentials") return tr("访问密码不对。", "Wrong access password.");
+function loginError(code: string | undefined, member = false): string {
+  if (code === "bad_credentials") return member ? tr("密码不对。", "Wrong password.") : tr("访问密码不对。", "Wrong access password.");
+  if (code === "user_disabled") return tr("这个账号已被停用，请联系电脑的管理员。", "This account is turned off. Ask the computer's owner.");
   if (code === "no_access_password") return tr("这台电脑还没有设置访问密码。在电脑上打开 设置 → 外网访问，设置后再来。", "This computer has no access password yet. Set one on the computer under Settings → Remote access, then come back.");
   if (code === "rate_limited") return tr("试得太勤了，等一会儿再试。", "Too many tries. Wait a moment, then try again.");
   if (code === "bad_origin") return tr("这个地址没有被允许登录。经过反向代理访问时，在 MIRRORMIX_ALLOWED_ORIGINS 里加上它。", "Signing in is not allowed from this address. When going through a reverse proxy, add it to MIRRORMIX_ALLOWED_ORIGINS.");
   return tr("登录没有完成。", "Sign-in did not complete.");
 }
 
-function Login({ passwordSet, expired, onSuccess }: { passwordSet: boolean; expired: boolean; onSuccess: () => void }) {
+function Login({ passwordSet, expired, member, onSuccess }: { passwordSet: boolean; expired: boolean; member: boolean; onSuccess: () => void }) {
   const [password, setPassword] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -33,7 +35,7 @@ function Login({ passwordSet, expired, onSuccess }: { passwordSet: boolean; expi
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as { error?: string };
-        setNotice(loginError(body.error));
+        setNotice(loginError(body.error, member));
         return;
       }
       onSuccess();
@@ -49,17 +51,19 @@ function Login({ passwordSet, expired, onSuccess }: { passwordSet: boolean; expi
       <form className="login-card" onSubmit={(event) => void submit(event)}>
         <div className="brand">
           <Mark />
-          <span>MirrorMix</span>
+          <span>MirrorMixCloud</span>
         </div>
         <h1>{tr("登录", "Sign in")}</h1>
         {expired && <p className="login-notice" role="alert">{tr("登录已失效，请重新登录。", "Your sign-in has expired. Please sign in again.")}</p>}
-        {passwordSet ? (
+        {member ? (
+          <p className="login-lead">{tr("输入电脑管理员在 用户管理 里为你设置的密码。", "Enter the password the computer's owner set for you under Users.")}</p>
+        ) : passwordSet ? (
           <p className="login-lead">{tr("输入在电脑上 设置 → 外网访问 里设置的访问密码。", "Enter the access password set on the computer under Settings → Remote access.")}</p>
         ) : (
           <p className="login-notice">{loginError("no_access_password")}</p>
         )}
         <label>
-          {tr("访问密码", "Access password")}
+          {member ? tr("密码", "Password") : tr("访问密码", "Access password")}
           <input
             name="password"
             type="password"
@@ -84,6 +88,7 @@ export function AuthGate() {
   const [passwordSet, setPasswordSet] = useState(true);
   const [signedIn, setSignedIn] = useState(false);
   const [expired, setExpired] = useState(false);
+  const [role, setRoleState] = useState<Role>("local");
 
   useEffect(() => {
     const onExpired = () => {
@@ -94,19 +99,25 @@ export function AuthGate() {
     return () => window.removeEventListener(AUTH_EXPIRED, onExpired);
   }, []);
 
-  useEffect(() => {
-    let gone = false;
+  /** Asks who this is: at start, and after signing in (a user's name only comes once they are in). */
+  const check = (gone: () => boolean) =>
     fetch("/api/session", { cache: "no-store" })
       .then(async (response) => {
         const status = await readAuthStatus(response);
-        if (gone) return;
+        if (gone()) return;
+        setRole(status.role, status.user);
+        setRoleState(status.role);
         setPasswordSet(status.passwordSet);
         setSignedIn(status.signedIn);
         setPhase(status.authenticated ? "in" : "out");
       })
       .catch(() => {
-        if (!gone) setPhase("out");
+        if (!gone()) setPhase("out");
       });
+
+  useEffect(() => {
+    let gone = false;
+    void check(() => gone);
     return () => {
       gone = true;
     };
@@ -127,10 +138,10 @@ export function AuthGate() {
     }
   };
 
-  if (phase === "out") return <Login passwordSet={passwordSet} expired={expired} onSuccess={() => {
+  if (phase === "out") return <Login passwordSet={passwordSet} expired={expired} member={role === "member"} onSuccess={() => {
     setExpired(false);
     setSignedIn(true);
-    setPhase("in");
+    void check(() => false);
   }} />;
   return <App onLogout={signedIn ? () => void leave() : undefined} />;
 }

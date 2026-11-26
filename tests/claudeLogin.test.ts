@@ -7,7 +7,7 @@ import { createSupervisor } from "../src/process/supervisor";
 import { asksForLogin } from "../src/transcript/screen";
 import type { LaunchRequest } from "../src/shared/types";
 
-describe("Claude Code that MirrorMix starts without a sign-in", () => {
+describe("Claude Code that MirrorMixCloud starts without a sign-in", () => {
   it("recognises the login screen", () => {
     expect(asksForLogin(["Select login method:", "❯ 1. Claude account with subscription", "  2. Anthropic Console account"])).toBe(true);
     expect(asksForLogin(["API Error: 401 · Please run /login"])).toBe(true);

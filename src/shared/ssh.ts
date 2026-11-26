@@ -124,7 +124,7 @@ export interface SshForward {
   /** Where the traffic goes. Unused for dynamic (SOCKS chooses). */
   destHost: string;
   destPort: number;
-  /** Start with MirrorMix. */
+  /** Start with MirrorMixCloud. */
   autoStart: boolean;
 }
 

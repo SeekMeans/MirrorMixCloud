@@ -88,7 +88,7 @@ export async function connectTarget(target: SshTarget, store: Pick<SshStore, "kn
     },
   };
   // An error after the connection is up (a reset, a dropped jump host) ends it through "close"; without a
-  // listener Node would treat it as unhandled and stop MirrorMix.
+  // listener Node would treat it as unhandled and stop MirrorMixCloud.
   client.on("error", () => undefined);
   // Servers that only offer keyboard-interactive get the saved password as the answer.
   client.on("keyboard-interactive", (_name, _instructions, _lang, prompts, finish) => finish(prompts.map(() => target.password ?? "")));

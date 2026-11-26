@@ -1,8 +1,8 @@
-# MirrorMix
+# MirrorMixCloud
 
 [中文说明](README.zh-CN.md)
 
-A local desk for sessions already on your machine. Open Claude Code, Codex, and Cursor chats in the browser and keep typing there. MirrorMix does **not** call model APIs; it reads and writes each tool’s own local records and talks to the desktop apps when needed.
+A local desk for sessions already on your machine. Open Claude Code, Codex, and Cursor chats in the browser and keep typing there. MirrorMixCloud does **not** call model APIs; it reads and writes each tool’s own local records and talks to the desktop apps when needed.
 
 Default URL: <http://127.0.0.1:3789>
 
@@ -19,7 +19,7 @@ Requires **Node.js 22+** (uses `node:sqlite`).
 
 ## Windows installer
 
-Maintainers can build a Setup exe on Windows with the local (gitignored) `deploy/build.ps1` script. The installer does not bundle Node.js; it requires Node.js 22+ on the target machine and installs a tray panel to start/stop MirrorMix.
+Maintainers can build a Setup exe on Windows with the local (gitignored) `deploy/build.ps1` script. The installer does not bundle Node.js; it requires Node.js 22+ on the target machine and installs a tray panel to start/stop MirrorMixCloud.
 
 ## Quick start
 
@@ -29,7 +29,7 @@ npm start
 ```
 
 
-`npm start` builds the client, then starts the server. When you see `MirrorMix listening on http://127.0.0.1:3789`, open that address in a browser.
+`npm start` builds the client, then starts the server. When you see `MirrorMixCloud listening on http://127.0.0.1:3789`, open that address in a browser.
 
 Development (server hot-reload):
 
@@ -75,13 +75,13 @@ In `desktop` mode the web UI drives the desktop session input via Windows UI Aut
 
 ## Security
 
-MirrorMix listens on **`127.0.0.1` only**. Do not bind it to `0.0.0.0`. It can send into Claude/Codex/Cursor and open shells in your project folders—exposing it on the public internet is equivalent to handing over the machine.
+MirrorMixCloud listens on **`127.0.0.1` only**. Do not bind it to `0.0.0.0`. It can send into Claude/Codex/Cursor and open shells in your project folders—exposing it on the public internet is equivalent to handing over the machine.
 
 To use it from a phone or another PC, put a reverse proxy or tunnel in front of `127.0.0.1:3789`, and:
 
 - Serve the outside with **HTTPS** (login uses the Windows account)
 - Prefer an extra gate (Tailscale, proxy auth, Cloudflare Access, etc.)
-- Keep MirrorMix login enabled; use a strong Windows password
+- Keep MirrorMixCloud login enabled; use a strong Windows password
 
 ### Tailscale (simple)
 

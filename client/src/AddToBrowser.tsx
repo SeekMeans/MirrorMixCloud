@@ -78,7 +78,7 @@ export function AddToBrowserDialog({ tool, id, path, name, onClose }: { tool: To
         <p className="add-browser-note">{tr("列表按项目文件夹保存，这个文件夹下的会话共用。", "The list is kept per project folder and shared by the conversations in it.")}</p>
         {state === "already" && <p className="add-browser-status">{tr("它已经在列表里了。", "It is already in the list.")}</p>}
         {state === "added" && <p className="add-browser-status is-ok">{tr("已加入。", "Added.")}</p>}
-        {state === "failed" && <p className="add-browser-status is-bad">{tr("没有加入。确认 MirrorMix 还在运行后再试。", "Not added. Check that MirrorMix is still running, then try again.")}</p>}
+        {state === "failed" && <p className="add-browser-status is-bad">{tr("没有加入。确认 MirrorMixCloud 还在运行后再试。", "Not added. Check that MirrorMixCloud is still running, then try again.")}</p>}
         <div className="add-browser-actions">
           <button type="button" className="quiet-button" onClick={onClose}>
             {state === "already" || state === "added" ? tr("关闭", "Close") : tr("取消", "Cancel")}

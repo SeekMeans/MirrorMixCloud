@@ -36,7 +36,7 @@ export interface TaskView extends TaskDefinition {
   exitCode?: number | null;
   /** Running only: the TCP ports its process tree listens on. */
   ports?: number[];
-  /** Running only: the tree holds this MirrorMix server, so stopping it takes the page away. */
+  /** Running only: the tree holds this MirrorMixCloud server, so stopping it takes the page away. */
   self?: boolean;
 }
 
@@ -63,7 +63,7 @@ export interface Spawned {
 export interface TaskHost {
   /**
    * Starts `command` through the shell in `cwd`, detached, with stdout and stderr going to `logFd`. When it ends,
-   * its exit code is written to `exitFile`, which a restarted MirrorMix reads.
+   * its exit code is written to `exitFile`, which a restarted MirrorMixCloud reads.
    */
   spawn(command: string, cwd: string, logFd: number, exitFile: string): Spawned;
   alive(pid: number): boolean;
@@ -71,7 +71,7 @@ export interface TaskHost {
   killTree(pid: number): Promise<void>;
   /** Listening ports and whether this server is inside, for each running root process. */
   describe(roots: number[]): Promise<Map<number, TreeInfo>>;
-  /** Restarts a run from outside its process tree: the way to restart the MirrorMix this code runs in. */
+  /** Restarts a run from outside its process tree: the way to restart the MirrorMixCloud this code runs in. */
   handOffRestart(job: RestartJob): void;
 }
 
@@ -166,16 +166,16 @@ export interface CommandTasks {
   remove(id: string): Promise<void>;
   start(id: string): TaskView;
   stop(id: string): Promise<TaskView>;
-  /** Stops and starts again. A run holding this MirrorMix is restarted by a helper, after this server is gone. */
+  /** Stops and starts again. A run holding this MirrorMixCloud is restarted by a helper, after this server is gone. */
   restart(id: string): Promise<TaskView>;
-  /** Adds the listening ports, and whether it is this MirrorMix, to each running task. */
+  /** Adds the listening ports, and whether it is this MirrorMixCloud, to each running task. */
   inspect(views: TaskView[]): Promise<TaskView[]>;
   log(id: string): { text: string; truncated: boolean };
 }
 
 /**
  * Commands the person keeps in Settings. Each run is a detached process writing to its own log file, and its PID is
- * saved, so a long-running one (a dev server) keeps going and stays tracked when MirrorMix itself restarts.
+ * saved, so a long-running one (a dev server) keeps going and stays tracked when MirrorMixCloud itself restarts.
  */
 export function createCommandTasks(dir: string, host: TaskHost = windowsHost): CommandTasks {
   const tasksFile = path.join(dir, "tasks.json");
@@ -190,7 +190,7 @@ export function createCommandTasks(dir: string, host: TaskHost = windowsHost): C
   const saveRuns = () => writeJson(runsFile, Object.fromEntries(runs));
   const logFile = (id: string) => path.join(logDir, `${id}.log`);
   const exitFile = (id: string) => path.join(logDir, `${id}.exit`);
-  /** The exit code the runner left behind, or null when it left none (killed, or the run is from an older MirrorMix). */
+  /** The exit code the runner left behind, or null when it left none (killed, or the run is from an older MirrorMixCloud). */
   const savedExit = (id: string): number | null => {
     try {
       const text = readFileSync(exitFile(id), "utf8").trim();

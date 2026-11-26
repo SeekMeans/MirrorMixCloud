@@ -16,7 +16,7 @@ const STATUS_LINE = `"statusLine": {
   "command": "node \\"E:/Me/AIMiss/scripts/claude-statusline.mjs\\""
 }`;
 
-/** How to use MirrorMix, in the order someone meets the features, in the interface language. */
+/** How to use MirrorMixCloud, in the order someone meets the features, in the interface language. */
 export function HelpContent() {
   return useLanguage() === "en" ? <HelpEn statusLine={STATUS_LINE} /> : <HelpZh />;
 }
@@ -55,15 +55,15 @@ function HelpZh() {
           </li>
           <li>Claude 桌面版里开着的会话，消息会写进桌面版，两边都能看到。</li>
           <li>
-            电脑<strong>锁屏</strong>时，桌面版窗口没法输入，MirrorMix 会自动换路：先写进正在运行的 Claude 进程；如果不行，就用自己的 Claude
-            接管这条会话，输入框上方会写“已由 MirrorMix 接管”。接管期间的新内容，要在桌面版里重新点开这条会话才看得到；接管时别同时在桌面版发消息。
+            电脑<strong>锁屏</strong>时，桌面版窗口没法输入，MirrorMixCloud 会自动换路：先写进正在运行的 Claude 进程；如果不行，就用自己的 Claude
+            接管这条会话，输入框上方会写“已由 MirrorMixCloud 接管”。接管期间的新内容，要在桌面版里重新点开这条会话才看得到；接管时别同时在桌面版发消息。
           </li>
           <li>
             Cursor 的消息锁屏时也照常写进 Cursor 窗口。窗口最小化了也没关系：锁屏时会在后台把它还原、发完再最小化回去；没锁屏时不会把窗口弹到你面前，改用 Cursor 命令行回复。Cursor 停在设置页时会先关掉设置页再发送。只有窗口发不出去时，才改用 Cursor 命令行回复，这需要先在电脑终端里运行一次 agent login。
           </li>
           <li>
             Codex 桌面版开着、并且里面有这条会话时，消息写进 Codex 窗口，两边都能看到。锁屏时交给 Codex 的后台服务；Codex 桌面版没开，或者窗口发不出去时，由
-            MirrorMix 自己的 Codex 接着这条会话回复，这时 Codex 桌面版要重新点开这条会话才看得到新内容。
+            MirrorMixCloud 自己的 Codex 接着这条会话回复，这时 Codex 桌面版要重新点开这条会话才看得到新内容。
           </li>
         </ul>
       </Topic>
@@ -73,7 +73,7 @@ function HelpZh() {
           <li>在某个工具的列表里，点文件夹右边的“+”。</li>
           <li>
             Claude 的新会话在你发出第一条消息时才真正建立：Claude 桌面版开着、没锁屏，并且桌面版左侧有这个文件夹时，会在桌面版里新建，桌面版的列表里也能看到它；这时桌面版窗口会切到这条新会话。否则由
-            MirrorMix 自己的 Claude 新建，只在网页上看得到。
+            MirrorMixCloud 自己的 Claude 新建，只在网页上看得到。
           </li>
           <li>
             Claude 或 Codex 第一次在一个文件夹里以命令行运行时，会先问<strong>是否信任这个文件夹</strong>。页面上会出现提示，点“信任并继续”即可，以后不会再问。
@@ -91,7 +91,7 @@ function HelpZh() {
           <li>“快捷命令”里可以存常用命令，点一下就执行。</li>
           <li>“启动服务”可以识别或手动配置项目的启动命令。每个服务在独立的终端标签里运行，可以单独停止或重启。</li>
           <li>手机上在下面的输入框里打完整行再点“执行”，旁边有 Tab、↑、↓、Ctrl+C、Esc。</li>
-          <li>MirrorMix 重启后，命令行都会结束。</li>
+          <li>MirrorMixCloud 重启后，命令行都会结束。</li>
         </ul>
       </Topic>
 
@@ -109,7 +109,7 @@ function HelpZh() {
             在“主机库 → 主机”里新建主机：地址、端口、用户名，登录方式选密码、密钥、身份或 SSH Agent。也可以点“导入 ~/.ssh/config”，一次带进已有的主机和密钥。主机可以放进分组（能嵌套），加标签和颜色，顶部搜索名称、地址、用户和标签。
           </li>
           <li>
-            点主机卡片就连接，上方多出一个终端标签；同一台主机可以开多个。关掉页面或换到手机，终端仍在 MirrorMix 里运行，回来时接着显示。终端上方的“片段”把常用命令一键输入进去，“SFTP”打开这台主机的文件。
+            点主机卡片就连接，上方多出一个终端标签；同一台主机可以开多个。关掉页面或换到手机，终端仍在 MirrorMixCloud 里运行，回来时接着显示。终端上方的“片段”把常用命令一键输入进去，“SFTP”打开这台主机的文件。
           </li>
           <li>
             第一次连接会显示服务器的<strong>主机密钥指纹</strong>，确认无误再点“信任并连接”。还没确认过的主机，卡片上名字旁边有一个盾牌问号图标。之后如果指纹变了，会红字提醒：可能是服务器重装了，也可能有人在中间冒充它。
@@ -158,16 +158,16 @@ function HelpZh() {
           </li>
           <li>
             <strong>Claude</strong>：显示 <strong>5 小时限额</strong>，从 Claude 桌面版的用量面板里读。打开这个面板会把 Claude
-            窗口带到最前面，所以 MirrorMix 只在锁屏时读（每分钟一次，读完马上关上）；你在电脑前时沿用上一次读到的数，超过 5 小时没读到就改显示周限额。想在电脑前也实时更新，可以用
+            窗口带到最前面，所以 MirrorMixCloud 只在锁屏时读（每分钟一次，读完马上关上）；你在电脑前时沿用上一次读到的数，超过 5 小时没读到就改显示周限额。想在电脑前也实时更新，可以用
             Claude
-            的状态栏把数据交给 MirrorMix（可选）：
+            的状态栏把数据交给 MirrorMixCloud（可选）：
             <ol>
               <li>
                 打开 <code>%USERPROFILE%\.claude\settings.json</code>，在最外层的大括号里加上：
                 <pre>{STATUS_LINE}</pre>
-                路径换成你电脑上 MirrorMix 所在的位置；已经有 statusLine 的，替换掉它。
+                路径换成你电脑上 MirrorMixCloud 所在的位置；已经有 statusLine 的，替换掉它。
               </li>
-              <li>之后在命令行里用 Claude（包括 MirrorMix 启动的会话）时，5 小时限额会自动更新到这里。</li>
+              <li>之后在命令行里用 Claude（包括 MirrorMixCloud 启动的会话）时，5 小时限额会自动更新到这里。</li>
             </ol>
             Claude 桌面版里的会话不会运行状态栏，只用桌面版时这个数不会变。
           </li>
@@ -176,9 +176,9 @@ function HelpZh() {
 
       <Topic title="外网访问">
         <ul>
-          <li>先在 MirrorMix 小程序里申请地址。审核通过后，小程序会显示子域名和连接口令。</li>
+          <li>先在 MirrorMixCloud 小程序里申请地址。审核通过后，小程序会显示子域名和连接口令。</li>
           <li>在“设置 → 通用设置 → 外网访问”里打开开关，填这两项，保存后用 https://子域名.mm.seekmeans.cn 访问。</li>
-          <li>frpc.exe 已随 MirrorMix 内置，外网访问开启时会自动运行，无需下载或填写路径。</li>
+          <li>frpc.exe 已随 MirrorMixCloud 内置，外网访问开启时会自动运行，无需下载或填写路径。</li>
           <li>开关下面设置访问密码。从外网打开时只需要输入这个密码；在这台电脑上打开不用登录。</li>
         </ul>
       </Topic>
@@ -189,11 +189,11 @@ function HelpZh() {
           <dd>先看输入框上方的提示。锁屏时会自动换路；如果提示“这一轮还在进行”，等它结束或直接发送排队。</dd>
           <dt>会话打开后马上显示“进程已退出”</dt>
           <dd>红色提示里是程序最后的输出。常见原因是 CLI 没装好或者没登录，在电脑终端里运行一次 claude 或 codex 看看。</dd>
-          <dt>预览打开是“需要从 MirrorMix 打开”</dt>
-          <dd>预览链接只能用一次，并且一分钟内有效。回到 MirrorMix 再点一次地球图标。</dd>
+          <dt>预览打开是“需要从 MirrorMixCloud 打开”</dt>
+          <dd>预览链接只能用一次，并且一分钟内有效。回到 MirrorMixCloud 再点一次地球图标。</dd>
           <dt>改了代码没生效</dt>
           <dd>
-            用 npm run dev 启动时会自动生效：页面的改动直接刷新；服务端的改动会让 MirrorMix 自动重启，这时已打开的命令行和接管的会话会结束。用 npm start
+            用 npm run dev 启动时会自动生效：页面的改动直接刷新；服务端的改动会让 MirrorMixCloud 自动重启，这时已打开的命令行和接管的会话会结束。用 npm start
             启动的不会自动更新，要按 Ctrl+C 后重新启动。
           </dd>
         </dl>

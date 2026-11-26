@@ -42,7 +42,7 @@ export const HomeIcon = () => (
     <path d="M6.6 13.3V9.9h2.8v3.4" />
   </Icon>
 );
-/** A pushpin, for sessions pinned in MirrorMix. Filled once pinned. */
+/** A pushpin, for sessions pinned in MirrorMixCloud. Filled once pinned. */
 export const PushpinIcon = ({ size = 22, filled = false }: { size?: number; filled?: boolean }) => (
   <svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M9.6 2.2 13.8 6.4l-1.4.6-2.3 2.3.3 3-1 1-2.5-2.5L3.4 14.3M6.9 10.8 5.2 9.1M4.4 6.1l1-1 3 .3 2.3-2.3.9-1.4" fill={filled ? "currentColor" : "none"} />
@@ -157,6 +157,20 @@ export const ComputerIcon = () => (
   <Icon>
     <rect x="2" y="3" width="12" height="8" rx="1.2" />
     <path d="M6 13.4h4M8 11v2.4" />
+  </Icon>
+);
+/** 用户管理: two people. */
+export const PersonIcon = () => (
+  <Icon>
+    <circle cx="6" cy="5.4" r="2.3" />
+    <path d="M1.9 13.2c.5-2.3 2.1-3.6 4.1-3.6s3.6 1.3 4.1 3.6" />
+    <path d="M10.4 3.4a2.1 2.1 0 0 1 0 4.1M12.1 9.9c1 .6 1.7 1.7 2 3.3" />
+  </Icon>
+);
+export const ChartIcon = () => (
+  <Icon>
+    <path d="M2.4 13.6h11.2" />
+    <path d="M4.2 11.6V8.4M7.2 11.6V4.4M10.2 11.6V6.6M13.2 11.6V2.6" />
   </Icon>
 );
 export const LeaveIcon = () => (

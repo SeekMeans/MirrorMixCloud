@@ -123,7 +123,7 @@ const MESSAGES = (): Record<string, string> => ({
   bad_dir: tr("目录里不能有换行。", "The folder cannot contain line breaks."),
   unknown_task: tr("这个任务已经不在了，刷新一下。", "This task is gone; refresh."),
   task_running: tr("这个任务正在执行，等它结束或先停止。", "This task is running. Wait for it or stop it first."),
-  unknown_run: tr("这次执行的记录已经不在了（MirrorMix 重启后不保留）。", "This run's record is gone (it is not kept across MirrorMix restarts)."),
+  unknown_run: tr("这次执行的记录已经不在了（MirrorMixCloud 重启后不保留）。", "This run's record is gone (it is not kept across MirrorMixCloud restarts)."),
   no_ssh_config: tr("没有找到 ~/.ssh/config。", "~/.ssh/config was not found."),
   not_found: tr("文件或文件夹不存在。", "The file or folder does not exist."),
   permission_denied: tr("没有权限。", "Permission denied."),
@@ -2333,7 +2333,7 @@ export function SshPlugin({ mobile = false, headerSlot = null }: { mobile?: bool
   const refresh = useCallback(async () => {
     try {
       const next = await ssh.state();
-      // A MirrorMix that has not reloaded since 任务 arrived sends no tasks; the page still opens.
+      // A MirrorMixCloud that has not reloaded since 任务 arrived sends no tasks; the page still opens.
       setState({ ...next, tasks: next.tasks ?? [], taskRuns: next.taskRuns ?? [] });
     } catch (caught) {
       setError(explain(caught));

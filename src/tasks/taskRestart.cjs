@@ -1,8 +1,8 @@
-// Restarts a command task whose process tree holds MirrorMix itself. MirrorMix cannot stop its own server and then
+// Restarts a command task whose process tree holds MirrorMixCloud itself. MirrorMixCloud cannot stop its own server and then
 // start it again, so it hands the job to this helper, which runs outside that tree: the first copy starts a second
 // one and exits at once, leaving the second with no parent in the tree, so stopping the tree does not stop it.
 // The second copy ends the old run, starts the command again through the task runner, and records the new PID where
-// the restarted MirrorMix reads it.
+// the restarted MirrorMixCloud reads it.
 const { spawn, execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -34,7 +34,7 @@ function writeJson(file, value) {
 }
 
 (async () => {
-  // Let MirrorMix answer the request that asked for this first.
+  // Let MirrorMixCloud answer the request that asked for this first.
   await sleep(400);
   try {
     execFileSync("taskkill.exe", ["/pid", String(job.oldPid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });

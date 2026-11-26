@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 export interface TreeInfo {
   /** TCP ports something in the tree is listening on, ascending. */
   ports: number[];
-  /** The tree holds the MirrorMix server answering this request: stopping it takes the page away. */
+  /** The tree holds the MirrorMixCloud server answering this request: stopping it takes the page away. */
   self: boolean;
 }
 

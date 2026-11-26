@@ -57,7 +57,7 @@ interface Props {
 }
 
 /**
- * The model the session is on, beside the session name. For a session running in MirrorMix's own Claude Code it
+ * The model the session is on, beside the session name. For a session running in MirrorMixCloud's own Claude Code it
  * also switches the model, by sending `/model <name>` the way it would be typed in the terminal.
  */
 export function ModelChip({ tool, model, effort, canSwitch, busy, onSwitch }: Props) {

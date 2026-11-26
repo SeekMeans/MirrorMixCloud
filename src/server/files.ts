@@ -76,7 +76,7 @@ export function listFolder(root: string, relative: string): { dir: string; entri
 }
 
 /**
- * Sends one file from the session folder to the page's preview. The page is on MirrorMix's own address, where the
+ * Sends one file from the session folder to the page's preview. The page is on MirrorMixCloud's own address, where the
  * login cookie lives, so nothing served here may run as a page: the sandbox gives HTML and SVG no scripts and an
  * origin of their own. (A page that should really run opens through the preview listener instead.)
  */

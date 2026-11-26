@@ -66,7 +66,7 @@ describe("deleting a session from the page", () => {
     supervisor.dispose();
   });
 
-  it("closes the process MirrorMix holds open for an idle session, then deletes it", async () => {
+  it("closes the process MirrorMixCloud holds open for an idle session, then deletes it", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "aimiss-delete-idle-"));
     const cwd = path.join(root, "work");
     const project = path.join(root, "projects", encodeClaudeProject(cwd));

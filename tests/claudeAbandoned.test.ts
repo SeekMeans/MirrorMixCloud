@@ -64,8 +64,8 @@ describe("rounds that never got an end", () => {
     expect(parseClaudeJsonl("s.jsonl", both, at(3))!.stallAfter).toBeUndefined();
   });
 
-  it("ends a round, running tool and all, that was left by a Claude Code process MirrorMix has since replaced", () => {
-    // A command was started, then MirrorMix restarted and began the session again with a new process.
+  it("ends a round, running tool and all, that was left by a Claude Code process MirrorMixCloud has since replaced", () => {
+    // A command was started, then MirrorMixCloud restarted and began the session again with a new process.
     const content = [user("build it", 0), call("t1", 2)].join("\n");
     const parsed = parseClaudeJsonl("s.jsonl", content, at(2))!;
     expect(parsed.turnComplete).toBe(false);

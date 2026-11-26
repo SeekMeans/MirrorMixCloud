@@ -94,7 +94,7 @@ describe("access password", () => {
     expect(cookie).not.toContain("right-secret");
     const loggedIn = await fetch(`${base}/api/session`, { headers: { cookie } });
     expect(loggedIn.status).toBe(200);
-    expect(await loggedIn.json()).toEqual({ ok: true, authenticated: true, signedIn: true });
+    expect(await loggedIn.json()).toEqual({ ok: true, authenticated: true, signedIn: true, role: "local" });
 
     const opened = await fetch(`${base}/api/catalog`, { headers: { cookie } });
     expect(opened.status).toBe(200);
@@ -144,7 +144,7 @@ describe("access password", () => {
     const base = await start(gated(async () => false, {}));
     const here = await fetch(`${base}/api/catalog`);
     expect(here.status).toBe(200);
-    expect(await (await fetch(`${base}/api/session`)).json()).toEqual({ ok: true, authenticated: true });
+    expect(await (await fetch(`${base}/api/session`)).json()).toEqual({ ok: true, authenticated: true, role: "local" });
     const outside = await fetch(`${base}/api/catalog`, { headers: { "x-forwarded-for": "203.0.113.9" } });
     expect(outside.status).toBe(401);
   });

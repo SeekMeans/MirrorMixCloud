@@ -86,7 +86,7 @@ export function callLimitMs(name: string, input: unknown): number | null {
 }
 
 /**
- * A round whose Claude Code went away mid-request (the process was stopped, MirrorMix restarted under it) never
+ * A round whose Claude Code went away mid-request (the process was stopped, MirrorMixCloud restarted under it) never
  * gets an end in the transcript. Replies stream records as they come and a running tool keeps its call open, so a
  * round with neither for this long is over. Applied on each read, since parsed transcripts are cached by file time.
  */
@@ -125,7 +125,7 @@ function settleStalled(parsed: ParsedSession, now: number): ParsedSession {
 }
 
 /**
- * A round left open by a Claude Code that is no longer there. When MirrorMix starts a session's Claude Code again
+ * A round left open by a Claude Code that is no longer there. When MirrorMixCloud starts a session's Claude Code again
  * (after a restart of its own, say), whatever the old process was doing went with it: the new one does not carry on
  * an earlier round, not even a tool call that never got its result. So a round whose last record is older than the
  * process now running the session is over, and its unfinished tool calls were interrupted.
@@ -281,7 +281,7 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
         messages[call.at] = { ...step, result };
       }
       // Claude Code's own notes ("the command below was run directly…") are not something the person said.
-      // A message sent from MirrorMix arrives through Claude's inbox and is stored as a meta record too, but it is the
+      // A message sent from MirrorMixCloud arrives through Claude's inbox and is stored as a meta record too, but it is the
       // person's own words and starts a round; only skip the meta records nobody typed.
       const rawText = typeof message.content === "string"
         ? message.content

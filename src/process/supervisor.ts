@@ -5,7 +5,7 @@ import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { cursorChatModel, readCursorQueue } from "../catalog/cursor";
 import type { ToolQuota } from "../catalog/quotas";
-import { indexSessions, listClaudeSessionFiles, listCodexSessionFiles, readCatalog, readSession, type Catalog, type CatalogRoots } from "../catalog/readCatalog";
+import { indexSessions, listClaudeSessionFiles, listCodexSessionFiles, readCatalog, readSession, type Catalog, type CatalogRoots, type StoredSession } from "../catalog/readCatalog";
 import { readSchedules } from "../schedule/readSchedules";
 import type { LaunchRequest, ParsedSession, ScheduleJob, SessionStatus, ToolBins, ToolId, ToolPrompt, TranscriptMessage } from "../shared/types";
 import { readScreenPrompt, screenAnswerKeys } from "../transcript/screenPrompt";
@@ -110,7 +110,7 @@ export interface SessionView {
   status: SessionStatus;
   sendEnabled: boolean;
   attached: "process" | "claude" | "desktop";
-  /** The desktop app could not take a message, so MirrorMix resumed the session in its own Claude Code. */
+  /** The desktop app could not take a message, so MirrorMixCloud resumed the session in its own Claude Code. */
   takenOver?: boolean;
   /** The terminal is asking whether to trust the folder; it takes no message until that is answered. */
   question?: "trust";
@@ -127,7 +127,7 @@ export interface SessionView {
   effort?: string;
   /** A message `/model <name>` reaches the tool's own command line, so the page can switch the model. */
   modelSwitch?: boolean;
-  /** Created from the MirrorMix page, so the page may delete it. Sessions the tools made themselves are theirs. */
+  /** Created from the MirrorMixCloud page, so the page may delete it. Sessions the tools made themselves are theirs. */
   deletable?: boolean;
   messages: TranscriptMessage[];
 }
@@ -168,12 +168,12 @@ interface Runtime {
   exitNote?: string;
   /**
    * The Claude desktop app could not take the message (the screen was locked, or its window would not send),
-   * so MirrorMix resumed the session in its own Claude Code. It keeps that process until the session is closed here.
+   * so MirrorMixCloud resumed the session in its own Claude Code. It keeps that process until the session is closed here.
    */
   takenOver?: boolean;
   /**
    * A new Claude session that exists only here until its first message. That message starts it in the desktop app
-   * when it can, so the app lists it too; otherwise in MirrorMix's own Claude Code, under this same id.
+   * when it can, so the app lists it too; otherwise in MirrorMixCloud's own Claude Code, under this same id.
    */
   draft?: boolean;
   /** The first message went to the desktop app; its session file has not been found yet. */
@@ -200,11 +200,11 @@ export interface SupervisorOptions {
   findClaudeInbox?: (sessionId: string, skipPids: number[]) => ClaudeInbox | null;
   injectClaude?: (inbox: ClaudeInbox, text: string) => Promise<void>;
   submitDesktop?: (title: string, text: string, replaceDraft?: boolean) => Promise<void>;
-  /** Whether the Claude Code that MirrorMix starts can be signed in now (the desktop app's sign-in can be found). */
+  /** Whether the Claude Code that MirrorMixCloud starts can be signed in now (the desktop app's sign-in can be found). */
   claudeSignedIn?: () => boolean;
   /** Sessions taken off the list without touching their files (the ones an app keeps). */
   hidden?: import("../settings/hiddenSessions").HiddenSessions;
-  /** Sessions created from the MirrorMix page. Only these can be deleted from it. */
+  /** Sessions created from the MirrorMixCloud page. Only these can be deleted from it. */
   madeHere?: import("../settings/hiddenSessions").HiddenSessions;
   /** Moves a deleted session's files somewhere they can still be restored from. */
   trash?: (paths: string[]) => Promise<void>;
@@ -251,6 +251,8 @@ export interface SupervisorOptions {
   workstationLocked?: () => Promise<boolean> | boolean;
   /** Delivers a Codex message through the local daemon, which keeps running while the terminal is frozen. */
   queueCodex?: (id: string, cwd: string, text: string) => Promise<void>;
+  /** Extra Codex options for a session in `cwd`: 用户管理 fences a user's folder in with Codex's sandbox. */
+  codexArgsFor?: (cwd: string) => string[];
 }
 
 const MAX_TEXT = 100_000;
@@ -333,10 +335,13 @@ export interface Supervisor {
   catalog(): Catalog;
   /** Messages sent today, per AI tool. */
   todayStats?(): TodayStats;
+  /** The day that `at` falls in (local time), split by whose each session is: `ownerOf` its folder (null: left out). */
+  dayStatsBy?(at: number, ownerOf: (cwd: string) => string | null): Record<string, TodayStats>;
   schedules(): ScheduleJob[];
   getSession(tool: ToolId, id: string): SessionView;
   open(tool: ToolId, id: string): SessionView;
-  create(tool: ToolId, workspacePath: string): Promise<SessionView>;
+  /** `allowNew`: the folder may be one no tool knows yet (a user's own folder under 用户管理). */
+  create(tool: ToolId, workspacePath: string, options?: { allowNew?: boolean }): Promise<SessionView>;
   close(tool: ToolId, id: string): SessionView;
   /** `replaceDraft`: the sender chose to send over a draft in the desktop app's input box. */
   send(tool: ToolId, id: string, text: string, options?: { replaceDraft?: boolean }): Promise<void>;
@@ -671,7 +676,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     if (!hasCli(tool)) throw new ApiError(409, tool === "claude" ? "claude_cli_missing" : "codex_cli_missing");
     let pty: PtyLike;
     try {
-      pty = options.spawn({ ...launchSpec(tool, cwd, options.bins, sessionId, codexOptions, newSessionId, initialPrompt), cols: 100, rows: 28 });
+      const extra = tool === "codex" ? options.codexArgsFor?.(cwd) ?? [] : [];
+      pty = options.spawn({ ...launchSpec(tool, cwd, options.bins, sessionId, [...codexOptions, ...extra], newSessionId, initialPrompt), cols: 100, rows: 28 });
     } catch {
       throw new ApiError(500, "failed");
     }
@@ -794,8 +800,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
    * A new DeepSeek Harness session exists only once its first message runs: the tool names it then. Until that, the
    * page holds it under a stand-in id, which keeps answering after the real one is known.
    */
-  const createDeepseek = async (workspacePath: string): Promise<SessionView> => {
-    if (!workspaceKnown("deepseek", workspacePath)) throw new ApiError(404, "unknown_workspace");
+  const createDeepseek = async (workspacePath: string, allowNew = false): Promise<SessionView> => {
+    if (!allowNew && !workspaceKnown("deepseek", workspacePath)) throw new ApiError(404, "unknown_workspace");
     if (!existsSync(workspacePath)) throw new ApiError(409, "missing_workspace");
     let made: string | null = null;
     if (options.deepseekApp?.available()) {
@@ -823,8 +829,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     return viewOf(runtime);
   };
 
-  const createCursor = async (workspacePath: string): Promise<SessionView> => {
-    if (!workspaceKnown("cursor", workspacePath)) throw new ApiError(404, "unknown_workspace");
+  const createCursor = async (workspacePath: string, allowNew = false): Promise<SessionView> => {
+    if (!allowNew && !workspaceKnown("cursor", workspacePath)) throw new ApiError(404, "unknown_workspace");
     if (!existsSync(workspacePath)) throw new ApiError(409, "missing_workspace");
     if (!options.createCursorChat) throw new ApiError(500, "failed");
     let id: string;
@@ -856,11 +862,12 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
    * is sent, so its session goes by a stand-in id until that file appears, then by the real one; the stand-in
    * keeps answering, so a page that still uses it follows along.
    */
-  const create = async (tool: ToolId, workspacePath: string): Promise<SessionView> => {
-    if (tool === "cursor") return createCursor(workspacePath);
-    if (tool === "deepseek") return createDeepseek(workspacePath);
+  const create = async (tool: ToolId, workspacePath: string, createOptions: { allowNew?: boolean } = {}): Promise<SessionView> => {
+    const allowNew = createOptions.allowNew === true;
+    if (tool === "cursor") return createCursor(workspacePath, allowNew);
+    if (tool === "deepseek") return createDeepseek(workspacePath, allowNew);
     if (options.desktopOnly) throw new ApiError(409, "desktop_create_required");
-    if (!workspaceKnown(tool, workspacePath)) throw new ApiError(404, "unknown_workspace");
+    if (!allowNew && !workspaceKnown(tool, workspacePath)) throw new ApiError(404, "unknown_workspace");
     if (!existsSync(workspacePath)) throw new ApiError(409, "missing_workspace");
     if (tool === "claude" && options.createDesktop && (await desktopMayCreate())) {
       // Nothing starts yet: the first message decides where the session lives.
@@ -1243,7 +1250,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           throw new ApiError(409, "desktop_draft");
         }
         // The app's list does not show the session (an old one, say). Nobody at a phone can go and click it open
-        // there, so MirrorMix runs it itself; only desktop-only mode, which never starts a CLI, gives up.
+        // there, so MirrorMixCloud runs it itself; only desktop-only mode, which never starts a CLI, gives up.
         if (reason === "missing" && options.desktopOnly) {
           abandonEarly();
           throw new ApiError(502, tool === "codex" ? "codex_unavailable" : "desktop_unavailable");
@@ -1259,7 +1266,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           throw new ApiError(502, "desktop_unavailable");
         } else if (tool === "codex") {
           // The Codex app is closed, the thread is not in it, or the screen is locked: the message goes to a Codex
-          // that MirrorMix runs on the same thread instead. Desktop-only mode starts no Codex of its own.
+          // that MirrorMixCloud runs on the same thread instead. Desktop-only mode starts no Codex of its own.
           if (options.desktopOnly) {
             abandonEarly();
             throw new ApiError(502, reason === "locked" ? "codex_locked" : reason === "missing" ? "codex_unavailable" : "codex_failed");
@@ -1382,7 +1389,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   /**
    * Sends the first message of a new Claude session. The desktop app is asked first, so the session shows in its
    * list; the session file it writes is then found by that message and followed like any other desktop session.
-   * When the app cannot take it, MirrorMix's own Claude Code starts the session under the id it already has.
+   * When the app cannot take it, MirrorMixCloud's own Claude Code starts the session under the id it already has.
    */
   const startDraft = async (runtime: Runtime, text: string) => {
     runtime.draft = false;
@@ -1474,7 +1481,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   };
 
   /**
-   * Resumes a desktop-app session in MirrorMix's own Claude Code (or Codex) and types the message there.
+   * Resumes a desktop-app session in MirrorMixCloud's own Claude Code (or Codex) and types the message there.
    * The conversation file is the same one, so this page keeps showing it; the desktop app shows the new turns
    * only once the session is opened there again.
    */
@@ -1552,7 +1559,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       emit(tool, id);
       return;
     }
-    // MirrorMix's own Claude Code or Codex terminal: Esc stops the reply in both.
+    // MirrorMixCloud's own Claude Code or Codex terminal: Esc stops the reply in both.
     if (runtime.pty) {
       runtime.pty.write("\u001b");
       if (tool === "codex") {
@@ -1699,13 +1706,13 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   };
 
   /**
-   * Deletes a session from the page. Files only MirrorMix and the command line use go to the Recycle Bin. A session an
+   * Deletes a session from the page. Files only MirrorMixCloud and the command line use go to the Recycle Bin. A session an
    * app keeps (the Claude or Codex desktop app, Cursor) is only taken off this list: its files are that app's data,
    * and deleting them underneath it would break the app's own list.
    */
   const remove = async (tool: ToolId, id: string): Promise<{ removed: "trash" | "hidden" }> => {
     const runtime = runtimeFor(tool, id);
-    // Only a reply under way stops it: its work would be lost. A process MirrorMix merely holds open for the
+    // Only a reply under way stops it: its work would be lost. A process MirrorMixCloud merely holds open for the
     // session (it opens one for any session looked at) is closed here first.
     const replying =
       runtime &&
@@ -1758,19 +1765,35 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     return { removed: "trash" };
   };
 
+  /** Counts the day `at` is in, a past day up to its end and today up to now, once for each owner. */
+  const dayStatsBy = (at: number, ownerOf: (cwd: string) => string | null): Record<string, TodayStats> => {
+    const index = indexSessions(options.roots);
+    const since = startOfToday(at);
+    const now = Math.min(Date.now(), since + 24 * 3_600_000 - 1);
+    const full = (tool: ToolId, session: StoredSession): ParsedSession =>
+      tool === "codex" ? (isCodexHistoryReference(session.filePath) ? readSession("codex", session.filePath) ?? session : session)
+        : tool === "cursor" ? readSession("cursor", session.filePath, options.roots.cursorStateDb) ?? session
+          : session;
+    const owners = new Map<string, Partial<Record<ToolId, ParsedSession[]>>>();
+    for (const tool of ["claude", "codex", "cursor", "deepseek"] as const) {
+      for (const session of index[tool]) {
+        // A session not touched since the day began has nothing from that day.
+        if (Date.parse(session.updatedAt) < since) continue;
+        const owner = ownerOf(session.cwd);
+        if (owner === null) continue;
+        const sessions = owners.get(owner) ?? {};
+        (sessions[tool] ??= []).push(full(tool, session));
+        owners.set(owner, sessions);
+      }
+    }
+    return Object.fromEntries([...owners].map(([owner, sessions]) => [owner, countToday(sessions, now)]));
+  };
+  const dayStats = (at: number) => dayStatsBy(at, () => "all").all ?? countToday({}, Math.min(Date.now(), startOfToday(at) + 24 * 3_600_000 - 1));
+
   return {
     remove,
-    todayStats: () => {
-      const today = indexSessions(options.roots);
-      const now = Date.now();
-      const since = startOfToday(now);
-      return countToday({
-        ...today,
-        codex: today.codex.map((session) => isCodexHistoryReference(session.filePath) && Date.parse(session.updatedAt) >= since
-          ? readSession("codex", session.filePath) ?? session : session),
-        cursor: today.cursor.map((session) => readSession("cursor", session.filePath, options.roots.cursorStateDb) ?? session),
-      }, now);
-    },
+    todayStats: () => dayStats(Date.now()),
+    dayStatsBy,
     // A new Claude session can still start in the desktop app without the CLI; a new Codex one cannot.
     capabilities: () => ({
       create: {

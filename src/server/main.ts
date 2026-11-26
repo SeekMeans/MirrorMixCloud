@@ -35,6 +35,9 @@ import { createCommandTasks } from "../tasks/commandTasks";
 import { createWorkflowEngine } from "../workflow/engine";
 import { supervisorAi } from "../workflow/aiBridge";
 import { createModelStore } from "../models/modelStore";
+import { createUserStore, insideFolder } from "../users/userStore";
+import { createUsageStore } from "../users/usageStore";
+import { readCodexConfig, usesLegacySandbox } from "../users/codexGuard";
 import { createPreview, htmlFileAt, htmlFilesIn, listeningPorts, localPreviewOrigin } from "./preview";
 
 const PROCESS_QUERY = [
@@ -156,8 +159,14 @@ const desktop = createDesktopComposer("claude", path.join(home, ".mirrormix", "c
 const codexDesktop = createDesktopComposer("codex");
 const cursorDesktop = createCursorComposer();
 const workstation = createWorkstationLock();
+/**
+ * 用户管理: a Codex started in a user's folder is fenced in with Codex's own sandbox. Which form depends on whether
+ * ~/.codex/config.toml sets sandbox_mode (then permission profiles would be ignored), read at each launch.
+ */
+const codexGuard = (cwd: string) => users.codexArgs(cwd, usesLegacySandbox(readCodexConfig(process.env.CODEX_HOME || path.join(home, ".codex"))));
 const supervisor = createSupervisor({
   bins,
+  codexArgsFor: codexGuard,
   desktopOnly,
   roots,
   listProcesses,
@@ -175,9 +184,9 @@ const supervisor = createSupervisor({
   desktopCanCreate: async () => detectTools(listProcesses()).claude.running && !(await workstation.locked()),
   findClaudeInbox: (id, skipPids) => claudeInboxForSession(id, skipPids, Date.now(), claudeHostSession(roots.claudeDataDir, id) ?? ""),
   // A Codex thread open in the Codex app gets its messages there; without the app (or while the screen is locked)
-  // MirrorMix's own Codex takes them, except in desktop-only mode, which never starts one.
+  // MirrorMixCloud's own Codex takes them, except in desktop-only mode, which never starts one.
   submitCodex: (title, text, id, replaceDraft) => codexDesktop.submit(title, text, id, replaceDraft),
-  // Outside desktop-only mode a thread counts as the app's only while the app is open; otherwise MirrorMix runs it.
+  // Outside desktop-only mode a thread counts as the app's only while the app is open; otherwise MirrorMixCloud runs it.
   codexDesktopSession: (id) =>
     desktopOnly || detectTools(listProcesses()).codex.running ? codexDesktopSession(roots.codexSessionsDir, id) : null,
   desktopSession: (id) => claudeDesktopSession(roots.claudeDataDir, id),
@@ -232,7 +241,7 @@ const supervisor = createSupervisor({
     return startDeepseekRun(found, cwd, text, sessionId, onExit, key);
   },
   workstationLocked: () => workstation.locked(),
-  queueCodex: (id, cwd, text) => queueCodexMessage(bins, id, cwd, text),
+  queueCodex: (id, cwd, text) => queueCodexMessage(bins, id, cwd, text, codexGuard(cwd)),
   spawn(spec) {
     if (desktopOnly) throw new Error("Desktop mode does not launch agent CLIs");
     const terminal = pty.spawn(spec.file, spec.args, {
@@ -276,7 +285,7 @@ const pages: PageServer | undefined = dev
       handle(request, response) {
         if (devPages) return devPages(request, response);
         response.writeHead(503, { "content-type": "text/plain; charset=utf-8", "retry-after": "1" });
-        response.end("MirrorMix is starting");
+        response.end("MirrorMixCloud is starting");
       },
       ownsUpgrade: (request) => request.headers["sec-websocket-protocol"] === "vite-hmr",
     }
@@ -285,6 +294,18 @@ const pages: PageServer | undefined = dev
 // 模型管理: models reached by API (DeepSeek, 通义千问…), keys sealed with DPAPI like the SSH secrets.
 const modelStore = createModelStore(path.join(home, ".mirrormix", "models.json"), dpapiBox());
 const sshStore = createSshStore(path.join(home, ".mirrormix", "ssh.json"), dpapiBox(), sshKeyTools);
+// 用户管理: people who reach this PC at an address of their own, each kept to a folder of their own.
+const users = createUserStore(process.env.AIMISS_USERS || path.join(home, ".mirrormix", "users.json"), {
+  reserved: () => [remote.view().subdomain, remote.view().binding.slug].filter(Boolean),
+});
+remote.setUsers?.(users.view().users.filter((user) => !user.disabled).map((user) => user.slug));
+// Each user's daily use of the AI tools, counted from the transcripts by whose folder each session is in.
+const usage = createUsageStore(process.env.AIMISS_USAGE || path.join(home, ".mirrormix", "usage.json"), {
+  users: () => users.view().users.map((user) => ({ slug: user.slug, name: user.name, folder: user.folder })),
+  count: (at, ownerOf) => supervisor.dayStatsBy?.(at, ownerOf) ?? {},
+  inside: insideFolder,
+});
+usage.start();
 const sshPlugin = { store: sshStore, manager: createSshManager(sshStore, (target) => connectTarget(target, sshStore)) };
 const server = createApp(supervisor, settings, {
   // From outside, the access password set under 外网访问; on this PC itself nothing is asked.
@@ -335,7 +356,7 @@ const server = createApp(supervisor, settings, {
     ai: supervisorAi(supervisor),
     model: ({ modelId, system, prompt, json, timeoutMs, signal }) =>
       modelStore.chat(modelId, [...(system ? [{ role: "system" as const, content: system }] : []), { role: "user", content: prompt }], { json, timeoutMs, signal }),
-  }), modelStore);
+  }), modelStore, undefined, users, usage);
 if (dev) {
   const { createServer } = await import("vite");
   const { default: react } = await import("@vitejs/plugin-react");
@@ -372,7 +393,7 @@ try {
   /* the first request will read whatever could not be read now */
 }
 await listenLocal(server, port);
-console.log(`MirrorMix listening on http://127.0.0.1:${port}`);
+console.log(`MirrorMixCloud listening on http://127.0.0.1:${port}`);
 try {
   await preview.listen("127.0.0.1");
 } catch {

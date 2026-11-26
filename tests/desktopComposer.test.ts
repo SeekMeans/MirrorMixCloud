@@ -28,7 +28,7 @@ describe("native desktop selectors", () => {
       $script:docs = @([pscustomobject]@{Current=[pscustomobject]@{Name=''}}, [pscustomobject]@{Current=[pscustomobject]@{Name='中文会话 - Claude Code'}})
       $claude = @{prompt=(Find-Prompt $win).Current.Name; title=(Get-ActiveTitle $win)}
       $Tool = 'codex'; $script:promptName = '和 Codex 一起工作'
-      $script:docs = @([pscustomobject]@{Current=[pscustomobject]@{Name='Codex title'}}, [pscustomobject]@{Current=[pscustomobject]@{Name='MirrorMix'}})
+      $script:docs = @([pscustomobject]@{Current=[pscustomobject]@{Name='Codex title'}}, [pscustomobject]@{Current=[pscustomobject]@{Name='MirrorMixCloud'}})
       @{
         claude=$claude
         codex=@{prompt=(Find-Prompt $win).Current.Name; title=(Get-ActiveTitle $win)}

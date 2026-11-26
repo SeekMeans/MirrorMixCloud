@@ -36,7 +36,7 @@ export interface ToolPrompt {
   /** For a question: the short header above it (AskUserQuestion's chip), when there is one. */
   header?: string;
   options: Array<{ id: string; label: string; description?: string; tone?: "yes" | "no" }>;
-  /** Where it is answered: keys in MirrorMix's own terminal, or a click in the app's window. */
+  /** Where it is answered: keys in MirrorMixCloud's own terminal, or a click in the app's window. */
   via: "terminal" | "window";
   /** Seen in the transcript only, with no way to answer from here yet: the card says where to answer. */
   readOnly?: boolean;

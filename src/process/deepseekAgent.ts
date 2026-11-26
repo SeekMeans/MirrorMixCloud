@@ -91,7 +91,7 @@ export function startDeepseekRun(
   text: string,
   sessionId: string | undefined,
   onExit: (result: DeepseekRunResult) => void,
-  /** The key for this run; a DEEPSEEK_API_KEY already in MirrorMix's environment wins. */
+  /** The key for this run; a DEEPSEEK_API_KEY already in MirrorMixCloud's environment wins. */
   apiKey = "",
 ): DeepseekRun {
   const args = ["--expose-internals", bins.cli, "headless", "--json", ...(sessionId ? ["--session-id", sessionId] : []), "-"];

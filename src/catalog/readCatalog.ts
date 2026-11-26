@@ -25,7 +25,7 @@ export interface CatalogRoots {
   cursorProjectsDir?: string;
   /** DeepSeek Harness's sessions folder (`~/.dsh/sessions`). */
   deepseekSessionsDir?: string;
-  /** MirrorMix's own list of Cursor chats deleted from the page. */
+  /** MirrorMixCloud's own list of Cursor chats deleted from the page. */
   hiddenSessionsFile?: string;
 }
 

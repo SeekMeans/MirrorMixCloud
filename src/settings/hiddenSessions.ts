@@ -3,7 +3,7 @@ import path from "node:path";
 import type { ToolId } from "../shared/types";
 
 /**
- * Sessions removed from MirrorMix's list without touching their files: the ones an app keeps (the Claude or Codex
+ * Sessions removed from MirrorMixCloud's list without touching their files: the ones an app keeps (the Claude or Codex
  * desktop app, Cursor), whose files are part of that app's own data.
  */
 export interface HiddenSessions {
