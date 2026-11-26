@@ -4,7 +4,7 @@
 
 A local desk for sessions already on your machine. Open Claude Code, Codex, and Cursor chats in the browser and keep typing there. MirrorMix does **not** call model APIs; it reads and writes each tool’s own local records and talks to the desktop apps when needed.
 
-Default URL: <http://127.0.0.1:4789>
+Default URL: <http://127.0.0.1:3789>
 
 Requires **Node.js 22+** (uses `node:sqlite`).
 
@@ -29,7 +29,7 @@ npm start
 ```
 
 
-`npm start` builds the client, then starts the server. When you see `MirrorMix listening on http://127.0.0.1:4789`, open that address in a browser.
+`npm start` builds the client, then starts the server. When you see `MirrorMix listening on http://127.0.0.1:3789`, open that address in a browser.
 
 Development (server hot-reload):
 
@@ -49,7 +49,7 @@ npm run dev
 Stop with Ctrl+C in the terminal that started it. If that terminal is gone:
 
 ```powershell
-$conn = Get-NetTCPConnection -LocalPort 4789 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+$conn = Get-NetTCPConnection -LocalPort 3789 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($conn) { Stop-Process -Id $conn.OwningProcess }
 ```
 
@@ -77,7 +77,7 @@ In `desktop` mode the web UI drives the desktop session input via Windows UI Aut
 
 MirrorMix listens on **`127.0.0.1` only**. Do not bind it to `0.0.0.0`. It can send into Claude/Codex/Cursor and open shells in your project folders—exposing it on the public internet is equivalent to handing over the machine.
 
-To use it from a phone or another PC, put a reverse proxy or tunnel in front of `127.0.0.1:4789`, and:
+To use it from a phone or another PC, put a reverse proxy or tunnel in front of `127.0.0.1:3789`, and:
 
 - Serve the outside with **HTTPS** (login uses the Windows account)
 - Prefer an extra gate (Tailscale, proxy auth, Cloudflare Access, etc.)
@@ -86,14 +86,14 @@ To use it from a phone or another PC, put a reverse proxy or tunnel in front of 
 ### Tailscale (simple)
 
 ```powershell
-tailscale serve --bg 4789
+tailscale serve --bg 3789
 ```
 
 Open `https://<machine>.<tailnet>.ts.net` from your phone on the same Tailscale account.
 
 ### Self-hosted tunnel
 
-Point frp/Caddy/nginx (or similar) at `127.0.0.1:4789`, terminate TLS on the server, and do not expose the raw tunnel port to the internet. If your public origin differs from what the browser uses, set:
+Point frp/Caddy/nginx (or similar) at `127.0.0.1:3789`, terminate TLS on the server, and do not expose the raw tunnel port to the internet. If your public origin differs from what the browser uses, set:
 
 ```powershell
 $env:MIRRORMIX_ALLOWED_ORIGINS = "https://mm.example.com"
@@ -104,7 +104,7 @@ npm start
 
 | Item | Where |
 |---|---|
-| Port | `AIMISS_PORT` (default `4789`) |
+| Port | `AIMISS_PORT` (default `3789`) |
 | Connection mode | `AIMISS_CONNECTION_MODE` or `~\.mirrormix\connection-mode.json` |
 | Global shortcuts | `~\.mirrormix\commands.json` (or `AIMISS_COMMANDS`) |
 | Remote / tunnel settings | `~\.mirrormix\` and optional `mirrormix.config.json` / `MIRRORMIX_CONFIG` |

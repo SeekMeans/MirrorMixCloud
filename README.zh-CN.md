@@ -4,7 +4,7 @@
 
 本机的会话台。打开 Claude Code、Codex、Cursor 里已有的会话，在浏览器里接着写。MirrorMix **不调用模型接口**，只读写这三个工具在本机上的记录，并在需要时操作桌面端窗口。
 
-默认地址：<http://127.0.0.1:4789>
+默认地址：<http://127.0.0.1:3789>
 
 需要 **Node.js 22+**（使用 `node:sqlite`）。
 
@@ -29,7 +29,7 @@ npm install
 npm start
 ```
 
-`npm start` 会先构建页面，再启动服务。终端出现 `MirrorMix listening on http://127.0.0.1:4789` 后，用浏览器打开该地址。
+`npm start` 会先构建页面，再启动服务。终端出现 `MirrorMix listening on http://127.0.0.1:3789` 后，用浏览器打开该地址。
 
 开发模式（服务端热更新）：
 
@@ -49,7 +49,7 @@ npm run dev
 在启动它的终端里按 Ctrl+C 停止。终端已经不在时：
 
 ```powershell
-$conn = Get-NetTCPConnection -LocalPort 4789 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+$conn = Get-NetTCPConnection -LocalPort 3789 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($conn) { Stop-Process -Id $conn.OwningProcess }
 ```
 
@@ -77,7 +77,7 @@ $env:AIMISS_CONNECTION_MODE = "desktop"
 
 MirrorMix **只监听 `127.0.0.1`**，不要改成 `0.0.0.0`。它能往 Claude / Codex / Cursor 发指令，也能在工作目录打开命令行——直接挂到公网等于交出这台电脑。
 
-从手机或其它电脑访问时，在本机前面放反向代理或隧道，转发到 `127.0.0.1:4789`，并做到：
+从手机或其它电脑访问时，在本机前面放反向代理或隧道，转发到 `127.0.0.1:3789`，并做到：
 
 - 外面用 **HTTPS**（登录用的是 Windows 账号）
 - 最好再加一道门（Tailscale、代理密码、Cloudflare Access 等）
@@ -86,14 +86,14 @@ MirrorMix **只监听 `127.0.0.1`**，不要改成 `0.0.0.0`。它能往 Claude 
 ### Tailscale（推荐自用）
 
 ```powershell
-tailscale serve --bg 4789
+tailscale serve --bg 3789
 ```
 
 同一 Tailscale 账号下，手机打开 `https://电脑名.你的tailnet名.ts.net`。
 
 ### 自建隧道
 
-用 frp / Caddy / nginx 等把流量转到 `127.0.0.1:4789`，在服务器上终止 TLS，不要把隧道原始端口直接暴露到公网。若公网地址与浏览器访问地址不一致，启动前设置：
+用 frp / Caddy / nginx 等把流量转到 `127.0.0.1:3789`，在服务器上终止 TLS，不要把隧道原始端口直接暴露到公网。若公网地址与浏览器访问地址不一致，启动前设置：
 
 ```powershell
 $env:MIRRORMIX_ALLOWED_ORIGINS = "https://mm.example.com"
@@ -104,7 +104,7 @@ npm start
 
 | 项 | 位置 |
 |---|---|
-| 端口 | `AIMISS_PORT`（默认 `4789`） |
+| 端口 | `AIMISS_PORT`（默认 `3789`） |
 | 通信模式 | `AIMISS_CONNECTION_MODE` 或 `~\.mirrormix\connection-mode.json` |
 | 全局快捷命令 | `~\.mirrormix\commands.json`（或 `AIMISS_COMMANDS`） |
 | 外网 / 隧道 | `~\.mirrormix\`，以及可选的 `mirrormix.config.json` / `MIRRORMIX_CONFIG` |

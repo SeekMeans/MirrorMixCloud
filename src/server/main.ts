@@ -251,7 +251,7 @@ const supervisor = createSupervisor({
   },
 });
 
-const port = Number(process.env.AIMISS_PORT ?? 4789);
+const port = Number(process.env.AIMISS_PORT ?? 3789);
 // Pages running on this PC (a dev server) are shown through this second listener, at the root of their own address.
 const previewPort = Number(process.env.AIMISS_PREVIEW_PORT ?? port + 1);
 const preview = createPreview({ port: previewPort, blocked: [port, previewPort] });

@@ -10,8 +10,8 @@ function SecurityContent() {
       <section className="help-topic">
         <h3>{tr("本机数据", "Local data")}</h3>
         <p>{tr(
-          "MirrorMix 在本机运行，默认只监听 127.0.0.1:4789。它不调用模型 API，会读取和写入本机 AI 工具的会话记录，并在需要时与桌面应用交互。",
-          "MirrorMix runs on this computer and listens on 127.0.0.1:4789 by default. It does not call model APIs. It reads and writes local AI tool session records and may interact with desktop apps.",
+          "MirrorMix 在本机运行，默认只监听 127.0.0.1:3789。它不调用模型 API，会读取和写入本机 AI 工具的会话记录，并在需要时与桌面应用交互。",
+          "MirrorMix runs on this computer and listens on 127.0.0.1:3789 by default. It does not call model APIs. It reads and writes local AI tool session records and may interact with desktop apps.",
         )}</p>
       </section>
       <section className="help-topic">
