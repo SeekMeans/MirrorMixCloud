@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { tr, uiLocale, useLanguage, type UiLanguage } from "./i18n";
-import { ALL_TOOLS, type ToolId, type ToolPrefs } from "./api";
+import { ALL_TOOLS, type Catalog, type ToolId, type ToolPrefs, type ToolQuota } from "./api";
 import { ModelManager } from "./Models";
 import {
   BackIcon,
@@ -22,13 +22,65 @@ import {
 import { RemotePanel } from "./Remote";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ToolIcon } from "./ToolIcon";
-import { toolName } from "./text";
+import { timeUntil, toolName } from "./text";
 import { PLUGINS, PluginMarket, type PluginId } from "./Plugins";
 import { THEME_LABEL, useTheme, type Theme } from "./theme";
 import { WORKFLOWS_SHOWN } from "./features";
 import { UsersPanel } from "./Users";
 import { UsagePanel } from "./Usage";
 import { isLocal, isMember } from "./role";
+
+/**
+ * A tool's limit inside its card: the window (usually 5小时), how much of it is used, and how long until it resets.
+ * Ticks on its own, so the countdown moves while the page stays open.
+ */
+function CardQuota({ quota }: { quota: ToolQuota | null | undefined }) {
+  const [now, setNow] = useState(() => Date.now());
+  const resetsAt = quota?.resetsAt ?? null;
+  useEffect(() => {
+    if (resetsAt == null) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [resetsAt]);
+  if (!quota) {
+    return (
+      <div className="card-quota is-empty">
+        <span className="card-quota-name">{tr("5小时限额", "5h limit")}</span>
+        <span className="card-quota-reset">{tr("暂无数据", "Not known yet")}</span>
+      </div>
+    );
+  }
+  const windowName = quota.label.replace(/\s*(\d+%|已满)$/, "") || "5小时";
+  const percent = quota.percent == null ? null : Math.max(0, Math.min(100, Math.round(quota.percent)));
+  // Some tools have no limit to read and name the current model instead (Cursor: "Grok 4.7").
+  if (percent == null && !/^(5小时|本周|本月)/.test(windowName)) {
+    return (
+      <div className="card-quota is-empty" title={quota.title}>
+        <span className="card-quota-name">{tr("当前模型", "Current model")}</span>
+        <span className="card-quota-value">{quota.label}</span>
+      </div>
+    );
+  }
+  const reset =
+    resetsAt != null && resetsAt > now
+      ? tr(`${timeUntil(resetsAt, now)}后重置`, `Resets in ${timeUntil(resetsAt, now)}`)
+      : quota.resetLabel || tr("重置时间未知", "Reset time not known");
+  return (
+    <div className={`card-quota is-${quota.level ?? "ok"}`} title={quota.title}>
+      <div className="card-quota-line">
+        <span className="card-quota-name">{tr(`${windowName}限额`, `${windowName.replace("5小时", "5h").replace("本周", "Weekly")} limit`)}</span>
+        <span className="card-quota-value">{percent == null ? (quota.level === "full" ? tr("已满", "Full") : tr("暂无数据", "Not known yet")) : tr(`已用 ${percent}%`, `${percent}% used`)}</span>
+      </div>
+      {percent != null && (
+        <span className="card-quota-bar" aria-hidden="true">
+          <span style={{ width: `${percent}%` }} />
+        </span>
+      )}
+      <span className="card-quota-reset">{reset}</span>
+    </div>
+  );
+}
 
 export type Section = "general" | "tools" | "remote" | "models" | "market" | "users" | "usage";
 
@@ -86,6 +138,7 @@ export function SettingsDialog({
   onPlugins,
   pluginCount = null,
   prefs,
+  quotas,
   checking,
   checkedAt,
   error,
@@ -109,6 +162,8 @@ export function SettingsDialog({
   /** How many plugins are added, shown on that row; null while unknown. */
   pluginCount?: number | null;
   prefs: ToolPrefs | null;
+  /** Each tool's current limit, as the sidebar shows it; absent while unknown. */
+  quotas?: Catalog["quotas"];
   checking: boolean;
   checkedAt: Date | null;
   error: string;
@@ -215,6 +270,7 @@ export function SettingsDialog({
                     <span />
                   </button>
                 </div>
+                <CardQuota quota={quotas?.[tool]} />
                 {prefs ? (
                   <span className={running ? "link-state on" : "link-state"}>
                     <span className="dot" />

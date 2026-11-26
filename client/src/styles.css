@@ -5390,3 +5390,23 @@ button.pref-row:active { background: var(--rail); }
 .usage-table th[scope="row"] code { color: var(--muted); font-size: 12px; margin-left: 4px; }
 .usage-table tr.is-idle td, .usage-table tr.is-idle th { color: var(--muted); }
 .usage-table tfoot th, .usage-table tfoot td { font-weight: 600; border-bottom: 0; }
+
+/* A tool's limit inside its settings card: window, share used, a bar, and the time until it resets. */
+.card-quota { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line-soft); font-size: 12px; }
+.card-quota-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.card-quota-name { color: var(--muted); }
+.card-quota-value { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); }
+.card-quota-bar { display: block; height: 4px; border-radius: 2px; background: var(--line-soft); overflow: hidden; }
+.card-quota-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--signal); }
+.card-quota.is-high .card-quota-bar > span { background: var(--amber); }
+.card-quota.is-full .card-quota-bar > span { background: var(--cc-err); }
+.card-quota.is-high .card-quota-value { color: var(--amber); }
+.card-quota.is-full .card-quota-value { color: var(--cc-err); }
+.card-quota-reset { color: var(--faint); font-family: var(--mono); font-size: 11.5px; }
+.card-quota.is-empty { display: flex; justify-content: space-between; }
+
+/* On a phone, one tool card per row. */
+.settings-page .tool-cards { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 760px) {
+  .tool-cards { grid-template-columns: minmax(0, 1fr); }
+}

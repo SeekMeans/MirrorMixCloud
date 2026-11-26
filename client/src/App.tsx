@@ -1026,6 +1026,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
           onPlugins={showPlugins}
           pluginCount={installed?.length ?? null}
           prefs={prefs}
+          quotas={catalog?.quotas}
           checking={checking}
           checkedAt={checkedAt}
           error={settingsError}
@@ -1087,6 +1088,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       {!mobile && settingsOpen && (
         <SettingsDialog
           prefs={prefs}
+          quotas={catalog?.quotas}
           checking={checking}
           checkedAt={checkedAt}
           error={settingsError}
