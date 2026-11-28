@@ -349,3 +349,36 @@ describe("switching on", () => {
     tunnel.dispose();
   });
 });
+
+describe("a 用户管理 user's address", () => {
+  it("is kept apart from remote.json, so an older copy rewriting that file does not lose it", async () => {
+    const { dir, tunnel } = setup();
+    tunnel.setUsers?.(["alice"]);
+    await tunnel.apply("alice", { forUser: true });
+    tunnel.dispose();
+    expect(readFileSync(path.join(dir, "remote.json"), "utf8")).not.toContain("alice");
+    expect(readFileSync(path.join(dir, "user-addresses.json"), "utf8")).toContain("alice");
+
+    // An older MirrorMix shares ~/.mirrormix and saves remote.json knowing nothing of users.
+    writeFileSync(path.join(dir, "remote.json"), JSON.stringify({ enabled: false, subdomain: "", sealedToken: "", applications: [] }));
+    const again = setup(dir).tunnel;
+    again.setUsers?.(["alice"]);
+    expect(again.userAddresses?.().alice).toMatchObject({ application: "pending" });
+    again.dispose();
+  });
+
+  it("moves a record saved in remote.json before the file existed", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "aimiss-apply-"));
+    writeFileSync(
+      path.join(dir, "remote.json"),
+      JSON.stringify({ enabled: false, subdomain: "", sealedToken: "", applications: [{ slug: "bob", status: "ready", message: "", submittedAt: 1, sealedToken: "sealed:t", forUser: true }] }),
+    );
+    const { tunnel } = setup(dir);
+    expect(tunnel.userAddresses?.().bob).toMatchObject({ application: "ready" });
+    tunnel.setUsers?.(["bob"]);
+    tunnel.update({ accessPassword: "secret1" });
+    expect(readFileSync(path.join(dir, "user-addresses.json"), "utf8")).toContain("bob");
+    expect(readFileSync(path.join(dir, "remote.json"), "utf8")).not.toContain("bob");
+    tunnel.dispose();
+  });
+});

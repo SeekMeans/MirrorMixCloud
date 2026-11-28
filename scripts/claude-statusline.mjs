@@ -3,7 +3,7 @@
 //
 // Claude Code runs this script whenever it redraws its status line and passes it a JSON description of the session
 // on stdin. For subscribers that includes rate_limits.five_hour / seven_day (used_percentage 0-100, resets_at in
-// Unix seconds). The script keeps the latest of those in ~/.mirrormix/claude-usage.json for MirrorMixCloud to read, and
+// Unix seconds). The script keeps the latest of those in ~/.mirrormixcloud/claude-usage.json for MirrorMixCloud to read, and
 // prints a short status line of its own.
 //
 // Set it up in ~/.claude/settings.json:
@@ -44,7 +44,7 @@ const fiveHour = windowOf(limits?.five_hour);
 const sevenDay = windowOf(limits?.seven_day);
 
 if (fiveHour || sevenDay) {
-  const dir = path.join(os.homedir(), ".mirrormix");
+  const dir = path.join(os.homedir(), ".mirrormixcloud");
   const file = path.join(dir, "claude-usage.json");
   try {
     mkdirSync(dir, { recursive: true });

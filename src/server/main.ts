@@ -16,6 +16,7 @@ import { claudeChildEnv, claudeHostAuthForLaunch, claudeHostSignedIn, claudeInbo
 import { queueCodexMessage } from "../process/codexQueue";
 import { moveToRecycleBin } from "../process/recycleBin";
 import { createHiddenSessions } from "../settings/hiddenSessions";
+import { createSessionNames } from "../settings/sessionNames";
 import { createCursorChat, resolveCursorAgent, startCursorRun } from "../process/cursorAgent";
 import { createDeepseekApp } from "../process/deepseekApp";
 import { deepseekExeFrom, readDeepseekKey, resolveDeepseek, startDeepseekRun, type DeepseekBins } from "../process/deepseekAgent";
@@ -23,13 +24,13 @@ import { createWorkstationLock } from "../process/workstationLock";
 import { resolveBins, terminalEnv } from "../process/launch";
 import { createSupervisor } from "../process/supervisor";
 import { createTunnel, loadRemoteServer } from "../remote/tunnel";
+import { dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataDir";
 import { createSettingsStore, detectTools } from "../settings/toolSettings";
 import { claudeUsageQuota, readStatusLineQuota } from "../catalog/quotas";
 import { desktopUsageQuota } from "../catalog/claudeDesktopUsage";
 import { claudeDesktopSession, claudeHostSession } from "../catalog/archive";
 import { codexDesktopSession } from "../catalog/codexDesktop";
 import { resolveClaudeDataDir } from "../catalog/claudeData";
-import { resolveConnectionMode } from "../settings/connectionMode";
 import { createApp, listenLocal, type PageServer } from "./app";
 import { createCommandTasks } from "../tasks/commandTasks";
 import { createWorkflowEngine } from "../workflow/engine";
@@ -95,8 +96,13 @@ try {
 }
 
 const home = os.homedir();
-const connectionMode = resolveConnectionMode(path.join(home, ".mirrormix", "connection-mode.json"));
-const desktopOnly = connectionMode === "desktop";
+// MirrorMixCloud's own state folder, apart from the older MirrorMix's ~/.mirrormix; filled from it on the first start.
+const dataHome = dataDir(home);
+if (migrateDataDir(dataHome, path.join(home, LEGACY_DATA_DIR_NAME))) console.log(`[setup] 已把 ~/${LEGACY_DATA_DIR_NAME} 复制到 ${dataHome}，此后两者分开保存。`);
+// MirrorMixCloud sends through the command-line tools only. Typing into the desktop apps' windows kept failing
+// ("发不出去"), so it is not wired in at all: whatever connection-mode.json says, sessions are resumed in a CLI here.
+const connectionMode = "legacy" as const;
+const desktopOnly = false;
 const roots = {
   claudeProjectsDir: process.env.AIMISS_CLAUDE_ROOT || path.join(home, ".claude", "projects"),
   codexSessionsDir: process.env.AIMISS_CODEX_ROOT || path.join(home, ".codex", "sessions"),
@@ -104,7 +110,7 @@ const roots = {
   cursorStateDb: process.env.AIMISS_CURSOR_DB || path.join(process.env.APPDATA || "", "Cursor", "User", "globalStorage", "state.vscdb"),
   cursorProjectsDir: process.env.AIMISS_CURSOR_PROJECTS || path.join(home, ".cursor", "projects"),
   deepseekSessionsDir: process.env.AIMISS_DEEPSEEK_ROOT || path.join(home, ".dsh", "sessions"),
-  hiddenSessionsFile: path.join(home, ".mirrormix", "deleted-sessions.json"),
+  hiddenSessionsFile: path.join(dataHome, "deleted-sessions.json"),
 };
 const cursorBins = resolveCursorAgent(process.env.AIMISS_CURSOR_AGENT || path.join(process.env.LOCALAPPDATA || "", "cursor-agent"));
 // Cursor's monthly usage, from the CLI's own /usage panel (it signs in with its own login). Off in desktop-only mode,
@@ -113,9 +119,9 @@ const cursorUsage =
   cursorBins && !desktopOnly
     ? createCursorUsageReader({
         bins: cursorBins,
-        usageDir: path.join(home, ".mirrormix", "cursor-usage"),
+        usageDir: path.join(dataHome, "cursor-usage"),
         chatsDir: path.join(home, ".cursor", "chats"),
-        cacheFile: path.join(home, ".mirrormix", "cursor-usage.json"),
+        cacheFile: path.join(dataHome, "cursor-usage.json"),
         spawn: (file, args, cwd) => {
           const terminal = pty.spawn(file, args, { name: "xterm-256color", cols: 110, rows: 40, cwd, env: process.env as Record<string, string>, useConptyDll: process.platform === "win32" });
           return {
@@ -155,7 +161,7 @@ function plainEnv(): Record<string, string> {
   return terminalEnv(process.env);
 }
 
-const desktop = createDesktopComposer("claude", path.join(home, ".mirrormix", "claude-desktop-usage.json"));
+const desktop = createDesktopComposer("claude", path.join(dataHome, "claude-desktop-usage.json"));
 const codexDesktop = createDesktopComposer("codex");
 const cursorDesktop = createCursorComposer();
 const workstation = createWorkstationLock();
@@ -171,41 +177,19 @@ const supervisor = createSupervisor({
   roots,
   listProcesses,
   // Deleting from the page: files only the CLI uses go to the Recycle Bin; an app's sessions just leave the list.
-  hidden: createHiddenSessions(path.join(home, ".mirrormix", "hidden-sessions.json")),
+  hidden: createHiddenSessions(path.join(dataHome, "hidden-sessions.json")),
   // Sessions created from the page; only these show a delete button.
-  madeHere: createHiddenSessions(path.join(home, ".mirrormix", "created-sessions.json")),
+  madeHere: createHiddenSessions(path.join(dataHome, "created-sessions.json")),
+  names: createSessionNames(path.join(dataHome, "session-names.json")),
   trash: moveToRecycleBin,
-  submitDesktop: (title, text, replaceDraft) => desktop.submit(title, text, undefined, replaceDraft),
+  // No desktop-app transport (submitDesktop, stopDesktop, createDesktop, submitCodex, desktop sessions, window
+  // prompts, submitCursor, the DeepSeek app): every message, new session and stop goes through the CLI.
   claudeSignedIn: () => claudeHostSignedIn(),
-  stopDesktop: (title) => desktop.stop(title),
-  stopCodex: (title, id) => codexDesktop.stop(title, id),
-  // A session made on the web starts in the Claude app when it is open, so the app lists it as well.
-  createDesktop: desktopOnly ? undefined : (folder, text) => desktop.create(folder, text),
-  desktopCanCreate: async () => detectTools(listProcesses()).claude.running && !(await workstation.locked()),
   findClaudeInbox: (id, skipPids) => claudeInboxForSession(id, skipPids, Date.now(), claudeHostSession(roots.claudeDataDir, id) ?? ""),
-  // A Codex thread open in the Codex app gets its messages there; without the app (or while the screen is locked)
-  // MirrorMixCloud's own Codex takes them, except in desktop-only mode, which never starts one.
-  submitCodex: (title, text, id, replaceDraft) => codexDesktop.submit(title, text, id, replaceDraft),
-  // Outside desktop-only mode a thread counts as the app's only while the app is open; otherwise MirrorMixCloud runs it.
-  codexDesktopSession: (id) =>
-    desktopOnly || detectTools(listProcesses()).codex.running ? codexDesktopSession(roots.codexSessionsDir, id) : null,
-  desktopSession: (id) => claudeDesktopSession(roots.claudeDataDir, id),
-  readDesktopStream: (title) => desktop.read(title),
-  // Questions the app windows ask in a conversation (allow, approve, pick), read off the window and answered there.
-  readWindowPrompt: (tool, title) =>
-    tool === "claude" ? desktop.prompt(title) : tool === "codex" ? codexDesktop.prompt(title) : tool === "cursor" ? cursorDesktop.prompt(title) : null,
-  answerWindowPrompt: (tool, title, label, id) =>
-    tool === "claude"
-      ? desktop.answer(title, label)
-      : tool === "codex"
-        ? codexDesktop.answer(title, label, id)
-        : tool === "cursor"
-          ? cursorDesktop.answer(title, label)
-          : Promise.reject(new Error("no_option")),
   // The status line or the desktop panel's five-hour window first. Without a current five-hour reading, the app's
   // own meter (usually the weekly limit, labelled 本周) still shows, rather than no quota at all.
   claudeUsage: () => {
-    const fromStatusLine = readStatusLineQuota(path.join(home, ".mirrormix", "claude-usage.json"));
+    const fromStatusLine = readStatusLineQuota(path.join(dataHome, "claude-usage.json"));
     if (!detectTools(listProcesses()).claude.running) return fromStatusLine;
     const usage = desktop.usage();
     // The app's usage button names its fullest window and is read live; when that is the 5-hour one it is newer
@@ -214,8 +198,6 @@ const supervisor = createSupervisor({
     const liveFiveHour = meter?.label.startsWith("5小时") ? meter : null;
     return fromStatusLine ?? liveFiveHour ?? desktopUsageQuota(usage) ?? meter;
   },
-  submitCursor: (title, text) => cursorDesktop.submit(title, text),
-  submitCursorNow: (title, text) => cursorDesktop.submitNow(title, text),
   cursorUsage: () => cursorUsageQuota(cursorUsage?.current() ?? null),
   disposeExtra: () => {
     cursorUsage?.dispose();
@@ -228,11 +210,6 @@ const supervisor = createSupervisor({
   startCursor: cursorBins
     ? (id, cwd, text, onExit) => startCursorRun(cursorBins, id, cwd, text, onExit)
     : undefined,
-  // While the app is open, messages go into it through its own local server, like typing into its window.
-  deepseekApp: createDeepseekApp({
-    credentialsFile: path.join(process.env.DSH_HOME || path.join(home, ".dsh"), ".credentials.yaml"),
-    listProcesses,
-  }),
   // Found when first needed: the running app tells where it is installed.
   startDeepseek: (cwd, text, sessionId, onExit) => {
     const found = deepseekBins();
@@ -264,13 +241,13 @@ const port = Number(process.env.AIMISS_PORT ?? 3789);
 // Pages running on this PC (a dev server) are shown through this second listener, at the root of their own address.
 const previewPort = Number(process.env.AIMISS_PREVIEW_PORT ?? port + 1);
 const preview = createPreview({ port: previewPort, blocked: [port, previewPort] });
-const settings = createSettingsStore(process.env.AIMISS_SETTINGS || path.join(home, ".mirrormix", "settings.json"), listProcesses);
+const settings = createSettingsStore(process.env.AIMISS_SETTINGS || path.join(dataHome, "settings.json"), listProcesses);
 // Reaching this PC from outside through your own server, switched on in Settings.
 const remoteConfigFile = path.resolve(process.env.MIRRORMIX_CONFIG || "mirrormix.config.json");
 const remoteServer = loadRemoteServer(remoteConfigFile);
 for (const problem of remoteServer.problems) console.warn(`[config] ${problem}`);
 const remote = createTunnel({
-  dir: path.join(home, ".mirrormix"),
+  dir: path.join(dataHome),
   localPort: port,
   server: remoteServer.server,
   configFile: remoteConfigFile,
@@ -292,15 +269,15 @@ const pages: PageServer | undefined = dev
   : undefined;
 // The SSH plugin: hosts, keychain and known hosts in ~/.mirrormix/ssh.json, secrets sealed with DPAPI.
 // 模型管理: models reached by API (DeepSeek, 通义千问…), keys sealed with DPAPI like the SSH secrets.
-const modelStore = createModelStore(path.join(home, ".mirrormix", "models.json"), dpapiBox());
-const sshStore = createSshStore(path.join(home, ".mirrormix", "ssh.json"), dpapiBox(), sshKeyTools);
+const modelStore = createModelStore(path.join(dataHome, "models.json"), dpapiBox());
+const sshStore = createSshStore(path.join(dataHome, "ssh.json"), dpapiBox(), sshKeyTools);
 // 用户管理: people who reach this PC at an address of their own, each kept to a folder of their own.
-const users = createUserStore(process.env.AIMISS_USERS || path.join(home, ".mirrormix", "users.json"), {
+const users = createUserStore(process.env.AIMISS_USERS || path.join(dataHome, "users.json"), {
   reserved: () => [remote.view().subdomain, remote.view().binding.slug].filter(Boolean),
 });
 remote.setUsers?.(users.view().users.filter((user) => !user.disabled).map((user) => user.slug));
 // Each user's daily use of the AI tools, counted from the transcripts by whose folder each session is in.
-const usage = createUsageStore(process.env.AIMISS_USAGE || path.join(home, ".mirrormix", "usage.json"), {
+const usage = createUsageStore(process.env.AIMISS_USAGE || path.join(dataHome, "usage.json"), {
   users: () => users.view().users.map((user) => ({ slug: user.slug, name: user.name, folder: user.folder })),
   count: (at, ownerOf) => supervisor.dayStatsBy?.(at, ownerOf) ?? {},
   inside: insideFolder,
@@ -311,7 +288,7 @@ const server = createApp(supervisor, settings, {
   // From outside, the access password set under 外网访问; on this PC itself nothing is asked.
   verify: async (password) => remote.checkAccess(password),
   ready: () => remote.hasAccessPassword(),
-  sessionFile: process.env.AIMISS_LOGIN_SESSIONS || path.join(home, ".mirrormix", "login-sessions.json"),
+  sessionFile: process.env.AIMISS_LOGIN_SESSIONS || path.join(dataHome, "login-sessions.json"),
 }, {
   elevated: terminalElevation(),
   windowsPty: commandPtyCompatibility().windowsPty,
@@ -350,9 +327,9 @@ const server = createApp(supervisor, settings, {
   htmlFiles: (root) => htmlFilesIn(root),
   htmlFile: (root, relative) => htmlFileAt(root, relative),
   origin: (throughTunnel, target) => (throughTunnel ? remote.previewOrigin() : localPreviewOrigin(previewPort, target)),
-}, pages, undefined, undefined, createCommandTasks(path.join(home, ".mirrormix")), undefined, sshPlugin,
+}, pages, undefined, undefined, createCommandTasks(path.join(dataHome)), undefined, sshPlugin,
   createWorkflowEngine({
-    dir: path.join(home, ".mirrormix"),
+    dir: path.join(dataHome),
     ai: supervisorAi(supervisor),
     model: ({ modelId, system, prompt, json, timeoutMs, signal }) =>
       modelStore.chat(modelId, [...(system ? [{ role: "system" as const, content: system }] : []), { role: "user", content: prompt }], { json, timeoutMs, signal }),

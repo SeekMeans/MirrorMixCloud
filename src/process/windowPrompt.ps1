@@ -136,9 +136,9 @@ function Answer-WindowPrompt($scope, [string]$label) {
 }
 
 # For working out a new app version's layout: the conversation's buttons and texts, written to
-# ~/.mirrormix/window-prompt-dump.txt. Names only, as UI Automation reports them; nothing is clicked.
+# ~/.mirrormixcloud/window-prompt-dump.txt. Names only, as UI Automation reports them; nothing is clicked.
 function Dump-WindowPrompt($scope, [string]$tool) {
-  $file = Join-Path $env:USERPROFILE ".mirrormix\window-prompt-dump.txt"
+  $file = Join-Path $env:USERPROFILE ".mirrormixcloud\window-prompt-dump.txt"
   $lines = @("=== " + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + " [" + $tool + "]")
   if (-not $scope) { $lines += "(no conversation found)" } else {
     $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker

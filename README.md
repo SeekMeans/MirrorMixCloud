@@ -63,7 +63,7 @@ For Codex and Claude to send through the desktop apps instead, set before start:
 $env:AIMISS_CONNECTION_MODE = "desktop"
 ```
 
-Or write `%USERPROFILE%\.mirrormix\connection-mode.json`:
+Or write `%USERPROFILE%\.mirrormixcloud\connection-mode.json`:
 
 ```json
 { "mode": "desktop" }
@@ -105,9 +105,9 @@ npm start
 | Item | Where |
 |---|---|
 | Port | `AIMISS_PORT` (default `3789`) |
-| Connection mode | `AIMISS_CONNECTION_MODE` or `~\.mirrormix\connection-mode.json` |
-| Global shortcuts | `~\.mirrormix\commands.json` (or `AIMISS_COMMANDS`) |
-| Remote / tunnel settings | `~\.mirrormix\` and optional `mirrormix.config.json` / `MIRRORMIX_CONFIG` |
+| Connection mode | `AIMISS_CONNECTION_MODE` or `~\.mirrormixcloud\connection-mode.json` |
+| Global shortcuts | `~\.mirrormixcloud\commands.json` (or `AIMISS_COMMANDS`) |
+| Remote / tunnel settings | `~\.mirrormixcloud\` and optional `mirrormix.config.json` / `MIRRORMIX_CONFIG` |
 
 Pinned chats, quotas, and most “how do I …” details are in the in-app Help page.
 

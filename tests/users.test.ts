@@ -150,7 +150,8 @@ describe("memberRefused", () => {
     expect(memberRefused("PUT", "/api/settings")).toBe(403);
     expect(memberRefused("GET", "/api/settings")).toBe(0);
     expect(memberRefused("GET", "/api/catalog")).toBe(0);
-    expect(memberRefused("GET", "/api/stats/today")).toBe(404);
+    expect(memberRefused("GET", "/api/stats/today")).toBe(0);
+    expect(memberRefused("GET", "/api/usage")).toBe(404);
   });
 });
 
@@ -187,6 +188,18 @@ describe("a user at their own address", () => {
         return { id: "new", workspacePath, messages: [] };
       },
       capabilities: () => ({ create: { claude: true, codex: true, cursor: true, deepseek: true } }),
+      // Stands in for the real count: how many sessions each owner has today, so a test sees whose were counted.
+      todayStats: () => ({ total: Object.keys(cwd).length }) as unknown as TodayStats,
+      dayStatsBy: (_at: number, ownerOf: (cwd: string) => string | null) => {
+        const counts: Record<string, TodayStats> = {};
+        for (const folder of Object.values(cwd)) {
+          const owner = ownerOf(folder);
+          if (owner === null) continue;
+          const day = (counts[owner] ??= { total: 0 } as unknown as TodayStats);
+          day.total += 1;
+        }
+        return counts;
+      },
     } as unknown as Supervisor;
     const server = createApp(
       supervisor,
@@ -238,6 +251,12 @@ describe("a user at their own address", () => {
     expect((await fetch(`${base}/api/sessions/close`, { method: "POST", headers: at(host, cookie), body: JSON.stringify({ tool: "claude", id: "o1" }) })).status).toBe(404);
     expect(await (await fetch(`${base}/api/schedules`, { headers: at(host, cookie) })).json()).toEqual([]);
     expect((await fetch(`${base}/api/users`, { headers: at(host, cookie) })).status).toBe(403);
+
+    // 工作台's 今天 counts only her own conversations; a user with none yet still gets an (empty) day, not nothing.
+    expect((await (await fetch(`${base}/api/stats/today`, { headers: at(host, cookie) })).json()).total).toBe(1);
+    expect((await (await fetch(`${base}/api/stats/today`)).json()).total).toBe(3);
+    const bob = await signIn(base, "bob.mm.example.com", "bob-pw!");
+    expect((await fetch(`${base}/api/stats/today`, { headers: at("bob.mm.example.com", bob.cookie) })).status).toBe(200);
 
     // The cookie from alice's address does not open bob's.
     expect((await fetch(`${base}/api/catalog`, { headers: at("bob.mm.example.com", cookie) })).status).toBe(401);

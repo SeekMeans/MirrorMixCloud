@@ -1,4 +1,4 @@
-import { currentOwner, currentUser, isMember } from "./role";
+import { currentOwner, currentUser, deskName, isMember } from "./role";
 import {
   memo,
   useEffect,
@@ -807,7 +807,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                   title={props.host ? tr(`这台计算机：${props.host}`, `This computer: ${props.host}`) : undefined}
                 >
                   <ComputerIcon />
-                  <span className="host-name">{props.host || tr("本机", "This computer")}</span>
+                  <span className="host-name">{deskName(props.host) || tr("本机", "This computer")}</span>
                 </div>
                 {/* 设置 is this PC's own: a user of 用户管理 has nothing to change there. */}
                 {!isMember() && (

@@ -44,7 +44,7 @@ export function codexGuardArgs(ownFolder: string, otherFolders: string[], legacy
       ...set("sandbox_workspace_write.writable_roots", `[${toml(ownFolder)}]`),
     ];
   }
-  const deny = [...otherFolders.map((folder) => `${toml(folder)} = "deny"`), `${toml("~/.mirrormix")} = "deny"`];
+  const deny = [...otherFolders.map((folder) => `${toml(folder)} = "deny"`), `${toml("~/.mirrormixcloud")} = "deny"`, `${toml("~/.mirrormix")} = "deny"`];
   return [
     ...set("default_permissions", toml(CODEX_PROFILE)),
     ...set(`permissions.${CODEX_PROFILE}.extends`, toml(":workspace")),
@@ -71,6 +71,7 @@ export function codexProjectConfig(ownFolder: string, otherFolders: string[]): s
     "",
     `[permissions.${CODEX_PROFILE}.filesystem]`,
     ...otherFolders.map((folder) => `${toml(folder)} = "deny"`),
+    `${toml("~/.mirrormixcloud")} = "deny"`,
     `${toml("~/.mirrormix")} = "deny"`,
     "",
   ].join("\n");

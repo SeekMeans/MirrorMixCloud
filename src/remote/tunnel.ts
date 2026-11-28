@@ -450,6 +450,10 @@ export interface Tunnel {
 
 export function createTunnel(deps: TunnelDeps): Tunnel {
   const file = path.join(deps.dir, "remote.json");
+  // 用户管理's addresses live in a file of their own. remote.json is shared with any older MirrorMix on this PC (same
+  // ~/.mirrormix), which knows nothing of them and rewrites remote.json without them on its own saves; with the records
+  // kept there, a restart lost each user's key and token, so the address could neither connect nor be applied for again.
+  const userFile = path.join(deps.dir, "user-addresses.json");
   /** frpc's config holds the token, so each run gets its own file, removed as soon as frpc has read it. */
   const RUN_FILE = /^frpc(-run-.+)?\.toml$/;
   const removeFile = (target: string) => {
@@ -489,6 +493,15 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   } catch {
     /* nothing saved yet */
   }
+  try {
+    const saved = JSON.parse(readFileSync(userFile, "utf8")) as { applications?: StoredApplication[] };
+    const own = (Array.isArray(saved.applications) ? saved.applications : []).map((item) => ({ ...item, forUser: true as const }));
+    // The user file wins; a user's record still in remote.json (saved before the file existed) is moved over.
+    const kept = new Set(own.map((item) => item.slug));
+    stored = { ...stored, applications: [...(stored.applications ?? []).filter((item) => !kept.has(item.slug)), ...own] };
+  } catch {
+    /* no user addresses yet */
+  }
 
   let status: RemoteStatus = { state: "off", message: "", url: urlOf(stored) };
   let child: FrpcProcess | null = null;
@@ -500,7 +513,11 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
 
   const save = () => {
     if (!existsSync(deps.dir)) mkdirSync(deps.dir, { recursive: true });
-    writeFileSync(file, `${JSON.stringify(stored, null, 2)}\n`);
+    const all = stored.applications;
+    const users = (all ?? []).filter((item) => item.forUser);
+    const pc = all && { applications: all.filter((item) => !item.forUser) };
+    writeFileSync(file, `${JSON.stringify({ ...stored, ...pc }, null, 2)}\n`);
+    if (users.length || existsSync(userFile)) writeFileSync(userFile, `${JSON.stringify({ version: 1, applications: users }, null, 2)}\n`);
   };
 
   const setStatus = (state: RemoteState, message = "") => {

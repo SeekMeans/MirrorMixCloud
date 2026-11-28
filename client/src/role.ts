@@ -32,3 +32,11 @@ export const currentMember = (): MemberInfo | null => member;
 export const currentUser = (): MemberInfo | null => account;
 /** The 用户管理 user this computer is named after, when there is one: whose desk it is when nobody is signed in. */
 export const currentOwner = (): MemberInfo | null => owner;
+/**
+ * The name settings shows for this desk: the signed-in user's display name, else the user this PC is named after,
+ * else the computer's own name. Empty while none of them is known yet.
+ */
+export function deskName(host: string): string {
+  const person = account ?? owner;
+  return ((person ? person.name || person.slug : "") || host).trim();
+}

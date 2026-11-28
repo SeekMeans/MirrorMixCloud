@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { dataPath } from "../settings/dataDir";
 import { createInterface } from "node:readline";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -230,7 +231,7 @@ export function createDesktopComposer(tool: "claude" | "codex" = "claude", usage
       console.warn(`[${tool} window] could not answer in "${title}": ${response.error || "failed"}`);
       throw new Error(response.error || "failed");
     },
-    /** Writes the conversation's buttons and texts to ~/.mirrormix/window-prompt-dump.txt, for a new app layout. */
+    /** Writes the conversation's buttons and texts to ~/.mirrormixcloud/window-prompt-dump.txt, for a new app layout. */
     async dump(title: string) {
       await request("dump", title);
     },
@@ -298,12 +299,12 @@ export function createDesktopComposer(tool: "claude" | "codex" = "claude", usage
 }
 
 /**
- * A send the window refused, kept in ~/.mirrormix/desktop-send.log so a failure can be looked into later even when
+ * A send the window refused, kept in ~/.mirrormixcloud/desktop-send.log so a failure can be looked into later even when
  * nobody watched the server output. The reason and the session title only: never the message itself.
  */
 function noteFailedSend(tool: string, title: string, reason: string, detail: string) {
   try {
-    const dir = path.join(os.homedir(), ".mirrormix");
+    const dir = dataPath();
     const file = path.join(dir, "desktop-send.log");
     mkdirSync(dir, { recursive: true });
     try {

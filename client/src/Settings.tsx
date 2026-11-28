@@ -25,7 +25,7 @@ import { timeUntil, toolName } from "./text";
 import { PLUGINS, PluginMarket, type PluginId } from "./Plugins";
 import { THEME_LABEL, useTheme, type Theme } from "./theme";
 import { WORKFLOWS_SHOWN } from "./features";
-import { isMember } from "./role";
+import { deskName, isMember } from "./role";
 
 /**
  * A tool's limit inside its card: the window (usually 5小时), how much of it is used, and how long until it resets.
@@ -484,7 +484,9 @@ export function SettingsDialog({
               <ComputerIcon />
             </span>
             <span className="me-card-text">
-              <strong>{host || tr("正在读取计算机名", "Reading the computer's name")}</strong>
+              <strong title={host && host !== deskName(host) ? tr(`这台计算机：${host}`, `This computer: ${host}`) : undefined}>
+                {deskName(host) || tr("正在读取计算机名", "Reading the computer's name")}
+              </strong>
               <span className={online ? "me-card-state is-on" : "me-card-state"}>
                 {prefs
                   ? online

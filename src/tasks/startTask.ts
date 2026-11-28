@@ -1,11 +1,12 @@
 // Starts a command task from a terminal, for when MirrorMixCloud is not running to do it: chiefly the task that runs
 // MirrorMixCloud itself. `npx tsx src/tasks/startTask.ts <task name or id>`
 import os from "node:os";
+import { dataPath } from "../settings/dataDir";
 import path from "node:path";
 import { createCommandTasks, TaskError } from "./commandTasks";
 
 const wanted = process.argv.slice(2).join(" ").trim();
-const tasks = createCommandTasks(process.env.AIMISS_TASKS_DIR || path.join(os.homedir(), ".mirrormix"));
+const tasks = createCommandTasks(process.env.AIMISS_TASKS_DIR || dataPath());
 const all = tasks.list();
 const task = all.find((item) => item.id === wanted || item.name === wanted);
 if (!task) {

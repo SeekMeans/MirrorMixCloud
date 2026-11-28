@@ -99,7 +99,7 @@ function Restore-Minimized($shown) {
 }
 
 # A short record of how sends went, beside the server's own notes of refused sends. Never the message itself.
-$script:sendLog = Join-Path $env:USERPROFILE ".mirrormix\desktop-send.log"
+$script:sendLog = Join-Path $env:USERPROFILE ".mirrormixcloud\desktop-send.log"
 function Log-Send([string]$what) {
   try {
     if ((Test-Path $script:sendLog) -and (Get-Item $script:sendLog).Length -gt 200KB) { Remove-Item $script:sendLog -Force }

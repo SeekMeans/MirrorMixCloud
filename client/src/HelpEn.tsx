@@ -104,7 +104,7 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
           <li>
             SFTP: click folders to go in and use the path bar to go up; upload (or drag files in), download, create folders, rename, change permissions and delete. Deleting a folder deletes everything in it and cannot be undone.
           </li>
-          <li>Passwords, private keys and passphrases are stored encrypted in %USERPROFILE%\.mirrormix\ssh.json; only your Windows account on this computer can unlock them, and the page never shows them.</li>
+          <li>Passwords, private keys and passphrases are stored encrypted in %USERPROFILE%\.mirrormixcloud\ssh.json; only your Windows account on this computer can unlock them, and the page never shows them.</li>
         </ul>
       </Topic>
 

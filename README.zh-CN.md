@@ -63,7 +63,7 @@ if ($conn) { Stop-Process -Id $conn.OwningProcess }
 $env:AIMISS_CONNECTION_MODE = "desktop"
 ```
 
-或在本机写入 `%USERPROFILE%\.mirrormix\connection-mode.json`：
+或在本机写入 `%USERPROFILE%\.mirrormixcloud\connection-mode.json`：
 
 ```json
 { "mode": "desktop" }
@@ -105,9 +105,9 @@ npm start
 | 项 | 位置 |
 |---|---|
 | 端口 | `AIMISS_PORT`（默认 `3789`） |
-| 通信模式 | `AIMISS_CONNECTION_MODE` 或 `~\.mirrormix\connection-mode.json` |
-| 全局快捷命令 | `~\.mirrormix\commands.json`（或 `AIMISS_COMMANDS`） |
-| 外网 / 隧道 | `~\.mirrormix\`，以及可选的 `mirrormix.config.json` / `MIRRORMIX_CONFIG` |
+| 通信模式 | `AIMISS_CONNECTION_MODE` 或 `~\.mirrormixcloud\connection-mode.json` |
+| 全局快捷命令 | `~\.mirrormixcloud\commands.json`（或 `AIMISS_COMMANDS`） |
+| 外网 / 隧道 | `~\.mirrormixcloud\`，以及可选的 `mirrormix.config.json` / `MIRRORMIX_CONFIG` |
 
 置顶会话、额度、操作细节见应用内「帮助」。
 

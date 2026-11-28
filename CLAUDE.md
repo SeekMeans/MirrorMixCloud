@@ -57,9 +57,10 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
 - **Live updates**: `/api/live?tool=&id=` sends one `snapshot` frame then `patch` frames containing only the changed
   tail of the transcript (`windowOf`, `PAGE_SIZE = 60`). `client/src/sessionFeed.ts` polls over HTTP whenever the
   socket is down, so the UI must tolerate both paths. Other sockets: `/api/terminal`, `/api/cmd`, `/api/ssh/term`.
-- **Transports / connection mode** (`src/settings/connectionMode.ts`): `legacy` (default) resumes the CLI in a PTY and
-  uses the Claude inbox / Codex queue; `desktop` drives the desktop app windows instead. Opt-in is machine-local
-  (`AIMISS_CONNECTION_MODE` or `~/.mirrormix/connection-mode.json`) and must never be flipped by a code change.
+- **Transports**: MirrorMixCloud always runs `legacy`: it resumes the CLI in a PTY and uses the Claude inbox / Codex
+  queue. By the owner's decision (2026-11-28) `src/server/main.ts` wires none of the desktop-app transports
+  (submitDesktop, createDesktop, submitCodex, desktop sessions, window prompts, submitCursor, the DeepSeek app) and
+  ignores `connection-mode.json` / `AIMISS_CONNECTION_MODE`; the supervisor code for them stays, unused.
   Window automation lives in `src/process/*.ps1` next to the `.ts` that spawns it (`desktopComposer`,
   `cursorComposer`, `windowPrompt`, `workstationLock`).
 - **Security model** (do not loosen): bind is `127.0.0.1` only; `sameDesk`/`originAllowed` check Origin on both HTTP
@@ -69,7 +70,8 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
   (`src/remote/tunnel.ts`, `mirrormix.config.json`, bundled `frpc.exe`).
 - **A second HTTP server** (`src/server/preview.ts`, `AIMISS_PREVIEW_PORT`) serves project HTML previews on its own
   port so project files never share the app's origin.
-- **All mutable state lives outside the repo**: `~/.mirrormix/` (commands, tasks, schedules, uploads, models,
+- **All mutable state lives outside the repo**: `~/.mirrormixcloud/` (`src/settings/dataDir.ts`, `AIMISS_DATA_DIR`;
+  copied once from the older MirrorMix's `~/.mirrormix/` on first start and never shared with it since) (commands, tasks, schedules, uploads, models,
   workflows, preview picks, hidden sessions) plus the AI tools' own directories. Every root is overridable by an
   `AIMISS_*` env var (`AIMISS_CLAUDE_ROOT`, `AIMISS_CODEX_ROOT`, `AIMISS_CURSOR_DB`, `AIMISS_SETTINGS`, …) — that is
   how tests point the code at fixtures, so keep new paths injectable rather than computing `homedir()` inline.

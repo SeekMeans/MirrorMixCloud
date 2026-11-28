@@ -100,13 +100,14 @@ export function guardRules(ownFolder: string, otherFolders: string[]): string[] 
     const own = `/${claudePath(path.join(ownFolder, kept))}/**`;
     rules.push(`Edit(${own})`, `Write(${own})`);
   }
-  // MirrorMixCloud's own data: the users' password hashes, sign-ins, saved tokens.
-  rules.push("Read(~/.mirrormix/**)", "Edit(~/.mirrormix/**)", "Write(~/.mirrormix/**)");
+  // MirrorMixCloud's own data: the users' password hashes, sign-ins, saved tokens. The older ~/.mirrormix it was
+  // copied from holds the same, so both stay out of reach.
+  for (const dir of ["~/.mirrormixcloud", "~/.mirrormix"]) rules.push(`Read(${dir}/**)`, `Edit(${dir}/**)`, `Write(${dir}/**)`);
   return rules;
 }
 
 function managedRule(rule: string, roots: string[]): boolean {
-  if (/^(Read|Edit|Write)\(~\/\.mirrormix\/\*\*\)$/.test(rule)) return true;
+  if (/^(Read|Edit|Write)\(~\/\.mirrormix(cloud)?\/\*\*\)$/.test(rule)) return true;
   const match = /^(?:Read|Edit|Write)\(\/(\/.*)\)$/.exec(rule);
   if (!match) return false;
   const lower = match[1].toLowerCase();

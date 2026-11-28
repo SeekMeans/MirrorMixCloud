@@ -120,7 +120,7 @@ function HelpZh() {
           <li>
             SFTP：点文件夹进入，路径栏回到上级，可以上传（也可以直接把文件拖进来）、下载、新建文件夹、重命名、改权限和删除。删除文件夹会连里面的内容一起删，不能恢复。
           </li>
-          <li>密码、私钥和口令都加密保存在 %USERPROFILE%\.mirrormix\ssh.json，只有这台电脑上你的 Windows 账户能解开，网页上也看不到它们。</li>
+          <li>密码、私钥和口令都加密保存在 %USERPROFILE%\.mirrormixcloud\ssh.json，只有这台电脑上你的 Windows 账户能解开，网页上也看不到它们。</li>
         </ul>
       </Topic>
 

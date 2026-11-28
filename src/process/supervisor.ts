@@ -178,6 +178,11 @@ interface Runtime {
   draft?: boolean;
   /** The first message went to the desktop app; its session file has not been found yet. */
   binding?: boolean;
+  /**
+   * The name given on the page when the session was created. Kept apart from `title`, which is the name the app's
+   * window knows the session by and which window automation looks it up with.
+   */
+  name?: string;
 }
 
 export interface TerminalSocket {
@@ -206,6 +211,8 @@ export interface SupervisorOptions {
   hidden?: import("../settings/hiddenSessions").HiddenSessions;
   /** Sessions created from the MirrorMixCloud page. Only these can be deleted from it. */
   madeHere?: import("../settings/hiddenSessions").HiddenSessions;
+  /** Names given to sessions when they were created on the page; shown in place of the tool's own title. */
+  names?: import("../settings/sessionNames").SessionNames;
   /** Moves a deleted session's files somewhere they can still be restored from. */
   trash?: (paths: string[]) => Promise<void>;
   /** Clicks Stop in the Claude or Codex window for the session titled so. Throws "idle" when nothing runs there. */
@@ -340,8 +347,11 @@ export interface Supervisor {
   schedules(): ScheduleJob[];
   getSession(tool: ToolId, id: string): SessionView;
   open(tool: ToolId, id: string): SessionView;
-  /** `allowNew`: the folder may be one no tool knows yet (a user's own folder under 用户管理). */
-  create(tool: ToolId, workspacePath: string, options?: { allowNew?: boolean }): Promise<SessionView>;
+  /**
+   * `allowNew`: the folder may be one no tool knows yet (a user's own folder under 用户管理).
+   * `name`: what the page calls the session from now on, in place of the title the tool gives it.
+   */
+  create(tool: ToolId, workspacePath: string, options?: { allowNew?: boolean; name?: string }): Promise<SessionView>;
   close(tool: ToolId, id: string): SessionView;
   /** `replaceDraft`: the sender chose to send over a draft in the desktop app's input box. */
   send(tool: ToolId, id: string, text: string, options?: { replaceDraft?: boolean }): Promise<void>;
@@ -525,7 +535,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     return {
       id: runtime.id,
       tool: runtime.tool,
-      title: stored?.title || runtime.title,
+      title: nameOf(runtime.tool, runtime.id, runtime) || stored?.title || runtime.title,
       workspacePath: runtime.cwd,
       status: runtime.status,
       sendEnabled,
@@ -583,7 +593,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           const activity = shownActivity(stale ? { ...session, working: false } : session, tool !== "codex" && Boolean(runtime?.pendingTurn), live.trim().length > 0);
           return {
             ...session,
-            title: session.title || runtime?.title || "",
+            title: nameOf(tool, session.id, runtime) || session.title || runtime?.title || "",
             working: activity.working || Boolean(asking),
             unseen: activity.unseen,
             ...(asking ? { asking: true } : {}),
@@ -597,7 +607,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         const summary = {
           tool,
           id: runtime.id,
-          title: "正在创建",
+          title: runtime.name || "正在创建",
           updatedAt: new Date().toISOString(),
           status: "starting" as const,
           pinned: false,
@@ -785,13 +795,23 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
 
   /** Without a store (tests, older setups) nothing counts as made here, so nothing can be deleted. */
   const madeHere = (tool: ToolId, id: string) => Boolean(options.madeHere?.has(tool, id));
-  const rememberMade = (tool: ToolId, id: string) => {
+  const rememberMade = (tool: ToolId, id: string, runtime?: Runtime) => {
     try {
       options.madeHere?.add(tool, id);
     } catch (error) {
       console.warn(`[create] could not record new ${tool} session ${id}: ${error instanceof Error ? error.message : error}`);
     }
+    // A session moving from its stand-in id to the real one takes its name along.
+    if (runtime?.name) {
+      try {
+        options.names?.set(tool, id, runtime.name);
+      } catch (error) {
+        console.warn(`[create] could not name ${tool} session ${id}: ${error instanceof Error ? error.message : error}`);
+      }
+    }
   };
+  /** The page's name for a session, from the running session or the store; empty when it was given none. */
+  const nameOf = (tool: ToolId, id: string, runtime?: Runtime | null) => runtime?.name || options.names?.get(tool, id) || "";
 
   const filesFor = (tool: ToolId) =>
     tool === "claude" ? listClaudeSessionFiles(options.roots.claudeProjectsDir) : listCodexSessionFiles(options.roots.codexSessionsDir);
@@ -800,7 +820,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
    * A new DeepSeek Harness session exists only once its first message runs: the tool names it then. Until that, the
    * page holds it under a stand-in id, which keeps answering after the real one is known.
    */
-  const createDeepseek = async (workspacePath: string, allowNew = false): Promise<SessionView> => {
+  const createDeepseek = async (workspacePath: string, allowNew = false, name = ""): Promise<SessionView> => {
     if (!allowNew && !workspaceKnown("deepseek", workspacePath)) throw new ApiError(404, "unknown_workspace");
     if (!existsSync(workspacePath)) throw new ApiError(409, "missing_workspace");
     let made: string | null = null;
@@ -823,13 +843,14 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       mirror: createScreenMirror(),
       sockets: new Set(),
       headless: true,
+      ...(name ? { name } : {}),
     };
-    rememberMade("deepseek", standIn);
+    rememberMade("deepseek", standIn, runtime);
     runtimes.set(keyOf("deepseek", standIn), runtime);
     return viewOf(runtime);
   };
 
-  const createCursor = async (workspacePath: string, allowNew = false): Promise<SessionView> => {
+  const createCursor = async (workspacePath: string, allowNew = false, name = ""): Promise<SessionView> => {
     if (!allowNew && !workspaceKnown("cursor", workspacePath)) throw new ApiError(404, "unknown_workspace");
     if (!existsSync(workspacePath)) throw new ApiError(409, "missing_workspace");
     if (!options.createCursorChat) throw new ApiError(500, "failed");
@@ -850,8 +871,9 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       sockets: new Set(),
       filePath: `cursor:${id}`,
       headless: true,
+      ...(name ? { name } : {}),
     };
-    rememberMade("cursor", id);
+    rememberMade("cursor", id, runtime);
     runtimes.set(keyOf("cursor", id), runtime);
     return viewOf(runtime);
   };
@@ -862,10 +884,11 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
    * is sent, so its session goes by a stand-in id until that file appears, then by the real one; the stand-in
    * keeps answering, so a page that still uses it follows along.
    */
-  const create = async (tool: ToolId, workspacePath: string, createOptions: { allowNew?: boolean } = {}): Promise<SessionView> => {
+  const create = async (tool: ToolId, workspacePath: string, createOptions: { allowNew?: boolean; name?: string } = {}): Promise<SessionView> => {
     const allowNew = createOptions.allowNew === true;
-    if (tool === "cursor") return createCursor(workspacePath, allowNew);
-    if (tool === "deepseek") return createDeepseek(workspacePath, allowNew);
+    const name = createOptions.name?.trim() ?? "";
+    if (tool === "cursor") return createCursor(workspacePath, allowNew, name);
+    if (tool === "deepseek") return createDeepseek(workspacePath, allowNew, name);
     if (options.desktopOnly) throw new ApiError(409, "desktop_create_required");
     if (!allowNew && !workspaceKnown(tool, workspacePath)) throw new ApiError(404, "unknown_workspace");
     if (!existsSync(workspacePath)) throw new ApiError(409, "missing_workspace");
@@ -882,8 +905,9 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         mirror: createScreenMirror(),
         sockets: new Set(),
         draft: true,
+        ...(name ? { name } : {}),
       };
-      rememberMade(tool, draftId);
+      rememberMade(tool, draftId, draft);
       runtimes.set(keyOf(tool, draftId), draft);
       return viewOf(draft);
     }
@@ -903,9 +927,10 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       ...(newId
         ? { filePath: path.join(options.roots.claudeProjectsDir, encodeClaudeProject(workspacePath), `${newId}.jsonl`), resume: newId }
         : {}),
+      ...(name ? { name } : {}),
     };
     attach(runtime, pty);
-    if (newId) rememberMade(tool, newId);
+    if (newId) rememberMade(tool, newId, runtime);
     runtimes.set(keyOf(tool, runtime.id), runtime);
 
     if (!newId) {
@@ -938,7 +963,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         runtime.filePath = stored.filePath;
         runtime.resume = stored.id;
         if (stored.title) runtime.title = stored.title;
-        rememberMade(tool, stored.id);
+        rememberMade(tool, stored.id, runtime);
         runtimes.set(keyOf(tool, stored.id), runtime);
         // The stand-in stays as a second name for the same session.
         runtimes.set(keyOf(tool, standIn), runtime);
@@ -1112,7 +1137,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           (sessionId) => {
             target.id = sessionId;
             target.filePath = deepseekSessionFile(options.roots.deepseekSessionsDir, sessionId) ?? undefined;
-            rememberMade("deepseek", sessionId);
+            rememberMade("deepseek", sessionId, target);
             runtimes.set(keyOf("deepseek", sessionId), target);
             emit("deepseek", standIn);
           },
@@ -1140,7 +1165,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
             const standIn = runtime.id;
             const made = await app.create(runtime.cwd);
             runtime.id = made;
-            rememberMade("deepseek", made);
+            rememberMade("deepseek", made, runtime);
             runtimes.set(keyOf("deepseek", made), runtime);
             emit("deepseek", standIn);
           }
@@ -1174,7 +1199,15 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       return;
     }
     if (runtime.headless) {
-      if (!options.submitCursor) throw new ApiError(500, "failed");
+      // Without the window transport (MirrorMixCloud wires none) the reply runs in Cursor's command-line agent.
+      if (!options.submitCursor) {
+        remember();
+        emit(tool, id);
+        if (await startCursorReply(runtime, text)) return;
+        forget();
+        emit(tool, id);
+        throw new ApiError(502, "cursor_failed");
+      }
       const title = (runtime.filePath ? readSession(runtime.tool, runtime.filePath, options.roots.cursorStateDb)?.title : "") || runtime.title;
       remember();
       emit(tool, id);
@@ -1439,7 +1472,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         runtime.filePath = stored.filePath;
         runtime.resume = stored.id;
         if (stored.title) runtime.title = stored.title;
-        rememberMade("claude", stored.id);
+        rememberMade("claude", stored.id, runtime);
         runtimes.set(keyOf("claude", stored.id), runtime);
         // The draft's id stays a second name for the same session, so a page still using it follows along.
         runtimes.set(keyOf("claude", draftId), runtime);

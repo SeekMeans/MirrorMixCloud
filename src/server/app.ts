@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { dataPath } from "../settings/dataDir";
 import { createReadStream, existsSync, statSync, realpathSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -28,6 +29,7 @@ import { readScript, SCRIPT_KINDS, scriptPrompt, type ScriptKind } from "../mode
 import { UserError, type UserRecord, type UserStore } from "../users/userStore";
 import type { UsageStore } from "../users/usageStore";
 import type { Catalog } from "../catalog/readCatalog";
+import { countToday } from "../catalog/todayStats";
 
 function asTool(value: unknown): ToolId | null {
   return value === "claude" || value === "codex" || value === "cursor" || value === "deepseek" ? value : null;
@@ -150,7 +152,8 @@ function cookieFlags(request: http.IncomingMessage): string {
  * 403 for what belongs to the owner, 404 for what the page treats as simply not there. 0: allowed, maybe scoped.
  */
 export function memberRefused(method: string, pathname: string): 0 | 403 | 404 {
-  if (pathname === "/api/stats/today" || pathname === "/api/usage") return 404;
+  // 今天 on 工作台 stays open: a member gets it counted over their own folder only (see the route).
+  if (pathname === "/api/usage") return 404;
   const ownerOnly = [
     /^\/api\/users(\/|$)/,
     /^\/api\/commands(\/|$)/,
@@ -250,12 +253,12 @@ export function createApp(
   remote?: Tunnel,
   preview?: PreviewLink,
   pages?: PageServer,
-  commands: CommandStore = createCommandStore(process.env.AIMISS_COMMANDS || path.join(os.homedir(), ".mirrormix", "commands.json")),
+  commands: CommandStore = createCommandStore(process.env.AIMISS_COMMANDS || dataPath("commands.json")),
   previewPicks?: PreviewPickStore,
   /** Commands kept in Settings: run once, or kept running like a dev server. */
   tasks?: CommandTasks,
   /** Where files and pictures added to messages are kept. */
-  uploadsDir: string = process.env.AIMISS_UPLOADS || path.join(os.homedir(), ".mirrormix", "uploads"),
+  uploadsDir: string = process.env.AIMISS_UPLOADS || dataPath("uploads"),
   /** The SSH plugin: saved hosts, keychain, terminals, SFTP and port forwarding. */
   ssh?: { manager: SshManager; store: SshStore },
   /** 工作流: saved chains of AI and plugin steps, and their runs. */
@@ -270,13 +273,13 @@ export function createApp(
 ): http.Server {
   const picks =
     previewPicks ??
-    (preview ? createPreviewPickStore(process.env.AIMISS_PREVIEW_PICKS || path.join(os.homedir(), ".mirrormix", "preview-picks.json"), (port) => preview.allowed(port)) : null);
+    (preview ? createPreviewPickStore(process.env.AIMISS_PREVIEW_PICKS || dataPath("preview-picks.json"), (port) => preview.allowed(port)) : null);
   // While the tunnel is on, this PC's public address is its own page too.
   const sameDesk = (request: http.IncomingMessage) => originAllowed(request, remote?.origin());
   const sessions = createLoginSessions(gate?.sessionFile);
   const failures: number[] = [];
   const terminals = shells ? createTerminalHub((cwd, cols, rows) => shells.open(cwd, cols, rows)) : null;
-  const serviceStore = createServiceStore(process.env.AIMISS_SERVICES || path.join(os.homedir(), ".mirrormix", "project-services.json"));
+  const serviceStore = createServiceStore(process.env.AIMISS_SERVICES || dataPath("project-services.json"));
   const services = terminals ? createServiceRunner(terminals, serviceStore, serviceProcesses) : null;
   /** Who owns which folder, for tagging the catalog. Read each time, so a user added or removed shows at once. */
   const userOwners = () =>
@@ -483,6 +486,12 @@ export function createApp(
       if (request.method === "GET" && url.pathname === "/api/stats/today") {
         if (!supervisor.todayStats) return sendJson(response, 404, { error: "not_found" });
         response.setHeader("Cache-Control", "no-store");
+        // A member's 工作台 shows their own day: only conversations in their folder are counted. Turning them away
+        // instead left a new user's 工作台 with nothing on it at all.
+        if (member && users) {
+          const own = supervisor.dayStatsBy?.(Date.now(), (cwd) => (users.inside(member.slug, cwd) ? "own" : null)).own;
+          return sendJson(response, 200, own ?? countToday({}));
+        }
         return sendJson(response, 200, supervisor.todayStats());
       }
       if (request.method === "GET" && url.pathname === "/api/health") {
@@ -727,19 +736,28 @@ export function createApp(
         return sendJson(response, 200, windowOf(supervisor.open(tool, body.id)));
       }
       if (request.method === "POST" && url.pathname === "/api/sessions/create") {
-        const body = await readJson<{ tool: string; workspacePath: string }>(request);
+        const body = await readJson<{ tool: string; workspacePath?: string; name?: string; folder?: string }>(request);
         const tool = asTool(body.tool);
         if (!tool) return sendJson(response, 400, { error: "bad_request" });
         requireUsable(tool);
+        const name = cleanSessionName(body.name);
         if (member && users) {
-          // Only in the user's own folder, which may be new to every tool; its deny rules are (re)written first.
-          const folder = typeof body.workspacePath === "string" ? path.resolve(body.workspacePath) : "";
+          // A folder name puts the session one level inside the user's own folder, made here when it is new.
+          // Without one, the session goes where the page said, which must still be inside that folder.
+          const sub = cleanFolderName(body.folder);
+          if (sub === null) return sendJson(response, 400, { error: "bad_folder_name" });
+          const home = users.folder(member.slug);
+          if (sub && !home) return sendJson(response, 409, { error: "no_root" });
+          const folder = sub && home ? path.join(home, sub) : typeof body.workspacePath === "string" ? path.resolve(body.workspacePath) : "";
           if (!folder || !users.inside(member.slug, folder)) return sendJson(response, 403, { error: "outside_workspace" });
+          if (sub && !existsSync(folder)) mkdirSync(folder, { recursive: true });
           if (!existsSync(folder) || !statSync(folder).isDirectory()) return sendJson(response, 409, { error: "missing_workspace" });
+          // The folder's deny rules are (re)written before any tool starts in it.
           users.guard(member.slug, folder);
-          return sendJson(response, 200, windowOf(await supervisor.create(tool, folder, { allowNew: true })));
+          return sendJson(response, 200, windowOf(await supervisor.create(tool, folder, { allowNew: true, name })));
         }
-        return sendJson(response, 200, windowOf(await supervisor.create(tool, body.workspacePath)));
+        if (typeof body.workspacePath !== "string") return sendJson(response, 400, { error: "bad_request" });
+        return sendJson(response, 200, windowOf(await supervisor.create(tool, body.workspacePath, { name })));
       }
       if (request.method === "POST" && url.pathname === "/api/sessions/delete") {
         const body = await readJson<{ tool: string; id: string }>(request);
