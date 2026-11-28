@@ -1,4 +1,4 @@
-import { isMember } from "./role";
+import { currentOwner, currentUser, isMember } from "./role";
 import {
   memo,
   useEffect,
@@ -25,6 +25,7 @@ import {
   HomeIcon,
   LeaveIcon,
   PushpinIcon,
+  ShieldIcon,
   Mark,
   MenuIcon,
   PlusIcon,
@@ -227,8 +228,45 @@ const SessionCard = memo(function SessionCard({
   );
 });
 
+/**
+ * Whose desk this is, over the list: a user of 用户管理 sees their own name, everyone else this computer's. The
+ * product's own name is not what the person needs there; whose sessions these are, is.
+ */
+export function workspaceName(host: string): string {
+  // Signed in at an address of their own: their own name. On this PC: the user it is named after, else its own name.
+  const person = currentUser() ?? currentOwner();
+  const who = (person ? person.name || person.slug : host).trim();
+  return who ? `${who}'s WorkSpace` : tr("工作区", "WorkSpace");
+}
+
 /** What the list shows: the sessions still replying in every tool, the ones pinned here, or one tool's workspaces. */
 export type RailView = "running" | "pinned" | "tool";
+
+interface OwnerGroup<T> {
+  /** The 用户管理 user's identifier, or "" for what is in no user's folder. */
+  key: string;
+  name: string;
+  items: T[];
+}
+
+/**
+ * Splits rows by the user whose folder they work in. What belongs to nobody — this PC's own projects — comes
+ * first; the users follow by name. Used by 工作台 and 钉住, which otherwise mix every user together.
+ */
+export function byOwner<T>(items: T[], ownerOf: (item: T) => { slug: string; name: string } | undefined): OwnerGroup<T>[] {
+  const groups = new Map<string, OwnerGroup<T>>();
+  for (const item of items) {
+    const owner = ownerOf(item);
+    const key = owner?.slug ?? "";
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, name: owner ? owner.name || owner.slug : tr("本机", "This computer"), items: [] };
+      groups.set(key, group);
+    }
+    group.items.push(item);
+  }
+  return [...groups.values()].sort((left, right) => (left.key === "" ? -1 : right.key === "" ? 1 : left.name.localeCompare(right.name)));
+}
 
 export interface SidebarProps {
   /** Laid out as a phone's list screen: full width, no drawer, the machine menu lives in the Settings tab. */
@@ -248,6 +286,9 @@ export interface SidebarProps {
   workflowsActive?: boolean;
   /** The plugin page is on screen: 插件 is the lit entry in the bar instead of 首页 or a tool. */
   pluginsActive?: boolean;
+  /** Desktop: opens 管理员, the page above 插件 with Dashboard and 用户管理. */
+  onAdmin?: () => void;
+  adminActive?: boolean;
   /** Ends this login and returns to the sign-in page. Absent when the desk has no gate. */
   onLogout?: () => void;
   /** This computer's name, shown at the foot of the list. Empty until the server has answered. */
@@ -322,7 +363,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
   const busy = useMemo(() => {
     if (!catalog) return [];
     return usableTools.map((item) => {
-      const rows: { session: SessionSummary; place: string; done: boolean }[] =
+      const rows: { session: SessionSummary; place: string; done: boolean; owner?: { slug: string; name: string } }[] =
         [];
       const seen = new Set<string>();
       for (const group of catalog[item]) {
@@ -332,7 +373,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             !session.working && finished.has(`${item}:${session.id}`);
           if ((!session.working && !done) || seen.has(session.id)) continue;
           seen.add(session.id);
-          rows.push({ session, place, done });
+          rows.push({ session, place, done, owner: group.owner });
         }
       }
       rows.sort((a, b) => (a.session.updatedAt < b.session.updatedAt ? 1 : -1));
@@ -348,14 +389,14 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     if (!catalog) return [];
     const byKey = new Map<
       string,
-      { session: SessionSummary; path: string; label?: string }
+      { session: SessionSummary; path: string; label?: string; owner?: { slug: string; name: string } }
     >();
     for (const item of usableTools) {
       for (const group of catalog[item] ?? []) {
         for (const session of group.sessions) {
           const key = `${item}:${session.id}`;
           if (!byKey.has(key))
-            byKey.set(key, { session, path: group.path, label: group.label ?? group.projectName });
+            byKey.set(key, { session, path: group.path, label: group.label ?? group.projectName, owner: group.owner });
         }
       }
     }
@@ -364,6 +405,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
       {
         path: string;
         label?: string;
+        owner?: { slug: string; name: string };
         rows: { tool: ToolId; session: SessionSummary }[];
       }
     >();
@@ -373,7 +415,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
       const folderKey = found.path.replace(/[\\/]+$/, "").toLowerCase();
       let folder = folders.get(folderKey);
       if (!folder) {
-        folder = { path: found.path, label: found.label, rows: [] };
+        folder = { path: found.path, label: found.label, owner: found.owner, rows: [] };
         folders.set(folderKey, folder);
       }
       folder.rows.push({
@@ -388,6 +430,16 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     (total, group) => total + group.rows.filter((entry) => !entry.done).length,
     0,
   );
+
+  // 工作台 and 钉住 reach across every folder, so with 用户管理 in use they are split by user first. Without users
+  // nothing owns anything and both lists stay exactly as they were: by tool, and by folder.
+  const runningOwners = useMemo(
+    () => byOwner(busy.flatMap(({ tool: item, rows }) => rows.map((row) => ({ ...row, tool: item }))), (row) => row.owner),
+    [busy],
+  );
+  const runningSplit = runningOwners.some((group) => group.key);
+  const pinnedOwners = useMemo(() => byOwner(myPins, (folder) => folder.owner), [myPins]);
+  const pinnedSplit = pinnedOwners.some((group) => group.key);
 
   const pinnedQuota = props.offlineTools.includes(tool)
     ? null
@@ -438,6 +490,129 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     });
   }
 
+  /** 工作台 on a phone: the cards, whatever is waiting on the person first. */
+  const homeCards = (rows: Array<{ tool: ToolId; session: SessionSummary; place: string; done: boolean }>) => (
+    <ul className="home-cards">
+      {[...rows]
+        // Waiting on the person first: nothing moves until they answer.
+        .sort((a, b) =>
+          Boolean(a.session.asking) !== Boolean(b.session.asking)
+            ? a.session.asking
+              ? -1
+              : 1
+            : a.session.working !== b.session.working
+              ? a.session.working
+                ? -1
+                : 1
+              : a.session.updatedAt < b.session.updatedAt
+                ? 1
+                : -1,
+        )
+        .map(({ tool: item, session, place, done }) => (
+          <li key={`${item}:${session.id}`}>
+            <SessionCard
+              tool={item}
+              session={session}
+              place={place}
+              done={done}
+              current={item === props.selectedTool && session.id === selectedId}
+              loading={item === props.selectedTool && session.id === loadingId}
+              onChoose={(id) => props.onChooseIn(item, id)}
+            />
+          </li>
+        ))}
+    </ul>
+  );
+
+  /** One tool's running sessions, under the tool's name. The same section whether or not the list is split by user. */
+  const runningSection = (
+    item: ToolId,
+    rows: Array<{ session: SessionSummary; place: string; done: boolean }>,
+    key: string,
+  ) => {
+    const closed = collapsed.has(key);
+    return (
+      <section className="workspace running-group" key={key}>
+        <div className="workspace-head">
+          <button
+            type="button"
+            className={closed ? "workspace-toggle" : "workspace-toggle open"}
+            aria-expanded={!closed}
+            onClick={() => toggleCollapsed(key)}
+          >
+            <ChevronIcon />
+            <span className="workspace-text">
+              <span className="workspace-name">{toolName[item]}</span>
+            </span>
+          </button>
+          <span className={rows.length ? "running-count is-busy" : "running-count"}>{rows.length}</span>
+        </div>
+        {!closed &&
+          (rows.length ? (
+            <ul>
+              {rows.map(({ session, place, done }) => (
+                <li key={session.id}>
+                  <SessionRow
+                    session={session}
+                    place={place}
+                    done={done}
+                    current={item === props.selectedTool && session.id === selectedId}
+                    loading={item === props.selectedTool && session.id === loadingId}
+                    onChoose={(id) => props.onChooseIn(item, id)}
+                  />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="workspace-count">{tr("没有运行中的任务", "Nothing running")}</p>
+          ))}
+      </section>
+    );
+  };
+
+  /** One folder's pinned sessions. Folded apart from the same folder in a tool's own list. */
+  const pinnedSection = (folder: {
+    path: string;
+    label?: string;
+    rows: Array<{ tool: ToolId; session: SessionSummary }>;
+  }) => {
+    const foldKey = `pinned:${folder.path}`;
+    const closed = collapsed.has(foldKey);
+    return (
+      <section className="workspace pinned-folder" key={folder.path}>
+        <div className="workspace-head">
+          <button
+            type="button"
+            className={closed ? "workspace-toggle" : "workspace-toggle open"}
+            aria-expanded={!closed}
+            title={folder.path}
+            onClick={() => toggleCollapsed(foldKey)}
+          >
+            <ChevronIcon />
+            <span className="workspace-text">
+              <span className="workspace-name">{folder.label ?? (splitPath(folder.path).name || folder.path)}</span>
+            </span>
+          </button>
+        </div>
+        {!closed && (
+          <ul>
+            {folder.rows.map(({ tool: item, session }) => (
+              <li key={`${item}:${session.id}`}>
+                <SessionRow
+                  session={session}
+                  toolMark={item}
+                  current={item === props.selectedTool && session.id === selectedId}
+                  loading={item === props.selectedTool && session.id === loadingId}
+                  onChoose={(id) => props.onChooseIn(item, id)}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    );
+  };
+
   const row = (session: SessionSummary) => (
     <li key={session.id}>
       <SessionRow
@@ -460,9 +635,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
           <button
             type="button"
             className={
-              running && !(props.pluginsActive || props.workflowsActive) ? "bar-item active" : "bar-item"
+              running && !(props.pluginsActive || props.workflowsActive || props.adminActive) ? "bar-item active" : "bar-item"
             }
-            aria-current={running && !(props.pluginsActive || props.workflowsActive) ? "page" : undefined}
+            aria-current={running && !(props.pluginsActive || props.workflowsActive || props.adminActive) ? "page" : undefined}
             aria-label={tr(`工作台，${busyCount} 个运行中或有新回复的会话`, `Home, ${busyCount} conversations running or with new replies`)}
             title={tr("工作台：各个 AI 工具里正在回复和回复完还没看的会话", "Home: conversations replying in each AI tool, and replies you have not seen")}
             onClick={props.onRunning}
@@ -482,19 +657,19 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
           <button
             type="button"
             className={
-              pinnedView && !(props.pluginsActive || props.workflowsActive)
+              pinnedView && !(props.pluginsActive || props.workflowsActive || props.adminActive)
                 ? "bar-item active"
                 : "bar-item"
             }
             aria-current={
-              pinnedView && !(props.pluginsActive || props.workflowsActive) ? "page" : undefined
+              pinnedView && !(props.pluginsActive || props.workflowsActive || props.adminActive) ? "page" : undefined
             }
             aria-label={tr("钉住", "Pinned")}
             title={tr("钉住：在各个 AI 工具里钉住的会话", "Pinned: conversations you pinned in each AI tool")}
             onClick={props.onPinned}
           >
             <span className="bar-icon">
-              <PushpinIcon filled={pinnedView && !(props.pluginsActive || props.workflowsActive)} />
+              <PushpinIcon filled={pinnedView && !(props.pluginsActive || props.workflowsActive || props.adminActive)} />
             </span>
             <span className="bar-label">{tr("钉住", "Pinned")}</span>
           </button>
@@ -509,7 +684,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
               !pinnedView &&
               item === tool &&
               !off &&
-              !(props.pluginsActive || props.workflowsActive);
+              !(props.pluginsActive || props.workflowsActive || props.adminActive);
             const quota = off ? null : (props.catalog?.quotas?.[item] ?? null);
             const used = quota?.percent ?? null;
             return (
@@ -560,6 +735,20 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                 <FlowIcon size={22} />
               </span>
               <span className="bar-label">{tr("工作流", "Workflows")}</span>
+            </button>
+          )}
+          {props.onAdmin && (
+            <button
+              type="button"
+              className={props.adminActive ? "bar-item bar-admin active" : "bar-item bar-admin"}
+              aria-current={props.adminActive ? "page" : undefined}
+              title={tr("管理员：用量统计和用户管理", "Admin: usage and users")}
+              onClick={props.onAdmin}
+            >
+              <span className="bar-icon">
+                <ShieldIcon />
+              </span>
+              <span className="bar-label">{tr("管理员", "Admin")}</span>
             </button>
           )}
           {props.onPlugins && (
@@ -620,18 +809,21 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                   <ComputerIcon />
                   <span className="host-name">{props.host || tr("本机", "This computer")}</span>
                 </div>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="foot-button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    props.onSettings();
-                  }}
-                >
-                  <GearIcon />
-                  <span>{tr("设置", "Settings")}</span>
-                </button>
+                {/* 设置 is this PC's own: a user of 用户管理 has nothing to change there. */}
+                {!isMember() && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="foot-button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      props.onSettings();
+                    }}
+                  >
+                    <GearIcon />
+                    <span>{tr("设置", "Settings")}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -673,7 +865,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
           ) : (
             <div className="brand">
               <Mark />
-              <span>MirrorMixCloud</span>
+              <span className="brand-workspace" title={workspaceName(props.host)}>{workspaceName(props.host)}</span>
               <button
                 type="button"
                 className="icon-button rail-dismiss"
@@ -797,105 +989,34 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             catalog &&
             usableTools.length > 0 &&
             // Nothing replying: today's figures above already fill the screen, so no note under them.
-            (busyCount === 0 ? null : (
-              <ul className="home-cards">
-                {busy
-                  .flatMap(({ tool: item, rows }) =>
-                    rows.map((row) => ({ tool: item, ...row })),
-                  )
-                  // Waiting on the person first: nothing moves until they answer.
-                  .sort((a, b) =>
-                    Boolean(a.session.asking) !== Boolean(b.session.asking)
-                      ? a.session.asking
-                        ? -1
-                        : 1
-                      : a.session.working !== b.session.working
-                      ? a.session.working
-                        ? -1
-                        : 1
-                      : a.session.updatedAt < b.session.updatedAt
-                        ? 1
-                        : -1,
-                  )
-                  .map(({ tool: item, session, place, done }) => (
-                    <li key={`${item}:${session.id}`}>
-                      <SessionCard
-                        tool={item}
-                        session={session}
-                        place={place}
-                        done={done}
-                        current={
-                          item === props.selectedTool &&
-                          session.id === selectedId
-                        }
-                        loading={
-                          item === props.selectedTool &&
-                          session.id === loadingId
-                        }
-                        onChoose={(id) => props.onChooseIn(item, id)}
-                      />
-                    </li>
-                  ))}
-              </ul>
-            ))}
+            (busyCount === 0
+              ? null
+              : runningSplit
+                ? runningOwners.map((group) => (
+                    <section className="home-owner" key={`home-owner:${group.key}`}>
+                      <h2 className="home-owner-name">{group.name}</h2>
+                      {homeCards(group.items)}
+                    </section>
+                  ))
+                : homeCards(busy.flatMap(({ tool: item, rows }) => rows.map((row) => ({ ...row, tool: item })))))}
+          {running && !props.mobile && !offline && !runningSplit && busy.map(({ tool: item, rows }) => runningSection(item, rows, `running:${item}`))}
           {running &&
             !props.mobile &&
             !offline &&
-            busy.map(({ tool: item, rows }) => {
-              const key = `running:${item}`;
-              const closed = collapsed.has(key);
-              return (
-                <section className="workspace running-group" key={key}>
-                  <div className="workspace-head">
-                    <button
-                      type="button"
-                      className={
-                        closed ? "workspace-toggle" : "workspace-toggle open"
-                      }
-                      aria-expanded={!closed}
-                      onClick={() => toggleCollapsed(key)}
-                    >
-                      <ChevronIcon />
-                      <span className="workspace-text">
-                        <span className="workspace-name">{toolName[item]}</span>
-                      </span>
-                    </button>
-                    <span
-                      className={
-                        rows.length ? "running-count is-busy" : "running-count"
-                      }
-                    >
-                      {rows.length}
-                    </span>
-                  </div>
-                  {!closed &&
-                    (rows.length ? (
-                      <ul>
-                        {rows.map(({ session, place, done }) => (
-                          <li key={session.id}>
-                            <SessionRow
-                              session={session}
-                              place={place}
-                              done={done}
-                              current={
-                                item === props.selectedTool &&
-                                session.id === selectedId
-                              }
-                              loading={
-                                item === props.selectedTool &&
-                                session.id === loadingId
-                              }
-                              onChoose={(id) => props.onChooseIn(item, id)}
-                            />
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="workspace-count">{tr("没有运行中的任务", "Nothing running")}</p>
-                    ))}
-                </section>
-              );
-            })}
+            runningSplit &&
+            runningOwners.map((group) => (
+              <div className="owner-group" key={`running-owner:${group.key}`}>
+                <div className="workspace-head owner-head">
+                  <h2 className="workspace-name plain">{group.name}</h2>
+                  <span className={group.items.length ? "running-count is-busy" : "running-count"}>{group.items.length}</span>
+                </div>
+                {/* A tool with nothing of this user's running is left out: the heading already says the count. */}
+                {usableTools
+                  .map((item) => ({ item, rows: group.items.filter((row) => row.tool === item) }))
+                  .filter(({ rows }) => rows.length > 0)
+                  .map(({ item, rows }) => runningSection(item, rows, `running:${group.key}:${item}`))}
+              </div>
+            ))}
           {pinnedView && !offline && !unchosen && catalog === null && (
             <div className="rail-loading" role="status">
               <span className="visually-hidden">{tr("正在读取钉住的会话", "Loading pinned conversations")}</span>
@@ -915,58 +1036,16 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
           )}
           {pinnedView && !offline && myPins.length > 0 && (
             <div className="pinned-list">
-              {myPins.map((folder) => {
-                // Folded apart from the same folder in a tool's own list, and remembered with the other folds.
-                const foldKey = `pinned:${folder.path}`;
-                const closed = collapsed.has(foldKey);
-                return (
-                  <section
-                    className="workspace pinned-folder"
-                    key={folder.path}
-                  >
-                    <div className="workspace-head">
-                      <button
-                        type="button"
-                        className={
-                          closed ? "workspace-toggle" : "workspace-toggle open"
-                        }
-                        aria-expanded={!closed}
-                        title={folder.path}
-                        onClick={() => toggleCollapsed(foldKey)}
-                      >
-                        <ChevronIcon />
-                        <span className="workspace-text">
-                          <span className="workspace-name">
-                            {folder.label ??
-                              (splitPath(folder.path).name || folder.path)}
-                          </span>
-                        </span>
-                      </button>
+              {!pinnedSplit && myPins.map((folder) => pinnedSection(folder))}
+              {pinnedSplit &&
+                pinnedOwners.map((group) => (
+                  <div className="owner-group" key={`pinned-owner:${group.key}`}>
+                    <div className="workspace-head owner-head">
+                      <h2 className="workspace-name plain">{group.name}</h2>
                     </div>
-                    {!closed && (
-                      <ul>
-                        {folder.rows.map(({ tool: item, session }) => (
-                          <li key={`${item}:${session.id}`}>
-                            <SessionRow
-                              session={session}
-                              toolMark={item}
-                              current={
-                                item === props.selectedTool &&
-                                session.id === selectedId
-                              }
-                              loading={
-                                item === props.selectedTool &&
-                                session.id === loadingId
-                              }
-                              onChoose={(id) => props.onChooseIn(item, id)}
-                            />
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </section>
-                );
-              })}
+                    {group.items.map((folder) => pinnedSection(folder))}
+                  </div>
+                ))}
             </div>
           )}
           {!offline && !blocked && catalog && groups.length === 0 && (

@@ -256,14 +256,16 @@ describe("a user at their own address", () => {
     expect(outside.status).toBe(403);
   });
 
-  it("signs a user out when their password changes, and offers 用户管理 only on this PC", async () => {
+  it("signs a user out when their password changes, and keeps 用户管理 off an unsigned address", async () => {
     const { base } = await setup();
     const host = "alice.mm.example.com";
     const { cookie } = await signIn(base, host, "alice-pw");
-    // Through the tunnel, even the owner cannot reach 用户管理.
+    // Through the tunnel it still takes the access password; a member is refused even with one.
     expect((await fetch(`${base}/api/users`, { headers: at("my-pc.mm.example.com") })).status).toBe(401);
+    expect((await fetch(`${base}/api/users`, { headers: at(host, cookie) })).status).toBe(403);
+    // The owner reaches it from the public address once signed in.
     const owner = await signIn(base, "my-pc.mm.example.com", "owner-pw");
-    expect((await fetch(`${base}/api/users`, { headers: at("my-pc.mm.example.com", owner.cookie) })).status).toBe(403);
+    expect((await fetch(`${base}/api/users`, { headers: at("my-pc.mm.example.com", owner.cookie) })).status).toBe(200);
 
     const local = await fetch(`${base}/api/users`);
     expect(local.status).toBe(200);
@@ -295,8 +297,10 @@ describe("a user at their own address", () => {
     expect((await fetch(`${base}/api/sessions/claude/b1`, { headers: at(host, cookie) })).status).toBe(200);
     expect(await (await fetch(`${base}/api/schedules`, { headers: at(host, cookie) })).json()).toEqual([{ id: "job" }]);
     expect((await fetch(`${base}/api/usage`, { headers: at(host, cookie) })).status).toBe(200);
-    // Still only on this PC.
-    expect((await fetch(`${base}/api/users`, { headers: at(host, cookie) })).status).toBe(403);
+    // 用户管理 included, from their own address.
+    const seen = await fetch(`${base}/api/users`, { headers: at(host, cookie) });
+    expect(seen.status).toBe(200);
+    expect((await seen.json()).users.map((user: { slug: string }) => user.slug)).toEqual(["alice", "bob"]);
     // bob is still held to his folder.
     const bob = await signIn(base, "bob.mm.example.com", "bob-pw!");
     expect((await fetch(`${base}/api/sessions/claude/a1`, { headers: at("bob.mm.example.com", bob.cookie) })).status).toBe(404);

@@ -55,7 +55,7 @@ function errorText(failure: Failure | undefined): string {
     case "bad_settings_file":
       return tr("用户文件夹里的 .claude/settings.json 不是有效的 JSON，没有改动它。修好或删掉后再试。", "The user folder's .claude/settings.json is not valid JSON and was left alone. Fix or remove it, then try again.");
     case "local_only":
-      return tr("用户管理只能在这台电脑上打开。", "Users can only be managed on this computer itself.");
+      return tr("这台 MirrorMixCloud 只允许在本机打开用户管理。", "This MirrorMixCloud only opens user management on the computer itself.");
     case "api_unreachable":
       return tr("连不上地址服务器，稍后再试。", "Cannot reach the address server. Try again later.");
     default:
@@ -74,7 +74,7 @@ function addressText(address: UserAddress | undefined): { label: string; tone: "
 }
 
 /**
- * 用户管理, offered only in a browser on this PC. Each user signs in at <slug>.<domain> with their own password and
+ * 用户管理, for this PC and for an admin at their own address. Each user signs in at <slug>.<domain> with their own password and
  * only sees the sessions of projects in <root>\<slug>. Adding a user makes that folder and its .claude/settings.json.
  */
 export function UsersPanel() {
@@ -85,6 +85,9 @@ export function UsersPanel() {
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
+  /** The root folder is read until 编辑 is pressed; adding a user happens in a dialog of its own. */
+  const [editingRoot, setEditingRoot] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [resetFor, setResetFor] = useState<string | null>(null);
   const [resetPassword, setResetPassword] = useState("");
   const [removing, setRemoving] = useState<UserRow | null>(null);
@@ -127,17 +130,20 @@ export function UsersPanel() {
 
   const saveRoot = (event: FormEvent) => {
     event.preventDefault();
-    void run("root", () => apiRequest<UsersPayload>("/api/users/root", json("PUT", { root })));
+    void run("root", () => apiRequest<UsersPayload>("/api/users/root", json("PUT", { root }))).then((ok) => ok && setEditingRoot(false));
   };
 
-  const addUser = async (event: FormEvent) => {
-    event.preventDefault();
+  const addUser = async () => {
     const ok = await run("add", () => apiRequest<UsersPayload>("/api/users", json("POST", { slug: slug.trim().toLowerCase(), name, password })));
-    if (ok) {
-      setSlug("");
-      setName("");
-      setPassword("");
-    }
+    if (ok) setAdding(false);
+  };
+
+  const openAdd = () => {
+    setSlug("");
+    setName("");
+    setPassword("");
+    setError("");
+    setAdding(true);
   };
 
   const slugValid = SLUG.test(slug.trim().toLowerCase()) && !slug.trim().toLowerCase().endsWith("-preview");
@@ -153,66 +159,69 @@ export function UsersPanel() {
 
   return (
     <div className="users">
-      <p className="remote-hint">
-        {tr(
-          "每个用户用自己的地址和密码登录，只能看到自己文件夹里项目的会话，看不到命令行、插件和这台电脑的设置。所有 AI 工具仍以这台电脑的同一个 Windows 账号运行：用户文件夹里的 .claude/settings.json 禁止 Claude Code 读写其他用户的文件夹；从这里启动的 Codex 在沙箱里运行，只能写自己的文件夹（.codex/config.toml 里也写了同样的规则）。这不是系统级隔离，只适合互相信任的用户。",
-          "Each user signs in at their own address with their own password and only sees the sessions of projects in their own folder: no terminal, plugins or computer settings. Every AI tool still runs as this computer's one Windows account: the .claude/settings.json in each user folder denies Claude Code the other users' folders, and a Codex started from here runs in its sandbox, writing only in the user's own folder (.codex/config.toml carries the same rules). This is not OS-level isolation, so it suits users who trust each other.",
-        )}
-      </p>
       {error && <p className="banner is-warning">{error}</p>}
 
-      <form className="users-block" onSubmit={saveRoot}>
-        <h3>{tr("根目录", "Root folder")}</h3>
-        <label className="remote-slug">
-          {tr("每个用户的文件夹建在这里，名字就是域名标识", "Each user's folder is made here, named after their domain identifier")}
-          <input value={root} placeholder="D:\workspaces" onChange={(event) => setRoot(event.target.value)} spellCheck={false} />
-        </label>
-        <div className="remote-row">
-          <button type="submit" className="quiet-button" disabled={!root.trim() || busy === "root" || root.trim() === data.root}>
-            {busy === "root" ? tr("正在保存", "Saving") : tr("保存根目录", "Save root folder")}
-          </button>
-          {data.root && root.trim() !== data.root && <span className="remote-hint">{tr(`当前：${data.root}`, `Now: ${data.root}`)}</span>}
-        </div>
-      </form>
-
-      <form className="users-block" onSubmit={(event) => void addUser(event)}>
-        <h3>{tr("添加用户", "Add a user")}</h3>
-        <div className="users-fields">
+      {editingRoot ? (
+        <form className="users-block" onSubmit={saveRoot}>
+          <h3>{tr("根目录", "Root folder")}</h3>
           <label className="remote-slug">
-            {tr("域名标识", "Domain identifier")}
-            <input value={slug} placeholder="alice" onChange={(event) => setSlug(event.target.value)} spellCheck={false} autoComplete="off" />
+            {tr("每个用户的文件夹建在这里，名字就是域名标识", "Each user's folder is made here, named after their domain identifier")}
+            <input value={root} autoFocus placeholder="D:\workspaces" onChange={(event) => setRoot(event.target.value)} spellCheck={false} />
           </label>
-          <label className="remote-slug">
-            {tr("显示名（可选）", "Display name (optional)")}
-            <input value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" />
-          </label>
-          <label className="remote-slug">
-            {tr("密码", "Password")}
-            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" />
-          </label>
-        </div>
-        {slug && (
-          <p className="remote-hint">
-            {tr("地址：", "Address: ")}
-            <code>{`https://${slug.trim().toLowerCase() || "…"}.${domain}`}</code>
-            {data.root && (
-              <>
-                {tr("　文件夹：", "  Folder: ")}
-                <code>{`${data.root.replace(/[\\/]+$/, "")}\\${slug.trim().toLowerCase()}`}</code>
-              </>
+          <div className="remote-row">
+            <button type="submit" className="quiet-button is-primary" disabled={!root.trim() || busy === "root" || root.trim() === data.root}>
+              {busy === "root" ? tr("正在保存", "Saving") : tr("保存", "Save")}
+            </button>
+            <button
+              type="button"
+              className="quiet-button"
+              disabled={busy === "root"}
+              onClick={() => {
+                setRoot(data.root);
+                setEditingRoot(false);
+              }}
+            >
+              {tr("取消", "Cancel")}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <section className="users-block">
+          <h3>{tr("根目录", "Root folder")}</h3>
+          {/* Read as a line of text; the field only appears once 编辑 is pressed. */}
+          <div className="users-root">
+            {data.root ? (
+              <code>{data.root}</code>
+            ) : (
+              <span className="remote-hint">{tr("还没有设置。每个用户的文件夹建在这里。", "Not set yet. Each user's folder is made here.")}</span>
             )}
-          </p>
-        )}
-        <div className="remote-row">
-          <button type="submit" className="quiet-button" disabled={!data.root || !slugValid || password.length < PASSWORD_MIN || busy === "add"}>
-            {busy === "add" ? tr("正在添加", "Adding") : tr("添加用户", "Add user")}
-          </button>
-          {!data.root && <span className="remote-hint">{tr("先保存根目录。", "Save the root folder first.")}</span>}
-        </div>
-      </form>
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                setRoot(data.root);
+                setEditingRoot(true);
+              }}
+            >
+              {data.root ? tr("编辑", "Edit") : tr("设置", "Set")}
+            </button>
+          </div>
+        </section>
+      )}
 
       <section className="users-block">
-        <h3>{tr(`用户（${data.users.length}）`, `Users (${data.users.length})`)}</h3>
+        <div className="users-block-head">
+          <h3>{tr(`用户（${data.users.length}）`, `Users (${data.users.length})`)}</h3>
+          <button
+            type="button"
+            className="quiet-button is-primary"
+            disabled={!data.root}
+            title={data.root ? "" : tr("先设置根目录。", "Set the root folder first.")}
+            onClick={openAdd}
+          >
+            {tr("添加用户", "Add user")}
+          </button>
+        </div>
         {data.users.length === 0 ? (
           <p className="remote-hint">{tr("还没有用户。", "No users yet.")}</p>
         ) : (
@@ -241,7 +250,7 @@ export function UsersPanel() {
                     <button
                       type="button"
                       className="link-button"
-                      title={user.admin ? "" : tr("管理员从自己的地址登录后能访问这台电脑上的一切（用户管理除外），并能看到用量统计。", "From their own address an admin reaches everything on this computer (except user management) and sees the usage.")}
+                      title={user.admin ? "" : tr("管理员从自己的地址登录后能访问这台电脑上的一切，包括用户管理和用量统计。", "From their own address an admin reaches everything on this computer, user management and the usage included.")}
                       disabled={busy === `admin:${user.slug}`}
                       onClick={() => void run(`admin:${user.slug}`, () => apiRequest<UsersPayload>(`/api/users/${user.slug}`, json("PUT", { admin: !user.admin })))}
                     >
@@ -282,6 +291,55 @@ export function UsersPanel() {
           </ul>
         )}
       </section>
+
+      {adding && (
+        <ConfirmDialog
+          title={tr("添加用户", "Add a user")}
+          confirmLabel={tr("添加", "Add")}
+          busyLabel={tr("正在添加", "Adding")}
+          focusField
+          busy={busy === "add"}
+          error={error}
+          confirmDisabled={!data.root || !slugValid || password.length < PASSWORD_MIN}
+          onCancel={() => setAdding(false)}
+          onConfirm={() => void addUser()}
+        >
+          {/* Enter in any field adds the user, as it did when this stood in the page as a form. */}
+          <div
+            className="users-fields is-stacked"
+            onKeyDown={(event) => {
+              if (event.key !== "Enter") return;
+              event.preventDefault();
+              if (data.root && slugValid && password.length >= PASSWORD_MIN && busy !== "add") void addUser();
+            }}
+          >
+            <label className="remote-slug">
+              {tr("域名标识", "Domain identifier")}
+              <input value={slug} placeholder="alice" onChange={(event) => setSlug(event.target.value)} spellCheck={false} autoComplete="off" />
+            </label>
+            <label className="remote-slug">
+              {tr("显示名（可选）", "Display name (optional)")}
+              <input value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" />
+            </label>
+            <label className="remote-slug">
+              {tr("密码", "Password")}
+              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" />
+            </label>
+          </div>
+          {slug.trim() && (
+            <p className="remote-hint">
+              {tr("地址：", "Address: ")}
+              <code>{`https://${slug.trim().toLowerCase()}.${domain}`}</code>
+              {data.root && (
+                <>
+                  {tr("　文件夹：", "  Folder: ")}
+                  <code>{`${data.root.replace(/[\\/]+$/, "")}\\${slug.trim().toLowerCase()}`}</code>
+                </>
+              )}
+            </p>
+          )}
+        </ConfirmDialog>
+      )}
 
       {removing && (
         <ConfirmDialog

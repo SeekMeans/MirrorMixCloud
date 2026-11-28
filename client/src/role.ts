@@ -1,6 +1,6 @@
 /**
  * Who is using the page, as /api/session says:
- * - "local": a browser on this PC itself. The only place 用户管理 is offered.
+ * - "local": a browser on this PC itself.
  * - "admin": the owner, through the public address with the access password.
  * - "member": a 用户管理 user at their own address. They only see their own folder's sessions and none of the
  *   PC-wide tools (terminal, plugins, remote access, models).
@@ -14,13 +14,21 @@ export interface MemberInfo {
 
 let current: Role = "local";
 let member: MemberInfo | null = null;
+let account: MemberInfo | null = null;
+let owner: MemberInfo | null = null;
 
-export function setRole(role: Role, user: MemberInfo | null = null): void {
+export function setRole(role: Role, user: MemberInfo | null = null, pcOwner: MemberInfo | null = null): void {
   current = role;
   member = role === "member" ? user : null;
+  account = user;
+  owner = pcOwner;
 }
 
 export const currentRole = (): Role => current;
 export const isMember = (): boolean => current === "member";
 export const isLocal = (): boolean => current === "local";
 export const currentMember = (): MemberInfo | null => member;
+/** Whoever is signed in at an address of their own, admin or not. Nobody, on this PC itself. */
+export const currentUser = (): MemberInfo | null => account;
+/** The 用户管理 user this computer is named after, when there is one: whose desk it is when nobody is signed in. */
+export const currentOwner = (): MemberInfo | null => owner;

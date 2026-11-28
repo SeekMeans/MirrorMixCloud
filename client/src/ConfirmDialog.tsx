@@ -15,6 +15,8 @@ export function ConfirmDialog({
   danger = false,
   busy = false,
   error = "",
+  focusField = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }: {
@@ -27,6 +29,10 @@ export function ConfirmDialog({
   busy?: boolean;
   /** Why it did not work, shown in the dialog so it can be tried again. */
   error?: string;
+  /** A dialog that asks for something starts in its first field instead of on 取消. */
+  focusField?: boolean;
+  /** Nothing to confirm yet: an empty or unfinished form. */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -37,9 +43,10 @@ export function ConfirmDialog({
 
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
-    cancel.current?.focus();
+    const field = focusField ? card.current?.querySelector<HTMLElement>("input, select, textarea") : null;
+    (field ?? cancel.current)?.focus();
     return () => before?.focus?.();
-  }, []);
+  }, [focusField]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -90,7 +97,7 @@ export function ConfirmDialog({
           <button ref={cancel} type="button" className="quiet-button" disabled={busy} onClick={onCancel}>
             {tr("取消", "Cancel")}
           </button>
-          <button type="button" className={`quiet-button ${danger ? "is-danger" : "is-primary"}`} disabled={busy} onClick={onConfirm}>
+          <button type="button" className={`quiet-button ${danger ? "is-danger" : "is-primary"}`} disabled={busy || confirmDisabled} onClick={onConfirm}>
             {busy && <Spinner />}
             {busy && busyLabel ? busyLabel : confirmLabel}
           </button>

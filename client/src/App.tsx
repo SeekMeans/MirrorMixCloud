@@ -13,6 +13,7 @@ import { FileBrowser } from "./FileBrowser";
 import { Composer, MessageList } from "./Conversation";
 import { BackIcon, ChatsIcon, FlowIcon, GearIcon, MenuIcon, PuzzleIcon, PushpinIcon, Spinner, TrashIcon, WorkbenchIcon } from "./icons";
 import { PluginsDialog, type PluginId } from "./Plugins";
+import { AdminDialog, adminShown } from "./Admin";
 import { Workflows } from "./Workflows";
 import { WORKFLOWS_SHOWN } from "./features";
 import { SettingsDialog, type MenuPage, type Section } from "./Settings";
@@ -27,7 +28,7 @@ import { useSession, type SessionState } from "./useSession";
 import { browserLanguage, currentLanguage, resolveLanguage, setLanguage, tr, useLanguage } from "./i18n";
 
 /** On a phone one screen shows at a time. The conversation is pushed on top of the list and has no tab bar. */
-type Screen = "list" | "chat" | "plugins" | "settings" | "workflows" | "help";
+type Screen = "list" | "chat" | "plugins" | "admin" | "settings" | "workflows" | "help";
 
 type Tone = "busy" | "ready" | "working" | "attention" | "off";
 
@@ -108,6 +109,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [pluginsOpen, setPluginsOpen] = useState(false);
+  // Desktop: 管理员 open beside the bar, in place of the session list and conversation.
+  const [adminOpen, setAdminOpen] = useState(false);
   // Desktop: 工作流 open beside the bar, in place of the session list and conversation.
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -180,7 +183,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
 
   useEffect(() => {
     if (!prefs) return;
-    const next = resolveLanguage(prefs.language, browserLanguage());
+    // The saved language is this PC's, so a user of 用户管理 follows their own browser instead.
+    const next = resolveLanguage(isMember() ? undefined : prefs.language, browserLanguage());
     if (currentLanguage() !== next) void setLanguage(next);
   }, [prefs]);
 
@@ -309,6 +313,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   );
   const openMarket = useCallback(() => {
     if (mobile) setPluginsOpen(false);
+    setAdminOpen(false);
       setWorkflowsOpen(false);
     setSettingsStart("market");
     if (mobile) setScreen("settings");
@@ -382,6 +387,34 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
+  const adminEntry = useRef(false);
+  const showAdmin = useCallback(() => {
+    setScreen("admin");
+    if (adminEntry.current) return;
+    try {
+      window.history.pushState({ mirrormix: "admin" }, "");
+      adminEntry.current = true;
+    } catch {
+      /* no history here: the back button on the page still works */
+    }
+  }, []);
+  const leaveAdmin = useCallback(() => {
+    if (adminEntry.current) window.history.back();
+    else setScreen("settings");
+  }, []);
+  useEffect(() => {
+    const onPop = () => {
+      if (!adminEntry.current) return;
+      // Closing a section inside the page lands back on this entry: still on 管理员.
+      const state = window.history.state as { mirrormix?: string } | null;
+      if (state?.mirrormix === "admin" || state?.mirrormix === "admin-section") return;
+      adminEntry.current = false;
+      setScreen("settings");
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
   // Sessions the person closed by hand stay closed; everything else is joined again without being asked.
   const closedByHand = useRef(new Set<string>());
   const autoJoins = useRef(new Map<string, number>());
@@ -422,6 +455,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   const switchTool = useCallback(
     (next: ToolId) => {
       setPluginsOpen(false);
+      setAdminOpen(false);
       setWorkflowsOpen(false);
       setRailView("tool");
       if (next === toolRef.current) return;
@@ -434,6 +468,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
 
   const showRunning = useCallback(() => {
     setPluginsOpen(false);
+    setAdminOpen(false);
       setWorkflowsOpen(false);
     setRailView("running");
     clear();
@@ -441,6 +476,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
 
   const showPinned = useCallback(() => {
     setPluginsOpen(false);
+    setAdminOpen(false);
       setWorkflowsOpen(false);
     setRailView("pinned");
   }, []);
@@ -692,7 +728,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   );
 
   return (
-    <div className={`shell${railOpen && !mobile ? " rail-shown" : ""}${mobile ? ` is-mobile on-${screen}` : ""}${!mobile && (pluginsOpen || workflowsOpen) ? " on-plugins" : ""}`}>
+    <div className={`shell${railOpen && !mobile ? " rail-shown" : ""}${mobile ? ` is-mobile on-${screen}` : ""}${!mobile && (pluginsOpen || adminOpen || workflowsOpen) ? " on-plugins" : ""}`}>
       {listShown && (
       <Sidebar
         mobile={mobile}
@@ -717,14 +753,27 @@ export function App({ onLogout }: { onLogout?: () => void }) {
             ? undefined
             : () => {
                 setWorkflowsOpen(false);
+                setAdminOpen(false);
                 setPluginsOpen(true);
               }
         }
         pluginsActive={!mobile && pluginsOpen}
+        onAdmin={
+          // A user of 用户管理 has nothing in 管理员, so the entry is not there for them.
+          adminShown()
+            ? () => {
+                setPluginsOpen(false);
+                setWorkflowsOpen(false);
+                setAdminOpen(true);
+              }
+            : undefined
+        }
+        adminActive={!mobile && adminOpen}
         onWorkflows={
           WORKFLOWS_SHOWN && !isMember()
             ? () => {
                 setPluginsOpen(false);
+                setAdminOpen(false);
                 setWorkflowsOpen(true);
               }
             : undefined
@@ -750,6 +799,12 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         </main>
       )}
 
+      {!mobile && adminOpen && (
+        <main className="conversation plugin-page">
+          <AdminDialog variant="desk" onClose={() => setAdminOpen(false)} />
+        </main>
+      )}
+
       {WORKFLOWS_SHOWN && !mobile && workflowsOpen && (
         <main className="conversation plugin-page">
           <Workflows
@@ -764,7 +819,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         </main>
       )}
 
-      {conversationShown && !(!mobile && (pluginsOpen || workflowsOpen)) && (
+      {conversationShown && !(!mobile && (pluginsOpen || adminOpen || workflowsOpen)) && (
       <main className="conversation">
         {!target && (
           <div className="welcome">
@@ -1013,6 +1068,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         <PluginsDialog key={pluginStart ?? "list"} variant="page" startWith={pluginStart} installed={installed} context={{ jobs, placeOf, mobile: true }} onOpenMarket={openMarket} onClose={leavePlugins} />
       )}
 
+      {mobile && screen === "admin" && <AdminDialog variant="page" onClose={leaveAdmin} />}
+
       {mobile && screen === "help" && <HelpDialog variant="page" onClose={() => setScreen("list")} />}
 
       {WORKFLOWS_SHOWN && mobile && screen === "workflows" && <Workflows variant="page" catalog={catalog} tools={shownTools} onOpenSession={chooseIn} />}
@@ -1024,6 +1081,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
           host={prefs?.host ?? ""}
           onLogout={onLogout}
           onPlugins={showPlugins}
+          onAdmin={adminShown() ? showAdmin : undefined}
           pluginCount={installed?.length ?? null}
           prefs={prefs}
           quotas={catalog?.quotas}
@@ -1046,7 +1104,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       {tabs && (
         <nav className="tabbar" aria-label={tr("主导航", "Main navigation")}>
           {TABS.filter((item) => WORKFLOWS_SHOWN || item.key !== "workflows").map(({ key, label, Icon }) => {
-            const on = screen === "list" ? key === LIST_TAB[railView] : screen === key || (key === "settings" && screen === "plugins");
+            const on = screen === "list" ? key === LIST_TAB[railView] : screen === key || (key === "settings" && (screen === "plugins" || screen === "admin"));
             return (
               <button
                 key={key}
@@ -1060,12 +1118,14 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                     setScreen("list");
                   } else if (key === "sessions") {
                     setPluginsOpen(false);
+      setAdminOpen(false);
       setWorkflowsOpen(false);
                     // 会话 comes back to the tab last used inside it: 钉住 or a tool.
                     setRailView(sessionsView.current);
                     setScreen("list");
                   } else {
                     pluginsEntry.current = false;
+                    adminEntry.current = false;
                     // The 设置 tab always opens on its first page, not on 插件市场 where the market icon last sent it.
                     if (key === "settings") setSettingsStart(undefined);
                     setScreen(key);
@@ -1115,7 +1175,7 @@ const TABS = [
   { key: "home", label: () => tr("工作台", "Home"), Icon: () => <WorkbenchIcon /> },
   { key: "sessions", label: () => tr("会话", "Chats"), Icon: ChatsIcon },
   { key: "workflows", label: () => tr("工作流", "Workflows"), Icon: () => <FlowIcon size={22} /> },
-  { key: "settings", label: () => tr("设置", "Settings"), Icon: GearIcon },
+  { key: "settings", label: () => (isMember() ? tr("账号", "Account") : tr("设置", "Settings")), Icon: GearIcon },
 ] as const;
 
 /** Which tab the list screen belongs to, by what it is showing. */

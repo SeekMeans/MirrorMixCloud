@@ -12,9 +12,8 @@ import {
   LeaveIcon,
   Mark,
   ModelIcon,
-  PersonIcon,
-  ChartIcon,
   PuzzleIcon,
+  ShieldIcon,
   SlidersIcon,
   Spinner,
   StoreIcon,
@@ -26,9 +25,7 @@ import { timeUntil, toolName } from "./text";
 import { PLUGINS, PluginMarket, type PluginId } from "./Plugins";
 import { THEME_LABEL, useTheme, type Theme } from "./theme";
 import { WORKFLOWS_SHOWN } from "./features";
-import { UsersPanel } from "./Users";
-import { UsagePanel } from "./Usage";
-import { isLocal, isMember } from "./role";
+import { isMember } from "./role";
 
 /**
  * A tool's limit inside its card: the window (usually 5小时), how much of it is used, and how long until it resets.
@@ -82,7 +79,7 @@ function CardQuota({ quota }: { quota: ToolQuota | null | undefined }) {
   );
 }
 
-export type Section = "general" | "tools" | "remote" | "models" | "market" | "users" | "usage";
+export type Section = "general" | "tools" | "remote" | "models" | "market";
 
 const HEADINGS = (): Record<Section, { title: string; lead: string }> => ({
   general: {
@@ -93,12 +90,10 @@ const HEADINGS = (): Record<Section, { title: string; lead: string }> => ({
   remote: { title: tr("外网访问", "Remote access"), lead: "" },
   models: { title: tr("模型管理", "Models"), lead: "" },
   market: { title: tr("插件市场", "Plugin market"), lead: tr("把需要的插件添加到“我的插件”，从左下角的菜单打开使用。", "Add the plugins you need to My plugins, then open them from the menu at the bottom left.") },
-  users: { title: tr("用户管理", "Users"), lead: tr("只在这台电脑上显示，经外网打开时没有这一项。", "Only shown on this computer itself; not available through the public address.") },
-  usage: { title: tr("用量统计", "Usage"), lead: tr("每个用户每天使用 AI 工具的情况。只有这台电脑和管理员能看到。", "Each user's daily use of the AI tools. Only this computer and admins can see it.") },
 });
 
 /** On a phone, settings open as a menu; each entry is a page of its own. */
-export type MenuPage = "tools" | "appearance" | "remote" | "models" | "market" | "usage";
+export type MenuPage = "tools" | "appearance" | "remote" | "models" | "market";
 
 const PAGES = (): Record<MenuPage, { title: string; lead: string; Icon: () => ReactNode }> => {
   const headings = HEADINGS();
@@ -111,12 +106,11 @@ const PAGES = (): Record<MenuPage, { title: string; lead: string; Icon: () => Re
     },
     remote: { title: tr("外网访问", "Remote access"), lead: "", Icon: GlobeIcon },
     models: { title: headings.models.title, lead: headings.models.lead, Icon: ModelIcon },
-    usage: { title: headings.usage.title, lead: headings.usage.lead, Icon: ChartIcon },
     market: { title: headings.market.title, lead: tr("把需要的插件添加到“我的插件”，在底部的“插件”页打开使用。", "Add the plugins you need to My plugins, then open them from the Plugins tab at the bottom."), Icon: StoreIcon },
   };
 };
 
-const MENU_PAGES: MenuPage[] = ["tools", "appearance", "remote", "models", "market", "usage"];
+const MENU_PAGES: MenuPage[] = ["tools", "appearance", "remote", "models", "market"];
 
 /** Each language is named in its own words, so it can be found whichever language the page is in. */
 const LANGUAGES: { id: UiLanguage; label: string }[] = [
@@ -136,6 +130,7 @@ export function SettingsDialog({
   host = "",
   onLogout,
   onPlugins,
+  onAdmin,
   pluginCount = null,
   prefs,
   quotas,
@@ -159,6 +154,8 @@ export function SettingsDialog({
   onLogout?: () => void;
   /** Phone: opens one added plugin, listed as a row of 设置 there. */
   onPlugins?: (id: PluginId) => void;
+  /** Phone: opens 管理员 (Dashboard 和 用户管理), which has no left bar to be reached from here. */
+  onAdmin?: () => void;
   /** How many plugins are added, shown on that row; null while unknown. */
   pluginCount?: number | null;
   prefs: ToolPrefs | null;
@@ -433,7 +430,6 @@ export function SettingsDialog({
       appearance: THEME_LABEL()[theme],
       remote: tr("从手机或别的电脑打开", "Open from a phone or another computer"),
       models: tr("工作流可以调用的模型", "Models workflows can use"),
-      usage: tr("每个用户每天的用量", "Each user's daily use"),
       market: installed ? tr(`已添加 ${installed.length} / ${PLUGINS.length} 个插件`, `${installed.length} of ${PLUGINS.length} plugins added`) : tr("正在读取", "Loading"),
     };
 
@@ -465,9 +461,7 @@ export function SettingsDialog({
                     ? market
                     : sub === "models"
                       ? <ModelManager />
-                      : sub === "usage" && !isMember()
-                        ? <UsagePanel />
-                        : null}
+                      : null}
           </div>
         </section>
       );
@@ -477,7 +471,7 @@ export function SettingsDialog({
       <section className="settings-page" aria-labelledby="settings-title">
         <header className="settings-head">
           <div>
-            <h2 id="settings-title">{tr("设置", "Settings")}</h2>
+            <h2 id="settings-title">{isMember() ? tr("账号", "Account") : tr("设置", "Settings")}</h2>
           </div>
         </header>
         <div className="settings-body">
@@ -519,7 +513,9 @@ export function SettingsDialog({
                 ))}
               </span>
             </div>
-            {/* The language sits under 外观 and is switched the same way, in the row itself. */}
+            {/* The language sits under 外观 and is switched the same way, in the row itself. It is saved on this PC,
+                so a user of 用户管理 does not get to change it; their browser decides. */}
+            {!isMember() && (
             <div className="pref-row is-static">
               <span className="pref-icon"><SlidersIcon /></span>
               <span className="pref-title">{languageLabel}</span>
@@ -527,7 +523,10 @@ export function SettingsDialog({
                 {languageButtons("is-on")}
               </span>
             </div>
-            {/* AI tools and remote access sit under the language row on a phone. */}
+            )}
+            {/* AI tools and remote access sit under the language row on a phone. Which tools are shown is this PC's
+                own choice too, so it is not offered to a user of 用户管理 either. */}
+            {!isMember() && (
             <button type="button" className="pref-row" onClick={() => openSub("tools")}>
               <span className="pref-icon"><ComputerIcon /></span>
               <span className="pref-title">{tr("AI 工具", "AI tools")}</span>
@@ -542,6 +541,7 @@ export function SettingsDialog({
                 <ChevronIcon />
               </span>
             </button>
+            )}
             {!isMember() && (
               <button type="button" className="pref-row" onClick={() => openSub("remote")}>
                 <span className="pref-icon"><GlobeIcon /></span>
@@ -586,23 +586,38 @@ export function SettingsDialog({
             </div>
           )}
 
-          <div className="pref-group">
-            {(isMember() ? [] : [...(WORKFLOWS_SHOWN ? ["models"] : []), "usage"] as MenuPage[]).map((key) => {
-              const { title, Icon } = PAGES()[key];
-              return (
-                <button key={key} type="button" className="pref-row" onClick={() => openSub(key)}>
+          {/* 管理员 opens as a page of its own: on a phone there is no left bar to put it in. */}
+          {((WORKFLOWS_SHOWN && !isMember()) || onAdmin) && (
+            <div className="pref-group">
+              {(isMember() || !WORKFLOWS_SHOWN ? [] : ["models"] as MenuPage[]).map((key) => {
+                const { title, Icon } = PAGES()[key];
+                return (
+                  <button key={key} type="button" className="pref-row" onClick={() => openSub(key)}>
+                    <span className="pref-icon">
+                      <Icon />
+                    </span>
+                    <span className="pref-title">{title}</span>
+                    <span className="pref-value" />
+                    <span className="pref-caret">
+                      <ChevronIcon />
+                    </span>
+                  </button>
+                );
+              })}
+              {onAdmin && (
+                <button type="button" className="pref-row" onClick={onAdmin}>
                   <span className="pref-icon">
-                    <Icon />
+                    <ShieldIcon />
                   </span>
-                  <span className="pref-title">{title}</span>
+                  <span className="pref-title">{tr("管理员", "Admin")}</span>
                   <span className="pref-value" />
                   <span className="pref-caret">
                     <ChevronIcon />
                   </span>
                 </button>
-              );
-            })}
-          </div>
+              )}
+            </div>
+          )}
         </div>
       </section>
     );
@@ -621,10 +636,6 @@ export function SettingsDialog({
         <ModelManager />
       ) : section === "market" ? (
         market
-      ) : section === "users" && isLocal() ? (
-        <UsersPanel />
-      ) : section === "usage" && !isMember() ? (
-        <UsagePanel />
       ) : (
         appearance
       )}
@@ -661,8 +672,6 @@ export function SettingsDialog({
           {tab("general", SlidersIcon, tr("通用设置", "General"))}
           {!isMember() && tab("remote", GlobeIcon, tr("外网访问", "Remote access"))}
           {WORKFLOWS_SHOWN && !isMember() && tab("models", ModelIcon, tr("模型管理", "Models"))}
-          {isLocal() && tab("users", PersonIcon, tr("用户管理", "Users"))}
-          {!isMember() && tab("usage", ChartIcon, tr("用量统计", "Usage"))}
         </nav>
 
         <div className="settings-main">

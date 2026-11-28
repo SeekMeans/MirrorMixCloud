@@ -159,6 +159,13 @@ export const ComputerIcon = () => (
     <path d="M6 13.4h4M8 11v2.4" />
   </Icon>
 );
+/** 管理员: a shield with a check. */
+export const ShieldIcon = () => (
+  <Icon>
+    <path d="M8 1.8 13 3.6v4c0 3.2-2.1 5.6-5 6.6-2.9-1-5-3.4-5-6.6v-4Z" />
+    <path d="m5.9 7.8 1.5 1.6 2.7-3" />
+  </Icon>
+);
 /** 用户管理: two people. */
 export const PersonIcon = () => (
   <Icon>

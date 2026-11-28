@@ -340,6 +340,9 @@ h1, h2, p { margin: 0; }
   letter-spacing: -0.02em;
 }
 
+/* A person's name can be long; the list's width is fixed. */
+.brand-workspace { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
 .rail-dismiss { display: none; margin-left: auto; }
 
 .tool-switch {
@@ -439,6 +442,15 @@ h1, h2, p { margin: 0; }
 }
 
 .workspace-name.plain { padding: 0 8px; }
+
+/* 工作台 and 钉住 reach across every folder, so 用户管理 users get a quiet heading over their own sections. */
+.owner-group + .owner-group { margin-top: 18px; }
+.owner-head { min-height: 26px; margin-top: 12px; }
+.owner-head .workspace-name { color: var(--faint); font-size: 12px; letter-spacing: 0.02em; }
+.owner-head .running-count { margin-left: auto; }
+.owner-group .workspace:first-of-type { margin-top: 4px; }
+.home-owner + .home-owner { margin-top: 16px; }
+.home-owner-name { margin: 2px 2px 8px; color: var(--faint); font-size: 12.5px; font-weight: 650; }
 /* "置顶" on the left, the 5-hour figure on the right edge. */
 .pinned-quota {
   flex: none;
@@ -4036,6 +4048,9 @@ button.model-chip:hover,
 /* ---------- 我的插件 as a page: bar | plugin list | plugin, like bar | session list | conversation ---------- */
 .tool-bar .bar-plugins { margin-top: auto; }
 .tool-bar .bar-plugins + .bar-more { margin-top: 0; }
+/* 管理员 belongs to the same group at the foot of the bar: the gap opens above it, never inside the group. */
+.tool-bar .bar-admin { margin-top: auto; }
+.tool-bar .bar-admin + .bar-plugins { margin-top: 0; }
 .shell.on-plugins { grid-template-columns: var(--bar-width) minmax(0, 1fr); }
 .shell.on-plugins .rail-main { display: none; }
 .shell.on-plugins .rail.has-bar { border-right: 0; }
@@ -4597,7 +4612,7 @@ button.pref-row:active { background: var(--rail); }
 
 /* ---------- 工作流 ---------- */
 .tool-bar .bar-flows { margin-top: auto; }
-.tool-bar .bar-flows + .bar-plugins { margin-top: 0; }
+.tool-bar .bar-flows + .bar-admin { margin-top: 0; }
 
 .flow-page { --flow-red: #b5412b; --flow-red-soft: #f6e1dc; }
 .flow-main { display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--page); }
@@ -5365,6 +5380,12 @@ button.pref-row:active { background: var(--rail); }
 .users-block { display: grid; gap: 10px; }
 .users-block h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .users-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 12px; max-width: 640px; }
+/* In the 添加用户 dialog the three fields stand one under the other: the card is narrower than the page. */
+.users-fields.is-stacked { grid-template-columns: minmax(0, 1fr); max-width: none; }
+/* The root folder reads as a line of text, with 编辑 behind it. */
+.users-root { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.users-root code { font-family: var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+.users-block-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .users-fields .remote-slug { max-width: none; }
 .users-list li { grid-template-columns: minmax(0, 1fr) auto; }
 .users-list .remote-record-main strong { font-size: 14px; }
@@ -5373,9 +5394,55 @@ button.pref-row:active { background: var(--rail); }
 .users-reset { grid-column: 1 / -1; align-items: flex-end; }
 .users .remote-hint code { font-family: var(--mono); color: var(--ink); }
 
-/* 用量统计 */
+/* 用量统计: one colour per user, the same in both charts and in the legend. */
+:root { --chart-1: #0f7a69; --chart-2: #2f6fb5; --chart-3: #6b57c9; --chart-4: #b5527f; --chart-5: #c2762a; --chart-6: #3f9a52; --chart-7: #3f8f9c; --chart-8: #7a7f8c; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --chart-1: #5fd4bd; --chart-2: #6fa8f0; --chart-3: #a394f5; --chart-4: #ef8bb6; --chart-5: #e0a85a; --chart-6: #78cf86; --chart-7: #74d2d8; --chart-8: #a8aebb; }
+}
+:root[data-theme="dark"] { --chart-1: #5fd4bd; --chart-2: #6fa8f0; --chart-3: #a394f5; --chart-4: #ef8bb6; --chart-5: #e0a85a; --chart-6: #78cf86; --chart-7: #74d2d8; --chart-8: #a8aebb; }
+.t0 { --tint: var(--chart-1); }
+.t1 { --tint: var(--chart-2); }
+.t2 { --tint: var(--chart-3); }
+.t3 { --tint: var(--chart-4); }
+.t4 { --tint: var(--chart-5); }
+.t5 { --tint: var(--chart-6); }
+.t6 { --tint: var(--chart-7); }
+.t7 { --tint: var(--chart-8); }
+
 .usage { display: grid; gap: 14px; }
 .usage-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.usage-dates { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+
+/* Each chart in a card of its own, titled, with its total opposite. */
+.usage-card { display: grid; gap: 10px; padding: 14px 16px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.usage-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.usage-card-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.usage-card-head strong { font-size: 18px; font-variant-numeric: tabular-nums; }
+.usage-card-note { color: var(--faint); font-size: 12px; }
+.usage-blank { margin: 0; padding: 22px 0; color: var(--faint); font-size: 13px; text-align: center; }
+
+.usage-chart { display: block; width: 100%; height: auto; overflow: visible; }
+.usage-grid { stroke: var(--line-soft); stroke-width: 1; }
+.usage-base { stroke: var(--line); stroke-width: 1; }
+.usage-axis { fill: var(--faint); font-size: 11px; font-family: var(--sans); }
+.usage-value { fill: var(--muted); font-size: 11px; font-family: var(--sans); font-variant-numeric: tabular-nums; }
+.usage-bar, .usage-seg { fill: var(--tint, var(--signal)); }
+.usage-seg { stroke: var(--surface); stroke-width: 0.5; }
+.usage-hit { fill: transparent; }
+.usage-glow { fill: var(--bubble); }
+
+/* The day under the pointer, named and broken down by user, like the bar it belongs to. */
+.usage-plot { position: relative; }
+.usage-tip { position: absolute; top: 4px; transform: translateX(-50%); z-index: 2; display: grid; gap: 4px; min-width: 180px; max-width: 260px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); font-size: 12.5px; pointer-events: none; }
+.usage-tip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding-bottom: 4px; border-bottom: 1px solid var(--line-soft); }
+.usage-tip-head strong { font-size: 13px; }
+.usage-tip-head span, .usage-tip-value { font-variant-numeric: tabular-nums; }
+.usage-tip-row { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.usage-tip-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-tip-value { color: var(--ink); }
+.usage-dot { flex: none; width: 9px; height: 9px; border-radius: 3px; background: var(--tint, var(--signal)); }
+.usage-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 2px 0 0; list-style: none; color: var(--muted); font-size: 12.5px; }
+.usage-legend li { display: inline-flex; align-items: center; gap: 7px; }
 .usage-range { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .usage-range button { border: 0; background: transparent; color: var(--muted); padding: 6px 12px; font: inherit; cursor: pointer; }
 .usage-range button + button { border-left: 1px solid var(--line); }

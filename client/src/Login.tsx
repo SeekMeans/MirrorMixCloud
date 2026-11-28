@@ -105,7 +105,7 @@ export function AuthGate() {
       .then(async (response) => {
         const status = await readAuthStatus(response);
         if (gone()) return;
-        setRole(status.role, status.user);
+        setRole(status.role, status.user, status.owner);
         setRoleState(status.role);
         setPasswordSet(status.passwordSet);
         setSignedIn(status.signedIn);

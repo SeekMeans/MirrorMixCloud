@@ -1,0 +1,112 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this project is
+
+MirrorMix is a local web desk for AI coding sessions that already exist on this Windows PC. It **never calls model
+APIs for conversations**: it reads each tool's own local records (Claude Code JSONL, Codex JSONL + SQLite, Cursor's
+`state.vscdb`, DeepSeek Harness `~/.dsh`) and writes back by driving the CLI through a PTY or the desktop app window
+through PowerShell UI Automation. Four tools are supported in code (`ToolId = claude | codex | cursor | deepseek`),
+even though the README advertises three.
+
+Requires Node.js 22+ (`node:sqlite`). Windows-only in practice: PowerShell, `node-pty`, UI Automation, DPAPI.
+
+## Commands
+
+```powershell
+npm install
+npm run dev       # server with tsx watch; Vite runs in middleware mode in-process (HMR, no build step)
+npm start         # vite build && tsx src/server/main.ts  (production path: server serves dist/)
+npm run build     # client only -> dist/
+npm test          # vitest run
+npx vitest run tests/server.test.ts           # one file
+npx vitest run tests/server.test.ts -t "name" # one case
+npx tsc --noEmit  # no lint step in this repo; typecheck is the gate
+```
+
+`npx tsc --noEmit` currently reports one pre-existing error in `tests/projectTerminals.test.ts`; anything else is yours.
+
+Default URL `http://127.0.0.1:3789` (`AIMISS_PORT`). With `npm start` (not `npm run dev`) client changes need a
+rebuild, because the server then serves the static `dist/`.
+
+## Architecture
+
+Server (`src/`) and SPA (`client/`) are one TypeScript project (`tsconfig.json` covers `src`, `client`, `tests`) with
+one Vite config at the root whose `root` is `client/` and whose `test` root is `.`.
+
+Request/data flow:
+
+```
+tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scraping)
+                   src/catalog/*     (discover sessions, pins, quotas, attention, archive)
+                        │
+                   src/process/supervisor.ts   <- the hub: session state, status, queueing, sending
+                        │
+                   src/server/app.ts  (HTTP routes + WebSocket upgrade) ──> client/src
+```
+
+- **`src/process/supervisor.ts` (~1.8k lines) is the core.** Everything about "what is this session doing and how do
+  I send to it" lives there. It is fully dependency-injected via `SupervisorOptions` (spawn, bins, `CatalogRoots`,
+  `listProcesses`, and one optional callback per transport), which is why tests can drive it with fakes and temp
+  dirs. `src/server/main.ts` is the only place that wires real PowerShell/node-pty/desktop implementations into it.
+- **`src/server/app.ts` (~1k lines)** is a hand-rolled `http` server: routes are `if (method && url.pathname === …)`
+  chains with regex matches for id'd paths, no framework. `createApp` takes **positional optional arguments** (15 of
+  them); `main.ts` passes `undefined` placeholders. Adding a dependency means appending a parameter and fixing the
+  call site, so prefer extending an existing grouped argument.
+- **Live updates**: `/api/live?tool=&id=` sends one `snapshot` frame then `patch` frames containing only the changed
+  tail of the transcript (`windowOf`, `PAGE_SIZE = 60`). `client/src/sessionFeed.ts` polls over HTTP whenever the
+  socket is down, so the UI must tolerate both paths. Other sockets: `/api/terminal`, `/api/cmd`, `/api/ssh/term`.
+- **Transports / connection mode** (`src/settings/connectionMode.ts`): `legacy` (default) resumes the CLI in a PTY and
+  uses the Claude inbox / Codex queue; `desktop` drives the desktop app windows instead. Opt-in is machine-local
+  (`AIMISS_CONNECTION_MODE` or `~/.mirrormix/connection-mode.json`) and must never be flipped by a code change.
+  Window automation lives in `src/process/*.ps1` next to the `.ts` that spawns it (`desktopComposer`,
+  `cursorComposer`, `windowPrompt`, `workstationLock`).
+- **Security model** (do not loosen): bind is `127.0.0.1` only; `sameDesk`/`originAllowed` check Origin on both HTTP
+  and WebSocket upgrades (extra origins only via `MIRRORMIX_ALLOWED_ORIGINS`); requests not made on this PC need the
+  login gate (`src/server/loginSessions.ts`), which authenticates against the Windows account; secrets go through
+  DPAPI (`src/settings/secrets.ts`). Remote access is expected to be a user-run tunnel in front of loopback
+  (`src/remote/tunnel.ts`, `mirrormix.config.json`, bundled `frpc.exe`).
+- **A second HTTP server** (`src/server/preview.ts`, `AIMISS_PREVIEW_PORT`) serves project HTML previews on its own
+  port so project files never share the app's origin.
+- **All mutable state lives outside the repo**: `~/.mirrormix/` (commands, tasks, schedules, uploads, models,
+  workflows, preview picks, hidden sessions) plus the AI tools' own directories. Every root is overridable by an
+  `AIMISS_*` env var (`AIMISS_CLAUDE_ROOT`, `AIMISS_CODEX_ROOT`, `AIMISS_CURSOR_DB`, `AIMISS_SETTINGS`, …) — that is
+  how tests point the code at fixtures, so keep new paths injectable rather than computing `homedir()` inline.
+- **Client/server type sharing is partial**: `client/src/api.ts` re-declares the wire types that `src/shared/types.ts`
+  also defines (keep both in step when changing a payload), but imports `src/shared/{projectServices,shortcuts,ssh,
+  terminalScope}`, `src/workflow/types` and `src/transcript/cursor` directly across the boundary. Anything imported
+  from `src/` into `client/` must stay browser-safe (no `node:` imports).
+- `client/src/features.ts` hides built-but-unreleased features (`WORKFLOWS_SHOWN = false` currently hides 工作流 and
+  模型管理). The server side for those stays active.
+
+## Internationalization
+
+The UI ships zh-CN + en. Two mechanisms coexist: i18next resource keys in `client/src/i18n/resources/{en,zh-CN}.ts`,
+and inline `tr("中文", "English")` from `client/src/i18n` for fixed copy, read at render time (`useLanguage()` makes
+memoized components re-render on switch). New user-visible strings need both languages. `tests/setup.ts` forces
+zh-CN, so a test that checks English copy must `await setLanguage("en")` itself.
+
+## Testing conventions
+
+Vitest, `environment: "node"`, only `tests/**/*.test.ts`. There is no DOM/jsdom and no React Testing Library:
+
+- Component behaviour is tested with `renderToStaticMarkup` (see `tests/helpDialog.test.ts`), sometimes after
+  `Object.assign(globalThis, { self: globalThis })`.
+- **Several tests assert on component source text**, reading `client/src/*.tsx` and `styles.css` as strings and
+  requiring specific class names, `role=` attributes and help-page wording (e.g. `tests/fileBrowserLayout.test.ts`).
+  Renaming a class or rewording Help will fail tests that look unrelated — update them deliberately.
+- Server/supervisor tests build a temp `CatalogRoots` fixture tree and inject a `FakePty` implementing `PtyLike`
+  (`tests/server.test.ts`). Never let a test read the real `~/.claude`, `~/.codex` or Cursor database.
+- `node:sqlite` is loaded through `createRequire` with a split module name (`["node","sqlite"].join(":")`) so the
+  bundler/test runner does not resolve it statically — keep that pattern if you add SQLite reads.
+
+## Code style in this repo
+
+- Comments explain *why*, in full prose sentences, usually above the declaration; many encode hard-won Windows or
+  tool-version behaviour. Keep that tone and do not strip them.
+- Interface fields carry doc comments describing what the UI does with them; follow suit when extending wire types.
+- Strings the user sees, and many thrown error messages, are Chinese. Design docs live in
+  `docs/superpowers/specs/` and `docs/superpowers/plans/` as dated Chinese markdown (`YYYY-MM-DD-topic[-design].md`);
+  read the matching spec before reworking a feature it covers.
+- `deploy/` (Windows installer + tray panel build) is gitignored and not present in a clone.

@@ -185,6 +185,24 @@ export function memberCatalog(catalog: Catalog, folder: string, inside: (target:
   return scoped;
 }
 
+/**
+ * The catalog the owner sees, with every workspace that sits in a user's folder tagged with that user, so 工作台
+ * and 钉住 can group their sessions by user the way the projects list already separates them by folder.
+ */
+export function ownedCatalog(catalog: Catalog, owners: Array<{ slug: string; name: string; inside: (target: string) => boolean }>): Catalog {
+  if (!owners.length) return catalog;
+  const tagged = { ...catalog };
+  for (const tool of ["claude", "codex", "cursor", "deepseek"] as const) {
+    tagged[tool] = catalog[tool].map((group) => {
+      // A group with a label of its own is not a folder on this PC, so it belongs to nobody.
+      if (group.label) return group;
+      const owner = owners.find((user) => user.inside(group.path));
+      return owner ? { ...group, owner: { slug: owner.slug, name: owner.name } } : group;
+    });
+  }
+  return tagged;
+}
+
 const MAX_LOGIN_BODY = 4_096;
 const LOGIN_WINDOW_MS = 60_000;
 const LOGIN_LIMIT = 8;
@@ -260,6 +278,11 @@ export function createApp(
   const terminals = shells ? createTerminalHub((cwd, cols, rows) => shells.open(cwd, cols, rows)) : null;
   const serviceStore = createServiceStore(process.env.AIMISS_SERVICES || path.join(os.homedir(), ".mirrormix", "project-services.json"));
   const services = terminals ? createServiceRunner(terminals, serviceStore, serviceProcesses) : null;
+  /** Who owns which folder, for tagging the catalog. Read each time, so a user added or removed shows at once. */
+  const userOwners = () =>
+    users
+      ? users.view().users.map(({ slug, name }) => ({ slug, name, inside: (target: string) => users.inside(slug, target) }))
+      : [];
   /** The folder a session's command lines start in, checked to still exist. */
   const sessionFolder = (tool: ToolId, id: string) => {
     let cwd = "";
@@ -366,10 +389,14 @@ export function createApp(
         // Signing out only means something for a sign-in; on this PC there is none.
         // role: "local" on this PC itself (用户管理 is only offered there), "member" at a user's own address,
         // "admin" with the access password or at the address of a user made admin.
+        // The 用户管理 user this computer is named after, when there is one: on this PC itself nobody is signed in,
+        // and their display name is what the desk is called.
+        const named = users?.view().users.find((user) => user.slug.toLowerCase() === os.hostname().toLowerCase()) ?? null;
         return sendJson(response, 200, {
           ok: true,
           authenticated,
           role: fromThisPc(request) ? "local" : account && !account.admin ? "member" : "admin",
+          ...(named ? { owner: { slug: named.slug, name: named.name } } : {}),
           ...(account && authenticated ? { user: { slug: account.slug, name: account.name, ...(account.admin ? { admin: true } : {}) } } : {}),
           ...(needsLogin(request) ? { signedIn: authenticated } : {}),
           ...(!authenticated && !account && gate?.ready ? { passwordSet: gate.ready() } : {}),
@@ -384,10 +411,10 @@ export function createApp(
         const refused = memberRefused(request.method ?? "GET", url.pathname);
         if (refused) return sendJson(response, refused, { error: refused === 404 ? "not_found" : "admin_only" });
       }
-      // 用户管理 is only open on this PC itself, never through the tunnel, not even to the owner.
+      // 用户管理 is open on this PC and, through the tunnel, to an admin: the owner with the access password, or a
+      // user made admin. Everyone else is a member and was turned away just above.
       if (url.pathname === "/api/users" || url.pathname.startsWith("/api/users/")) {
         if (!users) return sendJson(response, 404, { error: "not_found" });
-        if (!fromThisPc(request)) return sendJson(response, 403, { error: "local_only" });
         response.setHeader("Cache-Control", "no-store");
         const usersView = () => ({ ...users.view(), domain: remote?.view().domain ?? "", addresses: remote?.userAddresses?.() ?? {} });
         const active = () => users.view().users.filter((user) => !user.disabled).map((user) => user.slug);
@@ -658,7 +685,7 @@ export function createApp(
           if (!folder) return sendJson(response, 409, { error: "no_root" });
           return sendJson(response, 200, memberCatalog(supervisor.catalog(), folder, (target) => users.inside(member.slug, target)));
         }
-        return sendJson(response, 200, supervisor.catalog());
+        return sendJson(response, 200, users ? ownedCatalog(supervisor.catalog(), userOwners()) : supervisor.catalog());
       }
       if (request.method === "GET" && url.pathname === "/api/schedules") {
         return sendJson(response, 200, member ? [] : supervisor.schedules());
