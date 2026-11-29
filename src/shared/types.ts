@@ -122,6 +122,8 @@ export interface SessionSummary {
   unseen: boolean;
   /** The reply is waiting on the person: a permission, a plan or a question. Shown as “等你确认”. */
   asking?: boolean;
+  /** Started from this page, so it can be deleted here: on a phone the row slides left to show 删除. */
+  deletable?: boolean;
 }
 
 export interface WorkspaceGroup {

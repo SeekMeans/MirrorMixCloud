@@ -12,7 +12,7 @@ import type { ProcessInfo } from "../process/occupancy";
 import { createCursorComposer } from "../process/cursorComposer";
 import { createDesktopComposer } from "../process/desktopComposer";
 import { terminalElevation } from "../process/terminalPrivilege";
-import { claudeChildEnv, claudeHostAuthForLaunch, claudeHostSignedIn, claudeInboxForSession, readClaudeSettingsEnv } from "../process/hostAuth";
+import { claudeChildEnv, claudeHostAuthForLaunch, claudeHostSignedIn, readClaudeSettingsEnv } from "../process/hostAuth";
 import { queueCodexMessage } from "../process/codexQueue";
 import { moveToRecycleBin } from "../process/recycleBin";
 import { createHiddenSessions } from "../settings/hiddenSessions";
@@ -28,7 +28,6 @@ import { dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataD
 import { createSettingsStore, detectTools } from "../settings/toolSettings";
 import { claudeUsageQuota, readStatusLineQuota } from "../catalog/quotas";
 import { desktopUsageQuota } from "../catalog/claudeDesktopUsage";
-import { claudeDesktopSession, claudeHostSession } from "../catalog/archive";
 import { codexDesktopSession } from "../catalog/codexDesktop";
 import { resolveClaudeDataDir } from "../catalog/claudeData";
 import { createApp, listenLocal, type PageServer } from "./app";
@@ -185,7 +184,9 @@ const supervisor = createSupervisor({
   // No desktop-app transport (submitDesktop, stopDesktop, createDesktop, submitCodex, desktop sessions, window
   // prompts, submitCursor, the DeepSeek app): every message, new session and stop goes through the CLI.
   claudeSignedIn: () => claudeHostSignedIn(),
-  findClaudeInbox: (id, skipPids) => claudeInboxForSession(id, skipPids, Date.now(), claudeHostSession(roots.claudeDataDir, id) ?? ""),
+  // Nor is a session the Claude desktop app is running followed through that app's own Claude Code (its inbox
+  // pipe): by the owner's decision (2026-11-29) the phone and the page talk to a session only through the CLI
+  // MirrorMixCloud resumes itself. A session the app still holds open shows as 未接入 until it is closed there.
   // The status line or the desktop panel's five-hour window first. Without a current five-hour reading, the app's
   // own meter (usually the weekly limit, labelled 本周) still shows, rather than no quota at all.
   claudeUsage: () => {

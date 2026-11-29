@@ -419,6 +419,34 @@ h1, h2, p { margin: 0; }
 }
 .member-create-button:hover:not(:disabled) { background: color-mix(in srgb, var(--signal) 10%, transparent); }
 .member-create-button:disabled { opacity: 0.6; cursor: default; }
+/* On a phone: a round + floating at the bottom right, above the tab bar. */
+.create-fab {
+  position: fixed;
+  z-index: 30;
+  right: 18px;
+  bottom: calc(56px + 18px + env(safe-area-inset-bottom));
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--signal);
+  color: var(--signal-ink);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--signal) 38%, transparent), 0 2px 6px rgba(15, 31, 38, 0.18);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 120ms ease-out;
+}
+.create-fab svg { width: 26px; height: 26px; stroke-width: 2; }
+.create-fab:active:not(:disabled) { transform: scale(0.94); }
+.create-fab:disabled { opacity: 0.7; cursor: default; }
+.create-fab:focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .create-fab { transition: none; } }
+/* The list keeps room at its end so the last row is never under the button. */
+.is-mobile .rail-list:has(.create-fab) { padding-bottom: 96px; }
+.member-create-hint { margin: 30vh 0 0; color: var(--muted); font-size: 14px; text-align: center; }
 
 .project-section-head { margin-top: 14px; padding-left: 8px; }
 
@@ -535,6 +563,24 @@ h1, h2, p { margin: 0; }
 .session:hover { background: var(--rail-hover); }
 
 .session-wrap { position: relative; }
+/* A row a phone can slide left to show 删除 behind it. */
+.swipe { position: relative; overflow: hidden; border-radius: 10px; }
+.swipe-actions { position: absolute; inset: 0 0 0 auto; display: flex; visibility: hidden; }
+.swipe-actions button {
+  width: 76px;
+  border: 0;
+  color: #fff;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.swipe-edit { background: #8b95a1; }
+.swipe-delete { background: #e5484d; }
+.swipe.is-open .swipe-actions, .swipe:has(.swipe-front.is-dragging) .swipe-actions { visibility: visible; }
+.swipe-front { position: relative; background: var(--rail); touch-action: pan-y; transition: transform 180ms ease-out; }
+.swipe-front.is-dragging { transition: none; }
+@media (prefers-reduced-motion: reduce) { .swipe-front { transition: none; } }
 
 .session.current { background: var(--surface); box-shadow: 0 1px 2px rgba(15, 31, 38, 0.1); }
 
@@ -685,8 +731,6 @@ h1, h2, p { margin: 0; }
 .session-head .session-pin,
 .session-head .session-pin:hover:not(:disabled),
 .session-head .session-pin:active { background: transparent; }
-.session-delete { flex: none; color: var(--muted); }
-.session-delete:not(:disabled):hover, .session-delete.is-on { color: #c4472f; }
 
 .status {
   display: inline-flex;
@@ -2473,7 +2517,6 @@ body.is-resizing-x iframe { pointer-events: none; }
 .is-mobile .back-button { color: var(--ink); }
 .is-mobile .session-name { order: 1; gap: 0; }
 .is-mobile .session-actions { order: 2; }
-.is-mobile .session-delete { order: 3; }
 /* The title gets the room. The state is the dot and the line under the header; its words would crowd the title out. */
 .is-mobile .status { gap: 0; margin: 0 8px; font-size: 0; }
 .is-mobile .status .dot { width: 8px; height: 8px; }
@@ -2715,6 +2758,10 @@ body.is-resizing-x iframe { pointer-events: none; }
   .confirm-card { width: 100%; border-radius: 16px 16px 0 0; padding: 20px 18px calc(16px + env(safe-area-inset-bottom)); }
   .confirm-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .confirm-actions .quiet-button { height: 44px; justify-content: center; font-size: 15px; }
+  /* A dialog that asks for something (新建会话) stays in the middle of the screen, a card with all corners round. */
+  .confirm-backdrop.is-centered { place-items: center; padding: 20px 16px; }
+  .confirm-backdrop.is-centered .confirm-card { border-radius: 16px; padding: 20px 18px 16px; max-height: calc(100% - 40px); overflow-y: auto; }
+  .confirm-backdrop.is-centered input { font-size: 16px; }
 }
 
 /* 访问密码：状态框里的最后一行，和连接状态放在一起 */
@@ -4238,7 +4285,6 @@ button.model-chip:hover,
 /* The conversation: back, title, then the pin on the right with the state and delete. */
 .is-mobile .session-pin { order: 2; }
 .is-mobile .session-actions { order: 3; }
-.is-mobile .session-delete { order: 4; }
 .is-mobile .session-head .session-pin { width: 40px; }
 
 /* The collapsed input on a phone reads + · text · send, as messaging apps do; opened, + leads the second row. */

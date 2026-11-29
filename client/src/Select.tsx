@@ -40,6 +40,7 @@ export function Select({
   empty = tr("没有可选的项", "Nothing to choose"),
   className = "",
   disabled = false,
+  sheet = true,
 }: {
   value: string;
   options: SelectOption[];
@@ -53,6 +54,8 @@ export function Select({
   empty?: string;
   className?: string;
   disabled?: boolean;
+  /** On a phone the list comes up from the bottom. Off: it opens by the field, as on a computer (inside a dialog). */
+  sheet?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -76,18 +79,18 @@ export function Select({
   const measure = useCallback(() => {
     const box = trigger.current?.getBoundingClientRect();
     if (!box) return;
-    if (window.matchMedia(PHONE).matches) {
+    if (sheet && window.matchMedia(PHONE).matches) {
       setPlace({ left: 0, bottom: 0, width: window.innerWidth, maxHeight: Math.round(window.innerHeight * 0.7), sheet: true });
       return;
     }
-    const width = Math.max(box.width, 240);
-    const left = Math.min(box.left, window.innerWidth - width - 8);
+    const width = Math.min(Math.max(box.width, 240), window.innerWidth - 16);
+    const left = Math.max(8, Math.min(box.left, window.innerWidth - width - 8));
     const below = window.innerHeight - box.bottom - GAP - 8;
     const above = box.top - GAP - 8;
     // Opens downward unless there is clearly more room above.
     if (below >= 220 || below >= above) setPlace({ left, top: box.bottom + GAP, width, maxHeight: Math.min(360, below), sheet: false });
     else setPlace({ left, bottom: window.innerHeight - box.top + GAP, width, maxHeight: Math.min(360, above), sheet: false });
-  }, []);
+  }, [sheet]);
 
   const show = () => {
     if (disabled) return;

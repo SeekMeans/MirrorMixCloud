@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { encodeClaudeProject } from "../src/process/launch";
 import { createSupervisor, type SupervisorOptions } from "../src/process/supervisor";
 import { cleanSessionName, createSessionNames } from "../src/settings/sessionNames";
+import { createHiddenSessions } from "../src/settings/hiddenSessions";
 import { asksForTrust, trustKeys } from "../src/transcript/screen";
 
 const NL = String.fromCharCode(13, 10);
@@ -148,7 +149,8 @@ describe("creating a Claude session through the desktop app", () => {
   it("keeps the name given on the page, also once the session moves to the id the app gave it", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "aimiss-names-"));
     const names = createSessionNames(path.join(dir, "session-names.json"));
-    const { supervisor, cwd, project } = setup(async () => {}, true, { names });
+    const madeHere = createHiddenSessions(path.join(dir, "created-sessions.json"));
+    const { supervisor, cwd, project } = setup(async () => {}, true, { names, madeHere });
     const draft = await supervisor.create("claude", cwd, { name: "整理纪要" });
     expect(draft.title).toBe("整理纪要");
     await supervisor.send("claude", draft.id, "开始吧");
@@ -159,8 +161,17 @@ describe("creating a Claude session through the desktop app", () => {
     expect(createSessionNames(path.join(dir, "session-names.json")).get("claude", "desk-named")).toBe("整理纪要");
     const row = supervisor.catalog().claude.flatMap((group) => group.sessions).find((session) => session.id === "desk-named");
     expect(row?.title).toBe("整理纪要");
+    // Started here, so the list lets it be deleted (a phone slides the row left); one from the tool does not.
+    expect(row?.deletable).toBe(true);
+    expect(supervisor.catalog().claude.flatMap((group) => group.sessions).find((session) => session.id === "old")?.deletable).toBeUndefined();
     // 工作台's busiest conversations name it the way the list does, not by its first message.
     expect(supervisor.todayStats?.().top.find((item) => item.id === "desk-named")?.title).toBe("整理纪要");
+    // Renamed from the row's 编辑: kept for the page; an empty name goes back to the tool's own title.
+    expect(supervisor.rename("claude", "desk-named", "  周会  纪要 ").title).toBe("周会 纪要");
+    expect(createSessionNames(path.join(dir, "session-names.json")).get("claude", "desk-named")).toBe("周会 纪要");
+    expect(supervisor.catalog().claude.flatMap((group) => group.sessions).find((session) => session.id === "desk-named")?.title).toBe("周会 纪要");
+    expect(supervisor.rename("claude", "desk-named", "").title).toBe("开始吧");
+    expect(() => supervisor.rename("claude", "no-such-session", "x")).toThrow();
     supervisor.dispose();
   });
 

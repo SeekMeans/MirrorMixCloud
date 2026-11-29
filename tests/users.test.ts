@@ -297,6 +297,12 @@ describe("a user at their own address", () => {
     }
     expect(existsSync(path.join(root, "bob", "notes"))).toBe(false);
     expect(created).toHaveLength(1);
+    // The new-session dialog lists her folders to pick from, and only hers.
+    const listed = await fetch(`${base}/api/sessions/folders`, { headers: at(host, cookie) });
+    expect(listed.status).toBe(200);
+    const { folders } = (await listed.json()) as { folders: string[] };
+    expect(folders).toContain("notes");
+    expect(folders.every((item) => !item.startsWith("."))).toBe(true);
   });
 
   it("signs a user out when their password changes, and keeps 用户管理 off an unsigned address", async () => {

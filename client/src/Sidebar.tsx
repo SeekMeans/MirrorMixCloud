@@ -34,6 +34,7 @@ import {
   Spinner,
 } from "./icons";
 import { ToolIcon } from "./ToolIcon";
+import { SwipeDelete } from "./SwipeDelete";
 import { tr, useLanguage } from "./i18n";
 import {
   oneLine,
@@ -106,6 +107,8 @@ const SessionRow = memo(function SessionRow({
   current,
   loading,
   onChoose,
+  onEdit,
+  onDelete,
 }: {
   session: SessionSummary;
   /** The AI tool the session belongs to, shown before its title where tools are mixed. */
@@ -117,6 +120,9 @@ const SessionRow = memo(function SessionRow({
   current: boolean;
   loading: boolean;
   onChoose: (id: string) => void;
+  /** Given on a phone: the row slides left to show 编辑 (rename on this page) and, if it can be deleted, 删除. */
+  onEdit?: (session: SessionSummary) => void;
+  onDelete?: (session: SessionSummary) => void;
 }) {
   useLanguage();
   const label =
@@ -125,48 +131,61 @@ const SessionRow = memo(function SessionRow({
     session.status === "create_failed"
       ? statusText[session.status]
       : "";
+  const button = (
+    <button
+      type="button"
+      title={place ? `${session.title} · ${place}` : session.title}
+      className={current ? "session current" : "session"}
+      aria-current={current ? "true" : undefined}
+      onClick={() => onChoose(session.id)}
+    >
+      {toolMark && (
+        <span
+          className="session-tool"
+          data-tool={toolMark}
+          title={toolName[toolMark]}
+        >
+          <ToolIcon tool={toolMark} size={15} />
+        </span>
+      )}
+      <span className="session-label">
+        <span className="session-title">{oneLine(session.title)}</span>
+        {place && <span className="session-place">{place}</span>}
+      </span>
+      {loading ? (
+        <Spinner />
+      ) : label ? (
+        <span className={`session-state is-${session.status}`}>{label}</span>
+      ) : session.asking ? (
+        <span className="session-state is-asking" title={tr("它在等你确认或选择", "It is waiting for you to confirm or choose")}>
+          {tr("等你确认", "Needs you")}
+        </span>
+      ) : session.working ? (
+        <span className="session-state is-running">
+          <BusyIcon />
+        </span>
+      ) : session.unseen || done ? (
+        <BoltIcon />
+      ) : (
+        <time className="session-time">
+          {relativeTime(session.updatedAt)}
+        </time>
+      )}
+    </button>
+  );
   return (
     <div className="session-wrap">
-      <button
-        type="button"
-        title={place ? `${session.title} · ${place}` : session.title}
-        className={current ? "session current" : "session"}
-        aria-current={current ? "true" : undefined}
-        onClick={() => onChoose(session.id)}
-      >
-        {toolMark && (
-          <span
-            className="session-tool"
-            data-tool={toolMark}
-            title={toolName[toolMark]}
-          >
-            <ToolIcon tool={toolMark} size={15} />
-          </span>
-        )}
-        <span className="session-label">
-          <span className="session-title">{oneLine(session.title)}</span>
-          {place && <span className="session-place">{place}</span>}
-        </span>
-        {loading ? (
-          <Spinner />
-        ) : label ? (
-          <span className={`session-state is-${session.status}`}>{label}</span>
-        ) : session.asking ? (
-          <span className="session-state is-asking" title={tr("它在等你确认或选择", "It is waiting for you to confirm or choose")}>
-            {tr("等你确认", "Needs you")}
-          </span>
-        ) : session.working ? (
-          <span className="session-state is-running">
-            <BusyIcon />
-          </span>
-        ) : session.unseen || done ? (
-          <BoltIcon />
-        ) : (
-          <time className="session-time">
-            {relativeTime(session.updatedAt)}
-          </time>
-        )}
-      </button>
+      {onEdit || onDelete ? (
+        <SwipeDelete
+          id={`${session.tool}:${session.id}`}
+          onEdit={onEdit && (() => onEdit(session))}
+          onDelete={onDelete && (() => onDelete(session))}
+        >
+          {button}
+        </SwipeDelete>
+      ) : (
+        button
+      )}
     </div>
   );
 });
@@ -322,6 +341,10 @@ export interface SidebarProps {
   /** Opens a session from the running list, which may belong to another tool than the one on screen. */
   onChooseIn: (tool: ToolId, id: string) => void;
   onCreate: (group: WorkspaceGroup) => void;
+  /** Deletes a session started from this page; on a phone its row slides left to offer it. */
+  onDelete?: (tool: ToolId, session: SessionSummary) => void;
+  /** Renames a session on this page; on a phone its row slides left to offer it. */
+  onRename?: (tool: ToolId, session: SessionSummary) => void;
   onDismiss: () => void;
   /** The phone's 工作台 shows today's conversations above the live sessions. */
   today?: ReactNode;
@@ -633,6 +656,13 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     );
   };
 
+  // Only on a phone, and only for a session this page started (the others are deleted in their own app).
+  const deleteRow = (session: SessionSummary) =>
+    props.mobile && props.onDelete && session.deletable ? (item: SessionSummary) => props.onDelete!(tool, item) : undefined;
+  // Any session can be renamed: the name lives on this page, not in the tool.
+  const editRow = (session: SessionSummary) =>
+    props.mobile && props.onRename && session.status !== "starting" ? (item: SessionSummary) => props.onRename!(tool, item) : undefined;
+
   const row = (session: SessionSummary) => (
     <li key={session.id}>
       <SessionRow
@@ -640,6 +670,8 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         current={session.id === selectedId}
         loading={session.id === loadingId}
         onChoose={props.onChoose}
+        onEdit={editRow(session)}
+        onDelete={deleteRow(session)}
       />
     </li>
   );
@@ -1090,6 +1122,8 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                       current={session.id === selectedId}
                       loading={session.id === loadingId}
                       onChoose={props.onChoose}
+                      onEdit={editRow(session)}
+                      onDelete={deleteRow(session)}
                     />
                   </li>
                 ))}
@@ -1204,23 +1238,36 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
 
           {/* A user starts a session from here with a name and a folder; their own folder has no heading to hold a +.
               Below the list, so it never pushes the sessions down; alone in the middle while there is nothing else. */}
-          {!offline && !blocked && catalog && isMember() && props.canCreate !== false && (
-            <div className={memberEmpty ? "member-create is-empty" : "member-create"}>
-              <button
-                type="button"
-                className="member-create-button"
-                disabled={creatingPath !== null}
-                onClick={() =>
-                  props.onCreate(
-                    groups.find((group) => group.memberPath === "") ?? { path: "", memberPath: "", missing: false, sessions: [] },
-                  )
-                }
-              >
-                {creatingPath !== null ? <Spinner /> : <PlusIcon />}
-                {tr("新建会话", "New conversation")}
-              </button>
-            </div>
-          )}
+          {!offline && !blocked && catalog && isMember() && props.canCreate !== false && (() => {
+            const start = () =>
+              props.onCreate(groups.find((group) => group.memberPath === "") ?? { path: "", memberPath: "", missing: false, sessions: [] });
+            // On a phone it floats at the bottom right, over the list and just above the tab bar, where a thumb is.
+            if (props.mobile) {
+              return (
+                <>
+                  {memberEmpty && <p className="member-create-hint">{tr("还没有会话。点右下角的 + 新建一个。", "No conversations yet. Tap + at the bottom right to start one.")}</p>}
+                  <button
+                    type="button"
+                    className="create-fab"
+                    aria-label={tr("新建会话", "New conversation")}
+                    title={tr("新建会话", "New conversation")}
+                    disabled={creatingPath !== null}
+                    onClick={start}
+                  >
+                    {creatingPath !== null ? <Spinner /> : <PlusIcon />}
+                  </button>
+                </>
+              );
+            }
+            return (
+              <div className={memberEmpty ? "member-create is-empty" : "member-create"}>
+                <button type="button" className="member-create-button" disabled={creatingPath !== null} onClick={start}>
+                  {creatingPath !== null ? <Spinner /> : <PlusIcon />}
+                  {tr("新建会话", "New conversation")}
+                </button>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </aside>

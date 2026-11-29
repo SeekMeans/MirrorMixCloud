@@ -3,6 +3,8 @@ import { ALL_TOOLS, api, type Catalog, type ScheduleJob, type ToolId, type ToolP
 import { CmdBox } from "./CmdBox";
 import { isMember } from "./role";
 import { NewSessionDialog } from "./NewSessionDialog";
+import { RenameSessionDialog } from "./RenameSessionDialog";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { cleanFolderName } from "../../src/shared/sessionFolder";
 import { ActionDock } from "./ActionDock";
 import { RUN_COMMAND, type RunRequest } from "./runCommand";
@@ -13,7 +15,7 @@ import { ModelChip } from "./ModelChip";
 import { PromptCard } from "./PromptCard";
 import { FileBrowser } from "./FileBrowser";
 import { Composer, MessageList } from "./Conversation";
-import { BackIcon, ChatsIcon, FlowIcon, GearIcon, MenuIcon, PuzzleIcon, PushpinIcon, Spinner, TrashIcon, WorkbenchIcon } from "./icons";
+import { BackIcon, ChatsIcon, FlowIcon, GearIcon, MenuIcon, PuzzleIcon, PushpinIcon, Spinner, WorkbenchIcon } from "./icons";
 import { PluginsDialog, type PluginId } from "./Plugins";
 import { AdminDialog, adminShown } from "./Admin";
 import { Workflows } from "./Workflows";
@@ -109,6 +111,12 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   /** A user's new session waiting on its name and folder: the workspace whose button was pressed. */
   const [naming, setNaming] = useState<WorkspaceGroup | null>(null);
   const [namingError, setNamingError] = useState("");
+  /** A session whose row was slid open on a phone and 删除 pressed: asked once more before it goes. */
+  const [rowDelete, setRowDelete] = useState<{ tool: ToolId; id: string; title: string } | null>(null);
+  const [rowDeleting, setRowDeleting] = useState(false);
+  const [rowDeleteError, setRowDeleteError] = useState("");
+  /** A session whose row was slid open on a phone and 编辑 pressed: its new name, typed in a dialog. */
+  const [rowRename, setRowRename] = useState<{ tool: ToolId; id: string; title: string } | null>(null);
   const [railOpen, setRailOpen] = useState(false);
   const [prefs, setPrefs] = useState<ToolPrefs | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -555,27 +563,6 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     }
   }
 
-  /** Asked first: the confirmation says what deleting does for this kind of session. */
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  useEffect(() => setConfirmingDelete(false), [target?.tool, target?.id]);
-  async function deleteSession() {
-    if (!target || deleting) return;
-    setDeleting(true);
-    try {
-      const { removed } = await api.deleteSession(target.tool, target.id);
-      setConfirmingDelete(false);
-      clear();
-      await refreshCatalog();
-      setNotice(removed === "trash" ? tr("会话已删除，文件放进了回收站。", "Conversation deleted; its file is in the Recycle Bin.") : tr("会话已从列表移除。它在原来的应用里还在。", "Conversation removed from the list. It is still in its own app."));
-      if (mobile) leaveChat();
-    } catch (error) {
-      setNotice(errorText((error as { code?: string }).code));
-    } finally {
-      setDeleting(false);
-    }
-  }
-
   async function closeSession() {
     if (state) closedByHand.current.add(state.key);
     try {
@@ -803,6 +790,11 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         onChooseIn={chooseIn}
         today={mobile && workbenchQuiet ? <TodayStats tools={shownTools} onOpen={chooseIn} compact /> : undefined}
         onCreate={createSession}
+        onDelete={(item, row) => {
+          setRowDeleteError("");
+          setRowDelete({ tool: item, id: row.id, title: row.title });
+        }}
+        onRename={(item, row) => setRowRename({ tool: item, id: row.id, title: row.title })}
         onDismiss={dismissRail}
       />
       )}
@@ -944,42 +936,11 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                   </button>
                 );
               })()}
-              {/* Last in the row, apart from the session's other controls. Only sessions created here. */}
-              {meta?.deletable && (
-                <button
-                  type="button"
-                  className={confirmingDelete ? "icon-button session-delete is-on" : "icon-button session-delete"}
-                  aria-label={tr("删除会话", "Delete conversation")}
-                  title={tr("删除会话", "Delete conversation")}
-                  disabled={!state || state.phase !== "ready"}
-                  onClick={() => setConfirmingDelete((value) => !value)}
-                >
-                  <TrashIcon />
-                </button>
-              )}
             </header>
             <div className={`signal is-${status.tone}`} aria-hidden="true" />
 
             <div className="thread-stage">
               {notice && <p className="banner is-warning">{notice}</p>}
-              {confirmingDelete && target && meta?.deletable && (
-                <div className="banner is-question" role="alertdialog" aria-label={tr("删除会话", "Delete conversation")}>
-                  <p>
-                    {tr(`删除“${oneLine(title)}”？`, `Delete "${oneLine(title)}"? `)}
-                    {target.tool === "cursor" || target.tool === "deepseek"
-                      ? tr(`${toolName[target.tool]} 的会话只会从这里的列表移除，${toolName[target.tool]} 里还在。`, `A ${toolName[target.tool]} conversation is only removed from this list; it stays in ${toolName[target.tool]}.`)
-                      : tr("如果它在桌面版里，只会从这里的列表移除；只在命令行用过的，会把记录文件移到回收站，需要时可以从回收站还原。", "If it is in the desktop app, it is only removed from this list. One used only from the command line has its record file moved to the Recycle Bin, where it can be restored.")}
-                  </p>
-                  <div className="banner-actions">
-                    <button type="button" className="quiet-button is-danger" disabled={deleting} onClick={() => void deleteSession()}>
-                      {deleting ? tr("正在删除…", "Deleting…") : tr("删除", "Delete")}
-                    </button>
-                    <button type="button" className="quiet-button" disabled={deleting} onClick={() => setConfirmingDelete(false)}>
-                      {tr("取消", "Cancel")}
-                    </button>
-                  </div>
-                </div>
-              )}
               {meta?.question === "trust" && (
                 <div className="banner is-question" role="alertdialog" aria-label={tr("是否信任这个文件夹", "Trust this folder?")}>
                   <p>
@@ -1180,6 +1141,54 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       )}
 
       {!mobile && helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+
+      {rowDelete && (
+        <ConfirmDialog
+          title={tr(`删除“${oneLine(rowDelete.title)}”？`, `Delete "${oneLine(rowDelete.title)}"?`)}
+          confirmLabel={tr("删除", "Delete")}
+          busyLabel={tr("正在删除", "Deleting")}
+          danger
+          centered
+          busy={rowDeleting}
+          error={rowDeleteError}
+          onCancel={() => setRowDelete(null)}
+          onConfirm={() => {
+            const doomed = rowDelete;
+            setRowDeleting(true);
+            api.deleteSession(doomed.tool, doomed.id).then(
+              async ({ removed }) => {
+                setRowDeleting(false);
+                setRowDelete(null);
+                if (target?.tool === doomed.tool && target.id === doomed.id) clear();
+                await refreshCatalog();
+                setNotice(removed === "trash" ? tr("会话已删除，文件放进了回收站。", "Conversation deleted; its file is in the Recycle Bin.") : tr("会话已从列表移除。它在原来的应用里还在。", "Conversation removed from the list. It is still in its own app."));
+              },
+              (error) => {
+                setRowDeleting(false);
+                setRowDeleteError(errorText((error as { code?: string }).code));
+              },
+            );
+          }}
+        >
+          <p>
+            {rowDelete.tool === "cursor" || rowDelete.tool === "deepseek"
+              ? tr(`${toolName[rowDelete.tool]} 的会话只会从这里的列表移除，${toolName[rowDelete.tool]} 里还在。`, `A ${toolName[rowDelete.tool]} conversation is only removed from this list; it stays in ${toolName[rowDelete.tool]}.`)
+              : tr("只在命令行用过的会话，记录文件会移到回收站，需要时可以从回收站还原。", "Its record file is moved to the Recycle Bin, where it can be restored if needed.")}
+          </p>
+        </ConfirmDialog>
+      )}
+
+      {rowRename && (
+        <RenameSessionDialog
+          title={rowRename.title}
+          onCancel={() => setRowRename(null)}
+          onSave={async (name) => {
+            await api.renameSession(rowRename.tool, rowRename.id, name);
+            setRowRename(null);
+            await refreshCatalog();
+          }}
+        />
+      )}
 
       {naming && (
         <NewSessionDialog

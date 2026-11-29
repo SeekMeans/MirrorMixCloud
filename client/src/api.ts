@@ -70,6 +70,8 @@ export interface SessionSummary {
   unseen: boolean;
   /** The reply waits on the person: a permission, a plan or a question. */
   asking?: boolean;
+  /** Started from this page, so it can be deleted here. */
+  deletable?: boolean;
 }
 
 /** Something the AI tool stopped to ask: allow a command or an edit, approve a plan, pick an answer. */
@@ -508,11 +510,16 @@ export const api = {
   open: (tool: ToolId, id: string) =>
     request<SessionWindow>("/api/sessions/open", { method: "POST", body: JSON.stringify({ tool, id }) }),
   /** `name` names the session on this page; `folder` (users only) puts it in that folder inside their own folder. */
+  /** The folders directly inside a 用户管理 user's own folder, to start a new session in. Empty for anyone else. */
+  sessionFolders: () => request<{ folders: string[] }>("/api/sessions/folders"),
   create: (tool: ToolId, workspacePath: string, extra: { name?: string; folder?: string } = {}) =>
     request<SessionWindow>("/api/sessions/create", { method: "POST", body: JSON.stringify({ tool, workspacePath, ...extra }) }),
   close: (tool: ToolId, id: string) =>
     request<SessionWindow>("/api/sessions/close", { method: "POST", body: JSON.stringify({ tool, id }) }),
   /** "trash": the files went to the Recycle Bin. "hidden": an app keeps the session, so it only left this list. */
+  /** Names a session on this page only; an empty name goes back to the tool's own title. */
+  renameSession: (tool: ToolId, id: string, name: string) =>
+    request<{ title: string }>("/api/sessions/rename", { method: "POST", body: JSON.stringify({ tool, id, name }) }),
   deleteSession: (tool: ToolId, id: string) =>
     request<{ removed: "trash" | "hidden" }>("/api/sessions/delete", { method: "POST", body: JSON.stringify({ tool, id }) }),
   send: (tool: ToolId, id: string, text: string, replaceDraft = false) =>

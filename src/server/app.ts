@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { dataPath } from "../settings/dataDir";
-import { createReadStream, existsSync, mkdirSync, statSync, realpathSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readdirSync, statSync, realpathSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -738,6 +738,23 @@ export function createApp(
         scopeSession(member, tool, body.id);
         return sendJson(response, 200, windowOf(supervisor.open(tool, body.id)));
       }
+      if (request.method === "GET" && url.pathname === "/api/sessions/folders") {
+        // The folders a 用户管理 user can start a new session in: those directly inside their own folder. Anyone else
+        // picks a workspace from the list instead, so gets none.
+        if (!member || !users) return sendJson(response, 200, { folders: [] });
+        const home = users.folder(member.slug);
+        if (!home) return sendJson(response, 409, { error: "no_root" });
+        let folders: string[] = [];
+        try {
+          folders = readdirSync(home, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && cleanFolderName(entry.name) === entry.name)
+            .map((entry) => entry.name)
+            .sort((a, b) => a.localeCompare(b, "zh-CN"));
+        } catch {
+          folders = [];
+        }
+        return sendJson(response, 200, { folders });
+      }
       if (request.method === "POST" && url.pathname === "/api/sessions/create") {
         const body = await readJson<{ tool: string; workspacePath?: string; name?: string; folder?: string }>(request);
         const tool = asTool(body.tool);
@@ -761,6 +778,14 @@ export function createApp(
         }
         if (typeof body.workspacePath !== "string") return sendJson(response, 400, { error: "bad_request" });
         return sendJson(response, 200, windowOf(await supervisor.create(tool, body.workspacePath, { name })));
+      }
+      if (request.method === "POST" && url.pathname === "/api/sessions/rename") {
+        const body = await readJson<{ tool: string; id: string; name?: unknown }>(request);
+        const tool = asTool(body.tool);
+        if (!tool || typeof body.id !== "string" || !body.id) return sendJson(response, 400, { error: "bad_request" });
+        scopeSession(member, tool, body.id);
+        if (!supervisor.rename) return sendJson(response, 501, { error: "rename_unavailable" });
+        return sendJson(response, 200, supervisor.rename(tool, body.id, cleanSessionName(body.name)));
       }
       if (request.method === "POST" && url.pathname === "/api/sessions/delete") {
         const body = await readJson<{ tool: string; id: string }>(request);

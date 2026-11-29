@@ -17,6 +17,7 @@ export function ConfirmDialog({
   error = "",
   focusField = false,
   confirmDisabled = false,
+  centered = false,
   onConfirm,
   onCancel,
 }: {
@@ -33,6 +34,8 @@ export function ConfirmDialog({
   focusField?: boolean;
   /** Nothing to confirm yet: an empty or unfinished form. */
   confirmDisabled?: boolean;
+  /** Stays a dialog in the middle of a phone's screen too, instead of a sheet coming up from the bottom. */
+  centered?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -51,6 +54,8 @@ export function ConfirmDialog({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // A dropdown open inside the dialog closes first; only the next Escape closes the dialog.
+        if (document.querySelector(".mm-select-pop")) return;
         event.stopPropagation();
         if (!busy) onCancel();
         return;
@@ -76,7 +81,7 @@ export function ConfirmDialog({
 
   return (
     <div
-      className="confirm-backdrop"
+      className={centered ? "confirm-backdrop is-centered" : "confirm-backdrop"}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !busy) onCancel();
       }}

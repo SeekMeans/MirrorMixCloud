@@ -43,7 +43,7 @@ const ERRORS: Record<string, [string, string]> = {
   session_running: ["这条会话正在回复。等回复结束，或先点“终止”，再删除。", "This conversation is replying. Wait for it to finish, or click Stop first, then delete it."],
   not_made_here: ["只能删除在网页上新建的会话。AI 工具里建的会话，请在原来的应用里删除。", "Only conversations started on this page can be deleted here. Delete one started in an AI tool from that app."],
   delete_failed: ["没有删掉，文件可能正被别的程序占用。稍后再试。", "Not deleted; another program may be using the file. Try again later."],
-  occupied: ["这条会话暂时接不进来，不能从这里发送。", "This conversation cannot be connected to right now, so you cannot send from here."],
+  occupied: ["这条会话正在 Claude 桌面端或另一个命令行里打开着。先在那边关掉它，这里会用命令行接着聊。", "This conversation is open in the Claude desktop app or another command line. Close it there and it carries on here through the command line."],
   bad_origin: [
     "请求被拒绝：当前页面的地址没有被允许。经过反向代理访问时，在 MIRRORMIX_ALLOWED_ORIGINS 里加上它。",
     "Request refused: this page's address is not allowed. When going through a reverse proxy, add it to MIRRORMIX_ALLOWED_ORIGINS.",

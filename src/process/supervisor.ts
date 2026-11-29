@@ -18,6 +18,7 @@ import { DeepseekAppError, type DeepseekApp } from "./deepseekApp";
 import { deepseekSessionFile } from "../catalog/readCatalog";
 import { appendDesktopStream, type WindowPrompt } from "./desktopComposer";
 import { injectClaudeInbox, type ClaudeInbox } from "./claudeInbox";
+import { cleanSessionName } from "../settings/sessionNames";
 import { codexConfigFix, encodeClaudeProject, exitNote, launchSpec, samePath } from "./launch";
 
 /** The latest call in the open round that waits on the person and has no answer yet. */
@@ -363,6 +364,8 @@ export interface Supervisor {
   answerPrompt(tool: ToolId, id: string, promptId: string, optionId: string): Promise<SessionView>;
   /** "trash": its files went to the Recycle Bin. "hidden": an app keeps it, so it only left this list. */
   remove(tool: ToolId, id: string): Promise<{ removed: "trash" | "hidden" }>;
+  /** Names a session on the page only (the tool's own title is left alone); an empty name goes back to the tool's. */
+  rename(tool: ToolId, id: string, name: string): { title: string };
   connectTerminal(tool: ToolId, id: string, socket: TerminalSocket): void;
   subscribe(tool: ToolId, id: string, listener: (view: SessionView) => void): () => void;
   dispose(): void;
@@ -597,6 +600,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
             working: activity.working || Boolean(asking),
             unseen: activity.unseen,
             ...(asking ? { asking: true } : {}),
+            ...(madeHere(tool, session.id) ? { deletable: true } : {}),
             status: runtime?.status === "failed" || runtime?.status === "create_failed" ? runtime.status : session.status,
           };
         });
@@ -1743,6 +1747,24 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
    * app keeps (the Claude or Codex desktop app, Cursor) is only taken off this list: its files are that app's data,
    * and deleting them underneath it would break the app's own list.
    */
+  const rename = (tool: ToolId, id: string, given: string): { title: string } => {
+    const name = cleanSessionName(given);
+    if (!options.names) throw new ApiError(501, "rename_unavailable");
+    const runtime = runtimeFor(tool, id);
+    const realId = runtime?.id ?? id;
+    if (!runtime && !findStored(tool, realId)) throw new ApiError(404, "unknown_session");
+    try {
+      options.names.set(tool, realId, name);
+    } catch {
+      throw new ApiError(500, "rename_failed");
+    }
+    // Kept on the running session too, so it follows a Codex stand-in to its real id.
+    if (runtime) runtime.name = name || undefined;
+    emit(tool, realId);
+    const title = nameOf(tool, realId, runtime) || (runtime ? viewOf(runtime).title : findStored(tool, realId)?.title) || "";
+    return { title };
+  };
+
   const remove = async (tool: ToolId, id: string): Promise<{ removed: "trash" | "hidden" }> => {
     const runtime = runtimeFor(tool, id);
     // Only a reply under way stops it: its work would be lost. A process MirrorMixCloud merely holds open for the
@@ -1830,6 +1852,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
 
   return {
     remove,
+    rename,
     todayStats: () => dayStats(Date.now()),
     dayStatsBy,
     // A new Claude session can still start in the desktop app without the CLI; a new Codex one cannot.
