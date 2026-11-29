@@ -129,6 +129,11 @@ export interface WorkspaceGroup {
   projectName?: string;
   /** The 用户管理 user whose folder this workspace is in, when it is in one. Absent for the owner's own projects. */
   owner?: { slug: string; name: string };
+  /**
+   * Only in a 用户管理 user's own catalog: where this folder sits inside their folder, "" for their folder itself.
+   * The page names the group by it, so the folder named after the user (their user id) is never shown to them.
+   */
+  memberPath?: string;
 
   /** The tool pins this project, or at least one of its conversations. */
   pinned?: boolean;

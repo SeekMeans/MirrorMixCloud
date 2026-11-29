@@ -90,6 +90,11 @@ export interface WorkspaceGroup {
   projectName?: string;
   /** The 用户管理 user whose folder this workspace is in, when it is in one. Absent for the owner's own projects. */
   owner?: { slug: string; name: string };
+  /**
+   * Only in a 用户管理 user's own catalog: where this folder sits inside their folder, "" for their folder itself.
+   * The page names the group by it, so the folder named after the user (their user id) is never shown to them.
+   */
+  memberPath?: string;
 
   pinned?: boolean;
   /** Shown instead of the folder name, for groups that are not a folder in the tool's own list. */
@@ -502,8 +507,9 @@ export const api = {
     request<SessionWindow>(`/api/sessions/${tool}/${encodeURIComponent(id)}`),
   open: (tool: ToolId, id: string) =>
     request<SessionWindow>("/api/sessions/open", { method: "POST", body: JSON.stringify({ tool, id }) }),
-  create: (tool: ToolId, workspacePath: string) =>
-    request<SessionWindow>("/api/sessions/create", { method: "POST", body: JSON.stringify({ tool, workspacePath }) }),
+  /** `name` names the session on this page; `folder` (users only) puts it in that folder inside their own folder. */
+  create: (tool: ToolId, workspacePath: string, extra: { name?: string; folder?: string } = {}) =>
+    request<SessionWindow>("/api/sessions/create", { method: "POST", body: JSON.stringify({ tool, workspacePath, ...extra }) }),
   close: (tool: ToolId, id: string) =>
     request<SessionWindow>("/api/sessions/close", { method: "POST", body: JSON.stringify({ tool, id }) }),
   /** "trash": the files went to the Recycle Bin. "hidden": an app keeps the session, so it only left this list. */

@@ -74,6 +74,16 @@ function PinnedQuota({ quota }: { quota: ToolQuota }) {
   );
 }
 
+/**
+ * A workspace's name on the page. A 用户管理 user's own catalog names each folder by where it sits inside their
+ * folder: that folder is named after the user (their user id), which the page never shows them.
+ */
+function groupName(group: { path: string; label?: string; projectName?: string; memberPath?: string }): string {
+  if (group.label) return group.label;
+  if (group.memberPath !== undefined) return group.memberPath || tr("我的文件夹", "My folder");
+  return group.projectName ?? splitPath(group.path).name;
+}
+
 /** Sessions shown per workspace before the rest are folded away. Keeps the list short when a folder has hundreds. */
 const FOLD_AFTER = 6;
 const COLLAPSED_KEY = "mirrormix.collapsed";
@@ -367,7 +377,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         [];
       const seen = new Set<string>();
       for (const group of catalog[item]) {
-        const place = group.label ?? group.projectName ?? splitPath(group.path).name;
+        const place = groupName(group);
         for (const session of group.sessions) {
           const done =
             !session.working && finished.has(`${item}:${session.id}`);
@@ -396,7 +406,12 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         for (const session of group.sessions) {
           const key = `${item}:${session.id}`;
           if (!byKey.has(key))
-            byKey.set(key, { session, path: group.path, label: group.label ?? group.projectName, owner: group.owner });
+            byKey.set(key, {
+              session,
+              path: group.path,
+              label: group.label ?? (group.memberPath !== undefined ? groupName(group) : group.projectName),
+              owner: group.owner,
+            });
         }
       }
     }
@@ -450,7 +465,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
   const pinnedRows = useMemo(() => {
     const found = new Map<string, { session: SessionSummary; place: string }>();
     for (const group of groups) {
-      const place = group.label ?? group.projectName ?? splitPath(group.path).name;
+      const place = groupName(group);
       for (const session of group.sessions) {
         if (session.pinned && !found.has(session.id))
           found.set(session.id, { session, place });
@@ -475,6 +490,11 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         .filter((group) => tool === "codex" || isMember() || group.sessions.length > 0),
     [groups, tool],
   );
+  // A user with nothing to list yet: only their own (headerless) folder, empty, and nothing pinned.
+  const memberEmpty =
+    isMember() &&
+    pinnedRows.length === 0 &&
+    shown.every((group) => group.memberPath === "" && group.sessions.length === 0);
 
   function toggleCollapsed(path: string) {
     setCollapsed((current) => {
@@ -585,7 +605,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             type="button"
             className={closed ? "workspace-toggle" : "workspace-toggle open"}
             aria-expanded={!closed}
-            title={folder.path}
+            title={isMember() ? undefined : folder.path}
             onClick={() => toggleCollapsed(foldKey)}
           >
             <ChevronIcon />
@@ -1079,8 +1099,10 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
 
           {shown.map((group) => {
             const split = splitPath(group.path);
-            const name = group.label ?? group.projectName ?? split.name;
-            const parent = group.label ? "" : split.parent;
+            const name = groupName(group);
+            // A user's folders are named from inside their own folder: no parent path, which would name them.
+            const scoped = group.memberPath !== undefined;
+            const parent = group.label || scoped ? "" : split.parent;
             const closed = collapsed.has(group.path);
             const holdsSelected = group.sessions.some(
               (session, index) =>
@@ -1092,6 +1114,24 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
               : group.sessions.slice(0, FOLD_AFTER);
             const hidden = group.sessions.length - visible.length;
             const creating = creatingPath === group.path;
+            // A user's own folder itself is not a project to them: its sessions are listed without a heading.
+            if (group.memberPath === "") {
+              if (!group.sessions.length) return null;
+              return (
+                <section className="workspace member-home" key={group.path}>
+                  <ul>{visible.map(row)}</ul>
+                  {hidden > 0 && (
+                    <button
+                      type="button"
+                      className="fold"
+                      onClick={() => setUnfolded((current) => new Set(current).add(group.path))}
+                    >
+                      {tr(`显示其余 ${hidden} 条`, `Show ${hidden} more`)}
+                    </button>
+                  )}
+                </section>
+              );
+            }
             return (
               <section className="workspace" key={group.label ? `${group.path}:${group.label}` : group.path}>
                 <div className="workspace-head">
@@ -1101,7 +1141,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                       closed ? "workspace-toggle" : "workspace-toggle open"
                     }
                     aria-expanded={!closed}
-                    title={group.path}
+                    title={scoped ? name : group.path}
                     onClick={() => toggleCollapsed(group.path)}
                   >
                     <ChevronIcon />
@@ -1161,6 +1201,26 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
               </section>
             );
           })}
+
+          {/* A user starts a session from here with a name and a folder; their own folder has no heading to hold a +.
+              Below the list, so it never pushes the sessions down; alone in the middle while there is nothing else. */}
+          {!offline && !blocked && catalog && isMember() && props.canCreate !== false && (
+            <div className={memberEmpty ? "member-create is-empty" : "member-create"}>
+              <button
+                type="button"
+                className="member-create-button"
+                disabled={creatingPath !== null}
+                onClick={() =>
+                  props.onCreate(
+                    groups.find((group) => group.memberPath === "") ?? { path: "", memberPath: "", missing: false, sessions: [] },
+                  )
+                }
+              >
+                {creatingPath !== null ? <Spinner /> : <PlusIcon />}
+                {tr("新建会话", "New conversation")}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </aside>

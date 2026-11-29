@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { ParsedSession, TranscriptMessage } from "../shared/types";
@@ -35,6 +35,9 @@ function database(sessionsDir: string): string | null {
 const statusCache = new Map<string, { signature: string; turns: Map<string, Turn> }>();
 const contentCache = new Map<string, { signature: string; session: ParsedSession }>();
 const CONTENT_CACHE_LIMIT = 24;
+// Mirrors the threshold Claude uses in settleAbandoned: an inProgress turn whose database has not
+// been touched in 10 minutes is treated as complete so the UI stops showing a working spinner.
+const ABANDONED_IDLE_MS = 10 * 60_000;
 export const isCodexHistoryReference = (file: string) => file.startsWith(PREFIX);
 
 /** The catalog reads only metadata and the latest turn, never every chat body. */
@@ -42,6 +45,8 @@ export function listCodexSqliteSessions(sessionsDir: string, threads: Map<string
   const file = database(sessionsDir);
   if (!file) return [];
   const stamp = signature(file);
+  let dbIdle = false;
+  try { dbIdle = Date.now() - statSync(file).mtimeMs > ABANDONED_IDLE_MS; } catch {}
   let hit = statusCache.get(file);
   if (hit?.signature !== stamp) {
     let db: HistoryDb | undefined;
@@ -58,7 +63,7 @@ export function listCodexSqliteSessions(sessionsDir: string, threads: Map<string
   return [...threads.values()].flatMap(thread => {
     const turn = hit!.turns.get(thread.id);
     if (thread.historyMode !== "paginated" || !turn) return [];
-    return [{ ...thread, messages: [], turnComplete: turn.status !== "inProgress",
+    return [{ ...thread, messages: [], turnComplete: turn.status !== "inProgress" || dbIdle,
       filePath: `${PREFIX}${encodeURIComponent(file)}:${thread.id}` }];
   });
 }

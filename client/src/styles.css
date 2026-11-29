@@ -400,6 +400,25 @@ h1, h2, p { margin: 0; }
 .rail-loading { display: grid; gap: 16px; padding: 14px 8px; }
 
 .workspace { margin-top: 14px; }
+/* 用户管理 users start sessions from one text entry below the list, since their own folder has no heading to hold a +.
+   With nothing listed yet it sits in the middle of the empty list instead. */
+.member-create { display: flex; justify-content: center; margin-top: 14px; }
+.member-create.is-empty { min-height: 60%; align-items: center; margin-top: 0; }
+.member-create-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--signal);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.member-create-button:hover:not(:disabled) { background: color-mix(in srgb, var(--signal) 10%, transparent); }
+.member-create-button:disabled { opacity: 0.6; cursor: default; }
 
 .project-section-head { margin-top: 14px; padding-left: 8px; }
 
@@ -3226,12 +3245,33 @@ button.model-chip:hover,
 }
 .model-list button:hover:not(:disabled) { background: var(--rail-hover); }
 .model-list button.is-current { background: var(--signal-soft); }
-.model-option { flex: none; width: 60px; font-size: 13px; font-weight: 600; }
+.model-option { flex: none; width: 72px; font-size: 13px; font-weight: 600; }
 .model-tick { flex: none; color: var(--signal); font-weight: 700; }
 .model-foot { margin: 8px 2px 0; }
 .is-mobile .model-chip { max-width: 120px; }
-.is-mobile .model-menu { position: fixed; top: auto; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); width: auto; max-width: none; }
-.is-mobile .model-list button { min-height: 46px; }
+/* On a phone the model list comes up from the bottom of the page, over a dimmed backdrop, above the dock and the tab bar. */
+.model-sheet { position: fixed; z-index: 95; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; }
+.model-sheet-scrim { position: absolute; inset: 0; background: rgba(15, 31, 38, 0.42); animation: confirm-fade 140ms ease-out; }
+.model-sheet .model-menu.is-sheet {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  max-width: none;
+  max-height: 80vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 14px calc(14px + env(safe-area-inset-bottom));
+  border-width: 1px 0 0;
+  border-radius: 16px 16px 0 0;
+  animation: mm-sheet-up 0.18s ease-out;
+}
+.model-sheet .preview-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 2px 10px; font-size: 15px; font-weight: 600; }
+.model-sheet-close { padding: 6px 4px; border: 0; background: none; color: var(--signal); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+.model-sheet .model-list button { min-height: 50px; font-size: 15px; }
+.model-sheet .model-option { width: 84px; font-size: 15px; }
+.model-sheet .preview-name { font-size: 13px; }
+.model-sheet .preview-custom input { font-size: 16px; }
+@media (prefers-reduced-motion: reduce) { .model-sheet-scrim, .model-sheet .model-menu.is-sheet { animation: none; } }
 
 /* The terminal of a new session is asking whether to trust its folder. */
 .banner.is-question { display: flex; flex-direction: column; gap: 8px; color: var(--ink); }

@@ -430,7 +430,10 @@ export function Composer({
   useEffect(() => {
     if (!focused) return;
     const onPointer = (event: PointerEvent) => {
-      if (!box.current?.contains(event.target as Node)) setFocused(false);
+      const target = event.target as Element | null;
+      // A part of the box shown on the page itself (the model list on a phone) counts as inside it.
+      if (box.current?.contains(target) || target?.closest?.("[data-composer-part]")) return;
+      setFocused(false);
     };
     window.addEventListener("pointerdown", onPointer);
     return () => window.removeEventListener("pointerdown", onPointer);

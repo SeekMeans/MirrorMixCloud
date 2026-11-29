@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { encodeClaudeProject } from "../src/process/launch";
-import { createSupervisor } from "../src/process/supervisor";
+import { createSupervisor, type SupervisorOptions } from "../src/process/supervisor";
+import { cleanSessionName, createSessionNames } from "../src/settings/sessionNames";
 import { asksForTrust, trustKeys } from "../src/transcript/screen";
 
 const NL = String.fromCharCode(13, 10);
@@ -91,7 +92,7 @@ describe("creating a session from the page", () => {
 });
 
 describe("creating a Claude session through the desktop app", () => {
-  const setup = (createDesktop: (folder: string, text: string) => Promise<void>, canCreate = true) => {
+  const setup = (createDesktop: (folder: string, text: string) => Promise<void>, canCreate = true, extra: Partial<SupervisorOptions> = {}) => {
     const root = mkdtempSync(path.join(tmpdir(), "aimiss-desk-create-"));
     const cwd = path.join(root, "work");
     const projects = path.join(root, "projects");
@@ -108,6 +109,7 @@ describe("creating a Claude session through the desktop app", () => {
       pollMs: 20,
       createDesktop,
       desktopCanCreate: () => canCreate,
+      ...extra,
       spawn: (request) => {
         launched.push(request.args);
         let emit: (data: string) => void = () => {};
@@ -122,7 +124,7 @@ describe("creating a Claude session through the desktop app", () => {
         };
       },
     });
-    return { supervisor, cwd, project, launched, written };
+    return { supervisor, root, cwd, project, launched, written };
   };
 
   it("waits for the first message, starts the session in the app and follows the file it writes", async () => {
@@ -141,6 +143,31 @@ describe("creating a Claude session through the desktop app", () => {
     expect(supervisor.getSession("claude", draft.id)).toMatchObject({ id: "desk-made", attached: "claude", sendEnabled: true });
     expect(launched).toEqual([]);
     supervisor.dispose();
+  });
+
+  it("keeps the name given on the page, also once the session moves to the id the app gave it", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "aimiss-names-"));
+    const names = createSessionNames(path.join(dir, "session-names.json"));
+    const { supervisor, cwd, project } = setup(async () => {}, true, { names });
+    const draft = await supervisor.create("claude", cwd, { name: "整理纪要" });
+    expect(draft.title).toBe("整理纪要");
+    await supervisor.send("claude", draft.id, "开始吧");
+    writeFileSync(path.join(project, "desk-named.jsonl"), JSON.stringify({ type: "user", sessionId: "desk-named", cwd, timestamp: new Date().toISOString(), message: { role: "user", content: "开始吧" } }));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(supervisor.getSession("claude", draft.id)).toMatchObject({ id: "desk-named", title: "整理纪要" });
+    // Saved under the real id, so the list keeps the name after MirrorMixCloud restarts.
+    expect(createSessionNames(path.join(dir, "session-names.json")).get("claude", "desk-named")).toBe("整理纪要");
+    const row = supervisor.catalog().claude.flatMap((group) => group.sessions).find((session) => session.id === "desk-named");
+    expect(row?.title).toBe("整理纪要");
+    // 工作台's busiest conversations name it the way the list does, not by its first message.
+    expect(supervisor.todayStats?.().top.find((item) => item.id === "desk-named")?.title).toBe("整理纪要");
+    supervisor.dispose();
+  });
+
+  it("keeps a session name to one short line", () => {
+    expect(cleanSessionName("  a\n  b ")).toBe("a b");
+    expect(cleanSessionName(42)).toBe("");
+    expect([...cleanSessionName("长".repeat(200))]).toHaveLength(80);
   });
 
   it("starts the session in its own Claude Code under the same id when the app cannot", async () => {

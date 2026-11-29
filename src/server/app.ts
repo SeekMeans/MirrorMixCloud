@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { dataPath } from "../settings/dataDir";
-import { createReadStream, existsSync, statSync, realpathSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, statSync, realpathSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -30,6 +30,8 @@ import { UserError, type UserRecord, type UserStore } from "../users/userStore";
 import type { UsageStore } from "../users/usageStore";
 import type { Catalog } from "../catalog/readCatalog";
 import { countToday } from "../catalog/todayStats";
+import { cleanSessionName } from "../settings/sessionNames";
+import { cleanFolderName } from "../shared/sessionFolder";
 
 function asTool(value: unknown): ToolId | null {
   return value === "claude" || value === "codex" || value === "cursor" || value === "deepseek" ? value : null;
@@ -183,7 +185,8 @@ export function memberCatalog(catalog: Catalog, folder: string, inside: (target:
     if ((tool === "claude" || tool === "codex") && !groups.some((group) => path.resolve(group.path).toLowerCase() === path.resolve(folder).toLowerCase())) {
       groups.unshift({ path: folder, missing: !existsSync(folder), sessions: [] });
     }
-    scoped[tool] = groups;
+    const home = path.resolve(folder);
+    scoped[tool] = groups.map((group) => ({ ...group, memberPath: path.relative(home, path.resolve(group.path)) }));
   }
   return scoped;
 }

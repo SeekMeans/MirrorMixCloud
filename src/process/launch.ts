@@ -47,6 +47,9 @@ export function exitNote(output: string): string {
     .slice(0, 300);
 }
 
+/** The model a Claude session started from MirrorMixCloud begins on. A resumed session keeps the one it had. */
+export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
+
 export function launchSpec(
   tool: ToolId,
   cwd: string,
@@ -63,7 +66,7 @@ export function launchSpec(
       file: bins.claudeExe,
       args: sessionId
         ? ["--resume", sessionId, ...(initialPrompt ? [initialPrompt] : [])]
-        : newSessionId ? ["--session-id", newSessionId] : [],
+        : newSessionId ? ["--session-id", newSessionId, "--model", DEFAULT_CLAUDE_MODEL] : [],
       cwd,
     };
   }

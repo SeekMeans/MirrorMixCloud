@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ALL_TOOLS, api, type Catalog, type ScheduleJob, type ToolId, type ToolPrefs, type WorkspaceGroup } from "./api";
 import { CmdBox } from "./CmdBox";
 import { isMember } from "./role";
+import { NewSessionDialog } from "./NewSessionDialog";
+import { cleanFolderName } from "../../src/shared/sessionFolder";
 import { ActionDock } from "./ActionDock";
 import { RUN_COMMAND, type RunRequest } from "./runCommand";
 import { OPEN_FILE, type OpenFileRequest } from "./openFile";
@@ -104,6 +106,9 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   const [notice, setNotice] = useState("");
   const [jobs, setJobs] = useState<ScheduleJob[]>([]);
   const [creatingPath, setCreatingPath] = useState<string | null>(null);
+  /** A user's new session waiting on its name and folder: the workspace whose button was pressed. */
+  const [naming, setNaming] = useState<WorkspaceGroup | null>(null);
+  const [namingError, setNamingError] = useState("");
   const [railOpen, setRailOpen] = useState(false);
   const [prefs, setPrefs] = useState<ToolPrefs | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -494,21 +499,31 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   );
 
   const createSession = useCallback(
-    async (group: WorkspaceGroup) => {
+    async (group: WorkspaceGroup, extra?: { name?: string; folder?: string }) => {
       if (prefs?.capabilities?.create[toolRef.current] === false) {
         setNotice(errorText("desktop_create_required"));
+        return;
+      }
+      // A user names the session and picks its folder first; the dialog calls back here with both.
+      if (isMember() && !extra) {
+        setNamingError("");
+        setNaming(group);
         return;
       }
       setCreatingPath(group.path);
       setNotice("");
       try {
-        const created = await api.create(toolRef.current, group.path);
+        const created = await api.create(toolRef.current, group.path, extra);
+        setNaming(null);
         setRailOpen(false);
         select(created.tool, created.id, { seed: created });
         showChat();
         await refreshCatalog();
       } catch (error) {
-        setNotice(errorText((error as { code?: string }).code));
+        const text = errorText((error as { code?: string }).code);
+        // From the dialog, the reason stays in it so the name or folder can be changed and tried again.
+        if (extra) setNamingError(text);
+        else setNotice(text);
       } finally {
         setCreatingPath(null);
       }
@@ -1165,6 +1180,17 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       )}
 
       {!mobile && helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+
+      {naming && (
+        <NewSessionDialog
+          // The + of one of the user's folders starts there; 新建会话 starts with the folder left to fill in.
+          folder={cleanFolderName(naming.memberPath) ?? ""}
+          busy={creatingPath !== null}
+          error={namingError}
+          onCancel={() => setNaming(null)}
+          onConfirm={(name, folder) => void createSession(naming, { name, folder })}
+        />
+      )}
 
     </div>
   );

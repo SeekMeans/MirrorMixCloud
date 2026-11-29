@@ -1815,7 +1815,12 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         const owner = ownerOf(session.cwd);
         if (owner === null) continue;
         const sessions = owners.get(owner) ?? {};
-        (sessions[tool] ??= []).push(full(tool, session));
+        // Counted from the whole transcript, but named as the session list names it: the name given on the page,
+        // then the tool's own (a Codex thread or Cursor chat renamed in its app). Reading the transcript again
+        // only yields the title guessed from the first message, so the two lists showed different names.
+        const read = full(tool, session);
+        const title = nameOf(tool, session.id, runtimeFor(tool, session.id)) || session.title || read.title;
+        (sessions[tool] ??= []).push(title === read.title ? read : { ...read, title });
         owners.set(owner, sessions);
       }
     }

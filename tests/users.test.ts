@@ -183,8 +183,8 @@ describe("a user at their own address", () => {
         return { id, workspacePath: cwd[id], messages: [] };
       },
       close: (_tool: string, id: string) => ({ id, workspacePath: cwd[id], messages: [] }),
-      create: async (_tool: string, workspacePath: string, options?: { allowNew?: boolean }) => {
-        created.push(`${workspacePath}|${options?.allowNew === true}`);
+      create: async (_tool: string, workspacePath: string, options?: { allowNew?: boolean; name?: string }) => {
+        created.push(`${workspacePath}|${options?.allowNew === true}${options?.name ? `|${options.name}` : ""}`);
         return { id: "new", workspacePath, messages: [] };
       },
       capabilities: () => ({ create: { claude: true, codex: true, cursor: true, deepseek: true } }),
@@ -245,6 +245,10 @@ describe("a user at their own address", () => {
     expect(paths).toContain(path.join(root, "alice"));
     expect(paths).not.toContain(path.join(root, "bob"));
     expect(catalog.codex.map((item: WorkspaceGroup) => item.path)).toEqual([path.join(root, "alice")]);
+    // Folders are named from inside her own folder, so the page never shows the folder named after her.
+    const places = Object.fromEntries(catalog.claude.map((item: WorkspaceGroup) => [item.path, item.memberPath]));
+    expect(places[path.join(root, "alice", "web")]).toBe("web");
+    expect(places[path.join(root, "alice")]).toBe("");
 
     expect((await fetch(`${base}/api/sessions/claude/a1`, { headers: at(host, cookie) })).status).toBe(200);
     expect((await fetch(`${base}/api/sessions/claude/b1`, { headers: at(host, cookie) })).status).toBe(404);
@@ -273,6 +277,26 @@ describe("a user at their own address", () => {
     expect(readGuard(inside).permissions.deny.some((rule) => rule.includes("/bob/**"))).toBe(true);
     const outside = await fetch(`${base}/api/sessions/create`, { method: "POST", headers: at(host, cookie), body: JSON.stringify({ tool: "claude", workspacePath: path.join(root, "bob") }) });
     expect(outside.status).toBe(403);
+  });
+
+  it("starts a named session in a folder inside the user's folder, making the folder when it is new", async () => {
+    const { base, root, created } = await setup();
+    const host = "alice.mm.example.com";
+    const { cookie } = await signIn(base, host, "alice-pw");
+    const create = (body: Record<string, unknown>) =>
+      fetch(`${base}/api/sessions/create`, { method: "POST", headers: at(host, cookie), body: JSON.stringify({ tool: "claude", ...body }) });
+    const made = await create({ workspacePath: "", folder: "notes", name: "  整理  会议纪要 " });
+    expect(made.status).toBe(200);
+    const folder = path.join(root, "alice", "notes");
+    expect(existsSync(folder)).toBe(true);
+    expect(created).toEqual([`${folder}|true|整理 会议纪要`]);
+    expect(readGuard(folder).permissions.deny.some((rule) => rule.includes("/bob/**"))).toBe(true);
+    // A folder name is one folder: no way out of her folder, nor names Windows would refuse.
+    for (const bad of ["../bob", "a\b", "..", "con", "x:y", "trail."]) {
+      expect((await create({ folder: bad })).status, bad).toBe(400);
+    }
+    expect(existsSync(path.join(root, "bob", "notes"))).toBe(false);
+    expect(created).toHaveLength(1);
   });
 
   it("signs a user out when their password changes, and keeps 用户管理 off an unsigned address", async () => {
