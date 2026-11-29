@@ -738,6 +738,22 @@ export function createApp(
         scopeSession(member, tool, body.id);
         return sendJson(response, 200, windowOf(supervisor.open(tool, body.id)));
       }
+      // 绑定微信 in a 用户管理 user's own settings: the WeChat account on their own address, and a code to bind one.
+      if (url.pathname === "/api/me/wechat" || url.pathname === "/api/me/wechat/code") {
+        if (!member || !remote?.userWechat || !remote.userBindCode) return sendJson(response, 404, { error: "not_found" });
+        response.setHeader("Cache-Control", "no-store");
+        try {
+          if (request.method === "GET" && url.pathname === "/api/me/wechat") return sendJson(response, 200, await remote.userWechat(member.slug));
+          if (request.method === "POST" && url.pathname === "/api/me/wechat/code") return sendJson(response, 200, await remote.userBindCode(member.slug));
+        } catch (error) {
+          if (error instanceof RemoteError) {
+            const status = error.code === "api_unreachable" ? 502 : error.code === "no_address" ? 409 : 400;
+            return sendJson(response, status, { error: error.code, message: error.message === error.code ? "" : error.message });
+          }
+          throw error;
+        }
+        return sendJson(response, 405, { error: "bad_request" });
+      }
       if (request.method === "GET" && url.pathname === "/api/sessions/folders") {
         // The folders a 用户管理 user can start a new session in: those directly inside their own folder. Anyone else
         // picks a workspace from the list instead, so gets none.

@@ -437,6 +437,10 @@ export interface Tunnel {
   setUsers?(slugs: string[]): void;
   /** Each user's address, by slug. */
   userAddresses?(): Record<string, UserAddress>;
+  /** 用户管理: the WeChat account bound to one user's own address, as DNSMgr says now. */
+  userWechat?(slug: string): Promise<{ bound: boolean; nickname: string; boundAt?: number }>;
+  /** 用户管理: a mini program code that binds a WeChat account to one user's own address when scanned. */
+  userBindCode?(slug: string): Promise<BindCode>;
   /** Binds this PC to an approved address with its subdomain and connection token; DNSMgr refuses while another PC is connected to it. */
   bind(subdomain: string, token: string): Promise<RemoteView>;
   /** Asks DNSMgr how the applications under review and this PC's address stand now. */
@@ -965,6 +969,42 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       };
     });
 
+  /** A user's own address and its connection token, once its application was approved. */
+  const userToken = (slug: string): string => {
+    const record = records().find((item) => item.slug === slug && item.forUser);
+    const token = record?.status === "ready" ? opened(record.sealedToken) : null;
+    if (!token) throw new RemoteError("no_address", "管理员还没有为你开通外网地址，开通后才能绑定微信。");
+    return token;
+  };
+
+  const userWechat = (slug: string): Promise<{ bound: boolean; nickname: string; boundAt?: number }> =>
+    serial(async () => {
+      const answer = await call("/api/site/status", { slug, token: userToken(slug) });
+      if (answer.status === 401) throw new RemoteError("token", text(answer.body.message) || "你的地址的连接口令已经失效，请联系管理员。");
+      if (answer.status !== 200) throw new RemoteError(text(answer.body.error) || "status_failed", text(answer.body.message));
+      return {
+        bound: answer.body.bound === true,
+        nickname: text(answer.body.nickname),
+        ...(typeof answer.body.bound_at === "number" ? { boundAt: answer.body.bound_at } : {}),
+      };
+    });
+
+  // The same code this PC's own address gets, asked for with the user's address and token instead.
+  const userBindCode = (slug: string): Promise<BindCode> =>
+    serial(async () => {
+      const answer = await call("/api/site/bind-code", { slug, token: userToken(slug) });
+      if (answer.status === 401) throw new RemoteError("token", text(answer.body.message) || "你的地址的连接口令已经失效，请联系管理员。");
+      if (answer.status !== 200 || typeof answer.body.ticket !== "string") {
+        throw new RemoteError(text(answer.body.error) || "bind_failed", text(answer.body.message));
+      }
+      return {
+        image: text(answer.body.image),
+        ticket: answer.body.ticket,
+        expiresIn: Number(answer.body.expires_in) || 600,
+        ...(text(answer.body.image_error) ? { imageError: text(answer.body.image_error) } : {}),
+      };
+    });
+
   /** Stops the tunnel and writes remote.json back to a fresh install: off, this PC's name, no token or password. */
   const reset = (): RemoteView => {
     epoch += 1;
@@ -1176,6 +1216,8 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     bind,
     refresh,
     bindCode,
+    userWechat,
+    userBindCode,
     setUsers,
     userAddresses,
     origin: () => (stored.enabled ? urlOf(stored) || null : null),

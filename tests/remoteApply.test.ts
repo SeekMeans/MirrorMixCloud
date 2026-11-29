@@ -351,6 +351,23 @@ describe("switching on", () => {
 });
 
 describe("a 用户管理 user's address", () => {
+  it("binds WeChat to the user's own address with that address's token, not this PC's", async () => {
+    const { tunnel, dns } = setup();
+    tunnel.setUsers?.(["alice"]);
+    await expect(tunnel.userBindCode!("alice")).rejects.toMatchObject({ code: "no_address" });
+    await tunnel.apply("alice", { forUser: true });
+    dns.approve("alice");
+    await tunnel.refresh();
+    expect((await tunnel.userBindCode!("alice")).ticket).toBe("Abcdefgh23456789");
+    expect(dns.calls.at(-1)).toEqual({ route: "/api/site/bind-code", body: { slug: "alice", token: dns.tokenOf("alice") } });
+    expect(await tunnel.userWechat!("alice")).toMatchObject({ bound: false });
+    for (const app of dns.apps) if (app.slug === "alice") Object.assign(app, { wechat: true, nickname: "小艾", boundAt: 1700000001 });
+    expect(await tunnel.userWechat!("alice")).toEqual({ bound: true, nickname: "小艾", boundAt: 1700000001 });
+    // Another user's address is not hers to bind.
+    await expect(tunnel.userBindCode!("bob")).rejects.toMatchObject({ code: "no_address" });
+    tunnel.dispose();
+  });
+
   it("is kept apart from remote.json, so an older copy rewriting that file does not lose it", async () => {
     const { dir, tunnel } = setup();
     tunnel.setUsers?.(["alice"]);

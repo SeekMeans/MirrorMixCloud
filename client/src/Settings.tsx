@@ -19,6 +19,7 @@ import {
   StoreIcon,
 } from "./icons";
 import { RemotePanel } from "./Remote";
+import { MyWechatRow, MyWechatSetting } from "./MyWechat";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ToolIcon } from "./ToolIcon";
 import { timeUntil, toolName } from "./text";
@@ -395,6 +396,8 @@ export function SettingsDialog({
         </div>
       </div>
     </div>
+    {/* A user binds WeChat to their own address here; the owner does it for this PC's under 外网访问. */}
+    {isMember() && <MyWechatSetting />}
     {/* It clears this PC's remote access: the owner's to do, not a user's. */}
     {!isMember() && <div className="setting is-inline-control">
       <div className="setting-label">
@@ -515,6 +518,7 @@ export function SettingsDialog({
                 ))}
               </span>
             </div>
+            {isMember() && <MyWechatRow />}
             {/* The language sits under 外观 and is switched the same way, in the row itself. It is saved on this PC,
                 so a user of 用户管理 does not get to change it; their browser decides. */}
             {!isMember() && (

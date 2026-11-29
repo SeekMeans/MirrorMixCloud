@@ -651,7 +651,18 @@ export function RemotePanel() {
         </>
       )}
 
-      {wechatOpen && <BindDialog view={view} onView={setView} onClose={() => setWechatOpen(false)} />}
+      {wechatOpen && (
+        <BindDialog
+          start={`${view.binding.wechat}:${view.binding.boundAt ?? ""}`}
+          loadCode={api.remoteBindCode}
+          check={async () => {
+            const next = await api.refreshRemote();
+            setView(next);
+            return { bound: next.binding.wechat, nickname: next.binding.nickname, boundAt: next.binding.boundAt };
+          }}
+          onClose={() => setWechatOpen(false)}
+        />
+      )}
     </form>
   );
 }
@@ -660,7 +671,22 @@ export function RemotePanel() {
  * 绑定微信: a mini program code that lasts 10 minutes. Scanning it with WeChat opens the mini program, which asks
  * for the avatar and nickname and binds this PC's address to that WeChat account. The dialog notices and closes.
  */
-function BindDialog({ view, onView, onClose }: { view: RemoteView; onView: (view: RemoteView) => void; onClose: () => void }) {
+export function BindDialog({
+  start,
+  loadCode,
+  check,
+  hint,
+  onClose,
+}: {
+  /** The binding when the dialog opened (`bound:boundAt`): a change means someone just scanned and confirmed. */
+  start: string;
+  loadCode: () => Promise<RemoteBindCode>;
+  /** How the binding stands now. */
+  check: () => Promise<{ bound: boolean; nickname: string; boundAt?: number }>;
+  /** What binding does, in place of the line for this PC's own address. */
+  hint?: string;
+  onClose: () => void;
+}) {
   const [code, setCode] = useState<RemoteBindCode | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -668,13 +694,13 @@ function BindDialog({ view, onView, onClose }: { view: RemoteView; onView: (view
   const [now, setNow] = useState(() => Date.now());
   const [done, setDone] = useState("");
   // What the binding looked like when the dialog opened: a change means someone just scanned and confirmed.
-  const before = useRef(`${view.binding.wechat}:${view.binding.boundAt ?? ""}`);
+  const before = useRef(start);
 
   const fetchCode = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const next = await api.remoteBindCode();
+      const next = await loadCode();
       setCode(next);
       setExpiresAt(Date.now() + next.expiresIn * 1000);
     } catch (failure) {
@@ -682,7 +708,7 @@ function BindDialog({ view, onView, onClose }: { view: RemoteView; onView: (view
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadCode]);
 
   useEffect(() => {
     void fetchCode();
@@ -694,16 +720,15 @@ function BindDialog({ view, onView, onClose }: { view: RemoteView; onView: (view
     const timer = window.setInterval(async () => {
       setNow(Date.now());
       try {
-        const next = await api.refreshRemote();
-        onView(next);
-        const after = `${next.binding.wechat}:${next.binding.boundAt ?? ""}`;
-        if (next.binding.wechat && after !== before.current) setDone(next.binding.nickname || tr("微信", "WeChat"));
+        const next = await check();
+        const after = `${next.bound}:${next.boundAt ?? ""}`;
+        if (next.bound && after !== before.current) setDone(next.nickname || tr("微信", "WeChat"));
       } catch {
         /* keep showing the code; the next tick tries again */
       }
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [done, onView]);
+  }, [done, check]);
 
   useEffect(() => {
     if (!done) return;
@@ -734,7 +759,7 @@ function BindDialog({ view, onView, onClose }: { view: RemoteView; onView: (view
             <CloseIcon />
           </button>
         </header>
-        <p>{tr("绑定后，用这个微信打开 MirrorMixCloud 小程序就直接进入这台电脑。管理员也会看到你的微信头像和昵称。", "Once bound, opening the MirrorMixCloud mini program with this WeChat goes straight to this computer. The administrator sees the avatar and nickname.")}</p>
+        <p>{hint ?? tr("绑定后，用这个微信打开 MirrorMixCloud 小程序就直接进入这台电脑。管理员也会看到你的微信头像和昵称。", "Once bound, opening the MirrorMixCloud mini program with this WeChat goes straight to this computer. The administrator sees the avatar and nickname.")}</p>
         {(done || loading || code) && (
           <div className={`remote-bind-code${expired ? " is-expired" : ""}`}>
             {done ? (
