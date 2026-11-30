@@ -3,7 +3,7 @@ import { claudeInboxFrames, isClaudePipe } from "../src/process/claudeInbox";
 import { appendDesktopStream } from "../src/process/desktopComposer";
 import { claudeChildEnv, isDesktopClaudeCommand } from "../src/process/hostAuth";
 import { isOccupied } from "../src/process/occupancy";
-import { launchSpec, resolveBins, terminalEnv } from "../src/process/launch";
+import { launchSpec, projectCliPath, resolveBins, terminalEnv } from "../src/process/launch";
 
 const bins = {
   claudeExe: "C:\\claude\\claude.exe",
@@ -151,6 +151,18 @@ describe("resolveBins", () => {
       nodeExe: "C:\\node.exe",
       codexJs: "C:\\nvm4w\\nodejs\\node_modules\\@openai\\codex\\bin\\codex.js",
     });
+  });
+  it("finds the same executables behind a project node_modules/.bin shim", () => {
+    const where = (name: string) =>
+      name === "claude" ? "E:\\app\\node_modules\\.bin\\claude.cmd" : "E:\\app\\node_modules\\.bin\\codex.cmd";
+    expect(resolveBins(where, "C:\\node.exe")).toEqual({
+      claudeExe: "E:\\app\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+      nodeExe: "C:\\node.exe",
+      codexJs: "E:\\app\\node_modules\\@openai\\codex\\bin\\codex.js",
+    });
+    expect(projectCliPath("E:\\app", "claude")).toBe("E:\\app\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe");
+    expect(projectCliPath("E:\\app", "codex")).toBe("E:\\app\\node_modules\\@openai\\codex\\bin\\codex.js");
+    expect(projectCliPath("E:\\app", "cursor")).toBeNull();
   });
   it("leaves a CLI that is not installed empty instead of stopping the start", () => {
     expect(resolveBins(() => null, "C:\\node.exe")).toEqual({ claudeExe: "", nodeExe: "C:\\node.exe", codexJs: "" });

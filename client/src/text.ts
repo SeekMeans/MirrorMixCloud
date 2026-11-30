@@ -33,12 +33,12 @@ export function oneLine(text: string): string {
 const ERRORS: Record<string, [string, string]> = {
   unauthenticated: ["登录已失效，请重新登录。", "Your sign-in has expired. Please sign in again."],
   claude_cli_missing: [
-    "这台电脑没装 Claude Code 命令行，不能在这里启动它。在电脑终端里运行 npm install -g @anthropic-ai/claude-code 后重启 MirrorMixCloud。",
-    "Claude Code's command line is not installed on this computer, so it cannot be started here. Run npm install -g @anthropic-ai/claude-code in a terminal on the computer, then restart MirrorMixCloud.",
+    "这台电脑没装 Claude Code 命令行，不能在这里启动它。在 MirrorMixCloud 的目录里运行 npm install 后重启。",
+    "Claude Code's command line is not installed on this computer, so it cannot be started here. Run npm install in the MirrorMixCloud directory, then restart.",
   ],
   codex_cli_missing: [
-    "这台电脑没装 Codex 命令行，不能在这里启动它。在电脑终端里运行 npm install -g @openai/codex 后重启 MirrorMixCloud。",
-    "Codex's command line is not installed on this computer, so it cannot be started here. Run npm install -g @openai/codex in a terminal on the computer, then restart MirrorMixCloud.",
+    "这台电脑没装 Codex 命令行，不能在这里启动它。在 MirrorMixCloud 的目录里运行 npm install 后重启。",
+    "Codex's command line is not installed on this computer, so it cannot be started here. Run npm install in the MirrorMixCloud directory, then restart.",
   ],
   session_running: ["这条会话正在回复。等回复结束，或先点“终止”，再删除。", "This conversation is replying. Wait for it to finish, or click Stop first, then delete it."],
   not_made_here: ["只能删除在网页上新建的会话。AI 工具里建的会话，请在原来的应用里删除。", "Only conversations started on this page can be deleted here. Delete one started in an AI tool from that app."],

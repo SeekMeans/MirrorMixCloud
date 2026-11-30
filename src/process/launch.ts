@@ -82,6 +82,29 @@ export function launchSpec(
 }
 
 /**
+ * npm puts a global shim next to its prefix (`nodejs/claude.cmd` → `nodejs/node_modules/...`) and a project shim
+ * inside `node_modules/.bin`, which is already beside the package. The same CLI, two directory layouts.
+ */
+function packageBin(shim: string, ...segments: string[]): string {
+  const dir = path.dirname(shim);
+  const modules = path.basename(dir).toLowerCase() === ".bin" ? path.dirname(dir) : path.join(dir, "node_modules");
+  return path.join(modules, ...segments);
+}
+
+/**
+ * The CLI this app declares in package.json. where.exe only searches PATH, so the copy under node_modules stays
+ * invisible unless npm itself started the process and prepended node_modules/.bin.
+ */
+export function projectCliPath(appRoot: string, name: string): string | null {
+  const segments = name === "claude"
+    ? ["node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"]
+    : name === "codex"
+      ? ["node_modules", "@openai", "codex", "bin", "codex.js"]
+      : null;
+  return segments ? path.join(appRoot, ...segments) : null;
+}
+
+/**
  * Where the Claude Code and Codex CLIs are. One that is not installed is left empty: MirrorMixCloud still runs, follows
  * the desktop apps and Cursor, and says so only when that CLI would have to be started.
  */
@@ -92,11 +115,11 @@ export function resolveBins(where: (name: string) => string | null, nodeExe: str
     ? ""
     : claudeShim.toLowerCase().endsWith("claude.exe")
       ? claudeShim
-      : path.join(path.dirname(claudeShim), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+      : packageBin(claudeShim, "@anthropic-ai", "claude-code", "bin", "claude.exe");
   if (!codexShim) return { claudeExe, nodeExe, codexJs: "" };
   const codexJs = codexShim.toLowerCase().endsWith("codex.js")
     ? codexShim
-    : path.join(path.dirname(codexShim), "node_modules", "@openai", "codex", "bin", "codex.js");
+    : packageBin(codexShim, "@openai", "codex", "bin", "codex.js");
   const native = codexShim.toLowerCase().endsWith(".exe");
   let codexArgs: string[] = [];
   if (native && readHelp) {

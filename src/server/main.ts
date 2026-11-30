@@ -1,5 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import os from "node:os";
+import { fileURLToPath } from "node:url";
 import { commandPtyCompatibility } from "../process/commandPty";
 import path from "node:path";
 import * as pty from "node-pty";
@@ -21,7 +23,7 @@ import { createCursorChat, resolveCursorAgent, startCursorRun } from "../process
 import { createDeepseekApp } from "../process/deepseekApp";
 import { deepseekExeFrom, readDeepseekKey, resolveDeepseek, startDeepseekRun, type DeepseekBins } from "../process/deepseekAgent";
 import { createWorkstationLock } from "../process/workstationLock";
-import { resolveBins, terminalEnv } from "../process/launch";
+import { projectCliPath, resolveBins, terminalEnv } from "../process/launch";
 import { createSupervisor } from "../process/supervisor";
 import { createTunnel, loadRemoteServer } from "../remote/tunnel";
 import { dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataDir";
@@ -141,19 +143,24 @@ function deepseekBins(): DeepseekBins | null {
   return deepseekFound;
 }
 
+const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
 function where(name: string): string | null {
   try {
     // where.exe's own "not found" goes to stderr in the console's code page; a missing CLI is reported below instead.
-    return execFileSync("where.exe", [name], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
-      .split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? null;
-  } catch { return null; }
+    const onPath = execFileSync("where.exe", [name], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
+      .split(/\r?\n/).map(line => line.trim()).find(Boolean);
+    if (onPath) return onPath;
+  } catch { /* nothing on PATH; the project dependency below may still be there */ }
+  const local = projectCliPath(appRoot, name);
+  return local && existsSync(local) ? local : null;
 }
 // Desktop mode neither requires CLI installs nor reads their authentication.
 const bins = desktopOnly ? { claudeExe: "", nodeExe: "", codexJs: "" } : resolveBins(where, process.execPath, file =>
   execFileSync(file, ["--help"], { encoding: "utf8", windowsHide: true, timeout: 10_000 }));
 if (!desktopOnly) {
-  if (!bins.claudeExe) console.warn("[setup] Claude Code 命令行没找到（npm install -g @anthropic-ai/claude-code）。桌面版和其他功能照常可用。");
-  if (!bins.codexJs && !("codexExe" in bins && bins.codexExe)) console.warn("[setup] Codex 命令行没找到（npm install -g @openai/codex）。桌面版和其他功能照常可用。");
+  if (!bins.claudeExe) console.warn("[setup] Claude Code 命令行没找到（在项目目录运行 npm install）。桌面版和其他功能照常可用。");
+  if (!bins.codexJs && !("codexExe" in bins && bins.codexExe)) console.warn("[setup] Codex 命令行没找到（在项目目录运行 npm install）。桌面版和其他功能照常可用。");
 }
 
 function plainEnv(): Record<string, string> {
