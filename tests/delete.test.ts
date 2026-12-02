@@ -158,6 +158,28 @@ describe("deleting a session from the page", () => {
     supervisor.dispose();
   });
 
+  it("deletes an empty Codex session before it writes a transcript", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aimiss-delete-empty-codex-"));
+    let exit: (code: number) => void = () => {};
+    const supervisor = createSupervisor({
+      bins: { claudeExe: "", nodeExe: "node.exe", codexJs: "codex.js" },
+      roots: { claudeProjectsDir: "", codexSessionsDir: path.join(root, "sessions"), claudeDataDir: "" },
+      listProcesses: () => [],
+      spawn: () => ({
+        pid: 12, write() {}, resize() {}, kill() { exit(0); }, onData() {},
+        onExit(callback) { exit = callback; },
+      }),
+    });
+    try {
+      const draft = await supervisor.create("codex", root, { allowNew: true });
+      expect(supervisor.catalog().codex[0].sessions).toMatchObject([{ id: draft.id, deletable: true }]);
+      await expect(supervisor.remove("codex", draft.id)).resolves.toEqual({ removed: "hidden" });
+      expect(supervisor.catalog().codex).toEqual([]);
+    } finally {
+      supervisor.dispose();
+    }
+  });
+
   it("says when the session does not exist", async () => {
     const { supervisor } = setup();
     await expect(supervisor.remove("claude", "nope")).rejects.toThrow("unknown_session");

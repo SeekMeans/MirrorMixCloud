@@ -15,7 +15,7 @@ import { ModelChip } from "./ModelChip";
 import { PromptCard } from "./PromptCard";
 import { FileBrowser } from "./FileBrowser";
 import { Composer, MessageList } from "./Conversation";
-import { BackIcon, ChatsIcon, FlowIcon, GearIcon, MenuIcon, PuzzleIcon, PushpinIcon, Spinner, WorkbenchIcon } from "./icons";
+import { BackIcon, ChatsIcon, EditIcon, FlowIcon, GearIcon, MenuIcon, PuzzleIcon, PushpinIcon, Spinner, TrashIcon, WorkbenchIcon } from "./icons";
 import { PluginsDialog, type PluginId } from "./Plugins";
 import { AdminDialog, adminShown } from "./Admin";
 import { Workflows } from "./Workflows";
@@ -938,6 +938,33 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                   </button>
                 );
               })()}
+              {!mobile && meta && meta.status !== "starting" && (
+                <div className="session-manage">
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={tr("改名", "Rename")}
+                    title={tr("改名", "Rename")}
+                    onClick={() => setRowRename({ tool: meta.tool, id: meta.id, title })}
+                  >
+                    <EditIcon />
+                  </button>
+                  {meta.deletable && (
+                    <button
+                      type="button"
+                      className="icon-button session-delete"
+                      aria-label={tr("删除会话", "Delete conversation")}
+                      title={tr("删除会话", "Delete conversation")}
+                      onClick={() => {
+                        setRowDeleteError("");
+                        setRowDelete({ tool: meta.tool, id: meta.id, title });
+                      }}
+                    >
+                      <TrashIcon />
+                    </button>
+                  )}
+                </div>
+              )}
             </header>
             <div className={`signal is-${status.tone}`} aria-hidden="true" />
 
@@ -1162,7 +1189,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               async ({ removed }) => {
                 setRowDeleting(false);
                 setRowDelete(null);
-                if (target?.tool === doomed.tool && target.id === doomed.id) clear();
+                if (target?.tool === doomed.tool && (target.id === doomed.id || meta?.id === doomed.id)) clear();
                 await refreshCatalog();
                 setNotice(removed === "trash" ? tr("会话已删除，文件放进了回收站。", "Conversation deleted. Its file is in the Recycle Bin.") : tr("会话已从列表移除。", "Conversation removed from the list."));
               },

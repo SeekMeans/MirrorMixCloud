@@ -636,7 +636,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
             unseen: activity.unseen,
             ...(asking ? { asking: true } : {}),
             ...(madeHere(tool, session.id) ? { deletable: true } : {}),
-            status: runtime?.status === "failed" || runtime?.status === "create_failed" ? runtime.status : session.status,
+            status: runtime?.status === "starting" || runtime?.status === "failed" || runtime?.status === "create_failed"
+              ? runtime.status : session.status,
           };
         });
       }
@@ -816,10 +817,10 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   };
 
   const open = (tool: ToolId, id: string): SessionView => {
-    const runtime = runtimeFor(tool, id);
-    id = runtime?.id ?? id;
+    const existingRuntime = runtimeFor(tool, id);
+    id = existingRuntime?.id ?? id;
     const stored = findStored(tool, id);
-    if (!stored && runtime?.createdAt) return viewOf(runtime);
+    if (!stored && existingRuntime?.createdAt) return viewOf(existingRuntime);
     if (!stored) throw new ApiError(404, "unknown_session");
     if (!existsSync(stored.cwd)) throw new ApiError(409, "missing_workspace");
     if (tool === "cursor" || tool === "deepseek") return openHeadless(stored, tool);
@@ -832,7 +833,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     if (desktopRow(tool, id)) return followTool(tool, id, stored, VIA_WINDOW);
     if (options.desktopOnly) return getSession(tool, id);
     const existing = runtimeFor(tool, id);
-    if (existing?.status === "running" && existing.pty) return viewOf(existing);
+    if (existing?.pty && (existing.status === "running" || existing.status === "starting")) return viewOf(existing);
     if (heldElsewhere(id, ownedPids())) throw new ApiError(409, "occupied");
     const pty = launch(tool, stored.cwd, id);
     const runtime: Runtime = {

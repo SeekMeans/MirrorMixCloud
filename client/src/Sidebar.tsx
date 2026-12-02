@@ -32,7 +32,6 @@ import {
   PuzzleIcon,
   FlowIcon,
   Spinner,
-  TrashIcon,
 } from "./icons";
 import { ToolIcon } from "./ToolIcon";
 import { SwipeDelete } from "./SwipeDelete";
@@ -110,7 +109,6 @@ const SessionRow = memo(function SessionRow({
   onChoose,
   onEdit,
   onDelete,
-  mobile = false,
 }: {
   session: SessionSummary;
   /** The AI tool the session belongs to, shown before its title where tools are mixed. */
@@ -123,7 +121,6 @@ const SessionRow = memo(function SessionRow({
   loading: boolean;
   onChoose: (id: string) => void;
   /** On a phone, the row slides left to show its actions. */
-  mobile?: boolean;
   onEdit?: (session: SessionSummary) => void;
   onDelete?: (session: SessionSummary) => void;
 }) {
@@ -177,22 +174,6 @@ const SessionRow = memo(function SessionRow({
       )}
     </button>
   );
-  if (!mobile && onDelete) {
-    return (
-      <div className="session-wrap with-delete">
-        {button}
-        <button
-          type="button"
-          className="icon-button session-delete"
-          aria-label={tr(`删除 ${oneLine(session.title)}`, `Delete ${oneLine(session.title)}`)}
-          title={tr("删除会话", "Delete conversation")}
-          onClick={() => onDelete(session)}
-        >
-          <TrashIcon />
-        </button>
-      </div>
-    );
-  }
   return (
     <div className="session-wrap">
       {onEdit || onDelete ? (
@@ -627,7 +608,6 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                     current={item === props.selectedTool && session.id === selectedId}
                     loading={item === props.selectedTool && session.id === loadingId}
                     onChoose={(id) => props.onChooseIn(item, id)}
-                    onDelete={props.mobile ? undefined : deleteRow(item, session)}
                   />
                 </li>
               ))}
@@ -673,7 +653,6 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                   current={item === props.selectedTool && session.id === selectedId}
                   loading={item === props.selectedTool && session.id === loadingId}
                   onChoose={(id) => props.onChooseIn(item, id)}
-                  onDelete={props.mobile ? undefined : deleteRow(item, session)}
                 />
               </li>
             ))}
@@ -683,9 +662,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     );
   };
 
-  const deleteRow = (item: ToolId, session: SessionSummary) =>
-    props.onDelete && session.deletable && session.status !== "starting"
-      ? (row: SessionSummary) => props.onDelete!(item, row)
+  const deleteRow = (session: SessionSummary) =>
+    props.mobile && props.onDelete && session.deletable && session.status !== "starting"
+      ? (row: SessionSummary) => props.onDelete!(tool, row)
       : undefined;
   // Any session can be renamed: the name lives on this page, not in the tool.
   const editRow = (session: SessionSummary) =>
@@ -698,9 +677,8 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         current={session.id === selectedId}
         loading={session.id === loadingId}
         onChoose={props.onChoose}
-        mobile={props.mobile}
         onEdit={editRow(session)}
-        onDelete={deleteRow(tool, session)}
+        onDelete={deleteRow(session)}
       />
     </li>
   );
@@ -1151,9 +1129,8 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                       current={session.id === selectedId}
                       loading={session.id === loadingId}
                       onChoose={props.onChoose}
-                      mobile={props.mobile}
                       onEdit={editRow(session)}
-                      onDelete={deleteRow(tool, session)}
+                      onDelete={deleteRow(session)}
                     />
                   </li>
                 ))}
