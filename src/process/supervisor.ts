@@ -142,6 +142,8 @@ interface Runtime {
   cwd: string;
   title: string;
   status: SessionStatus;
+  /** When MirrorMixCloud created this session, including one that has yet to write a transcript. */
+  createdAt?: string;
   pty?: PtyLike;
   /** When the process now in `pty` started: a round the transcript left open before then is over. */
   ptyStartedAt?: number;
@@ -605,9 +607,11 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     const month = options.cursorUsage?.();
     if (month) disk.quotas = { ...disk.quotas, cursor: month };
     for (const tool of ["claude", "codex", "cursor", "deepseek"] as const) {
+      const listed = new Set<string>();
       for (const group of disk[tool]) {
         if (options.hidden) group.sessions = group.sessions.filter((session) => !options.hidden!.has(tool, session.id));
         group.sessions = group.sessions.map((session) => {
+          listed.add(session.id);
           const runtime = runtimeFor(tool, session.id);
           // Asked for under the same name the session view uses, so the window is read once for both.
           const live =
@@ -637,19 +641,26 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         });
       }
       for (const runtime of runtimes.values()) {
-        if (runtime.tool !== tool || runtime.status !== "starting") continue;
-        const group = disk[tool].find((item) => samePath(item.path, runtime.cwd));
+        if (runtime.tool !== tool || !runtime.createdAt || listed.has(runtime.id) ||
+          options.hidden?.has(tool, runtime.id)) continue;
+        let group = disk[tool].find((item) => !item.label && samePath(item.path, runtime.cwd));
+        if (!group) {
+          group = { path: runtime.cwd, missing: !existsSync(runtime.cwd), sessions: [] };
+          disk[tool].push(group);
+        }
         const summary = {
           tool,
           id: runtime.id,
-          title: runtime.name || "正在创建",
-          updatedAt: new Date().toISOString(),
-          status: "starting" as const,
+          title: nameOf(tool, runtime.id, runtime) || runtime.title,
+          updatedAt: runtime.createdAt,
+          status: runtime.status,
           pinned: false,
-          working: false,
+          working: Boolean(runtime.pendingTurn && !runtime.codexSending),
           unseen: false,
+          deletable: true,
         };
-        if (group) group.sessions.unshift(summary);
+        group.sessions.unshift(summary);
+        listed.add(runtime.id);
       }
     }
     return disk;
@@ -805,8 +816,10 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   };
 
   const open = (tool: ToolId, id: string): SessionView => {
-    id = runtimeFor(tool, id)?.id ?? id;
+    const runtime = runtimeFor(tool, id);
+    id = runtime?.id ?? id;
     const stored = findStored(tool, id);
+    if (!stored && runtime?.createdAt) return viewOf(runtime);
     if (!stored) throw new ApiError(404, "unknown_session");
     if (!existsSync(stored.cwd)) throw new ApiError(409, "missing_workspace");
     if (tool === "cursor" || tool === "deepseek") return openHeadless(stored, tool);
@@ -843,9 +856,9 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     return viewOf(runtime);
   };
 
-  /** Without a store (tests, older setups) nothing counts as made here, so nothing can be deleted. */
-  const madeHere = (tool: ToolId, id: string) => Boolean(options.madeHere?.has(tool, id));
+  const madeHere = (tool: ToolId, id: string) => Boolean(runtimeFor(tool, id)?.createdAt || options.madeHere?.has(tool, id));
   const rememberMade = (tool: ToolId, id: string, runtime?: Runtime) => {
+    if (runtime) runtime.createdAt ??= new Date().toISOString();
     try {
       options.madeHere?.add(tool, id);
     } catch (error) {
@@ -970,7 +983,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       tool,
       cwd: workspacePath,
       title: "新会话",
-      status: "running",
+      status: "starting",
       buffer: "",
       mirror: createScreenMirror(),
       sockets: new Set(),
@@ -981,6 +994,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     };
     attach(runtime, pty);
     if (newId) rememberMade(tool, newId, runtime);
+    else runtime.createdAt = new Date().toISOString();
     runtimes.set(keyOf(tool, runtime.id), runtime);
 
     if (!newId) {
@@ -1004,7 +1018,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
             (isCodexHistoryReference(session.filePath) ? readSession(tool, session.filePath)?.messages ?? [] : session.messages)
               .some((message) => message.role === "user" && sameWords(message.text) === sameWords(sent)),
         );
-        if (!stored && runtime.pty && runtime.status === "running") return;
+        if (!stored && runtime.pty && (runtime.status === "running" || runtime.status === "starting")) return;
         clearInterval(timer);
         timers.delete(timer);
         if (!stored) return;
@@ -1042,6 +1056,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       if (Date.now() - started > CREATE_TIMEOUT_MS) break;
       await pause(150);
     }
+    if (runtime.status === "starting") runtime.status = "running";
     return viewOf(runtime);
   };
 
@@ -1927,18 +1942,19 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
 
   const remove = async (tool: ToolId, id: string): Promise<{ removed: "trash" | "hidden" }> => {
     const runtime = runtimeFor(tool, id);
+    id = runtime?.id ?? id;
     // Only a reply under way stops it: its work would be lost. A process MirrorMixCloud merely holds open for the
     // session (it opens one for any session looked at) is closed here first.
     const replying =
       runtime &&
-      (runtime.pendingTurn ||
+      (runtime.pendingTurn || runtime.codexSending || runtime.codexPtySending || runtime.codexStartupPrompt ||
         runtime.stop ||
         (runtime.pty && runtime.status === "running" && viewOf(runtime).messages.some((message) => message.role === "turn" && !message.endedAt)));
     if (replying) throw new ApiError(409, "session_running");
     const stored = findStored(tool, id);
     if (!stored && !runtime) throw new ApiError(404, "unknown_session");
     // A session the tool made itself belongs to the tool: only what the page created can be deleted from it.
-    if (!madeHere(tool, runtime?.id ?? id)) throw new ApiError(403, "not_made_here");
+    if (!madeHere(tool, id)) throw new ApiError(403, "not_made_here");
     const closing = runtime?.pty ?? null;
     if (runtime && closing) {
       closing.kill();
@@ -1958,6 +1974,10 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       tool === "deepseek" ||
       (tool === "claude" && Boolean(options.desktopSession?.(id))) ||
       (tool === "codex" && Boolean(options.codexDesktopSession?.(id)));
+    if (tool === "codex" && runtime?.createdAt && !runtime.resume && !stored) {
+      forget();
+      return { removed: "hidden" };
+    }
     if (appOwned || !stored?.filePath || isCodexHistoryReference(stored.filePath) || !options.trash) {
       if (!options.hidden) throw new ApiError(500, "delete_failed");
       options.hidden.add(tool, id);

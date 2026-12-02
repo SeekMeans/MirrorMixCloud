@@ -563,6 +563,10 @@ h1, h2, p { margin: 0; }
 .session:hover { background: var(--rail-hover); }
 
 .session-wrap { position: relative; }
+.session-wrap.with-delete { display: flex; align-items: center; }
+.session-wrap.with-delete .session { min-width: 0; flex: 1; }
+.session-delete { flex: none; width: 26px; height: 26px; color: var(--muted); }
+.session-delete:hover:not(:disabled) { color: var(--cc-err); }
 /* A row a phone can slide left to show 删除 behind it. */
 .swipe { position: relative; overflow: hidden; border-radius: 10px; }
 .swipe-actions { position: absolute; inset: 0 0 0 auto; display: flex; visibility: hidden; }

@@ -32,6 +32,7 @@ import {
   PuzzleIcon,
   FlowIcon,
   Spinner,
+  TrashIcon,
 } from "./icons";
 import { ToolIcon } from "./ToolIcon";
 import { SwipeDelete } from "./SwipeDelete";
@@ -109,6 +110,7 @@ const SessionRow = memo(function SessionRow({
   onChoose,
   onEdit,
   onDelete,
+  mobile = false,
 }: {
   session: SessionSummary;
   /** The AI tool the session belongs to, shown before its title where tools are mixed. */
@@ -120,7 +122,8 @@ const SessionRow = memo(function SessionRow({
   current: boolean;
   loading: boolean;
   onChoose: (id: string) => void;
-  /** Given on a phone: the row slides left to show 编辑 (rename on this page) and, if it can be deleted, 删除. */
+  /** On a phone, the row slides left to show its actions. */
+  mobile?: boolean;
   onEdit?: (session: SessionSummary) => void;
   onDelete?: (session: SessionSummary) => void;
 }) {
@@ -137,6 +140,7 @@ const SessionRow = memo(function SessionRow({
       title={place ? `${session.title} · ${place}` : session.title}
       className={current ? "session current" : "session"}
       aria-current={current ? "true" : undefined}
+      disabled={session.status === "starting"}
       onClick={() => onChoose(session.id)}
     >
       {toolMark && (
@@ -173,6 +177,22 @@ const SessionRow = memo(function SessionRow({
       )}
     </button>
   );
+  if (!mobile && onDelete) {
+    return (
+      <div className="session-wrap with-delete">
+        {button}
+        <button
+          type="button"
+          className="icon-button session-delete"
+          aria-label={tr(`删除 ${oneLine(session.title)}`, `Delete ${oneLine(session.title)}`)}
+          title={tr("删除会话", "Delete conversation")}
+          onClick={() => onDelete(session)}
+        >
+          <TrashIcon />
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="session-wrap">
       {onEdit || onDelete ? (
@@ -607,6 +627,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                     current={item === props.selectedTool && session.id === selectedId}
                     loading={item === props.selectedTool && session.id === loadingId}
                     onChoose={(id) => props.onChooseIn(item, id)}
+                    onDelete={props.mobile ? undefined : deleteRow(item, session)}
                   />
                 </li>
               ))}
@@ -652,6 +673,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                   current={item === props.selectedTool && session.id === selectedId}
                   loading={item === props.selectedTool && session.id === loadingId}
                   onChoose={(id) => props.onChooseIn(item, id)}
+                  onDelete={props.mobile ? undefined : deleteRow(item, session)}
                 />
               </li>
             ))}
@@ -661,9 +683,10 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     );
   };
 
-  // Only on a phone, and only for a session this page started (the others are deleted in their own app).
-  const deleteRow = (session: SessionSummary) =>
-    props.mobile && props.onDelete && session.deletable ? (item: SessionSummary) => props.onDelete!(tool, item) : undefined;
+  const deleteRow = (item: ToolId, session: SessionSummary) =>
+    props.onDelete && session.deletable && session.status !== "starting"
+      ? (row: SessionSummary) => props.onDelete!(item, row)
+      : undefined;
   // Any session can be renamed: the name lives on this page, not in the tool.
   const editRow = (session: SessionSummary) =>
     props.mobile && props.onRename && session.status !== "starting" ? (item: SessionSummary) => props.onRename!(tool, item) : undefined;
@@ -675,8 +698,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         current={session.id === selectedId}
         loading={session.id === loadingId}
         onChoose={props.onChoose}
+        mobile={props.mobile}
         onEdit={editRow(session)}
-        onDelete={deleteRow(session)}
+        onDelete={deleteRow(tool, session)}
       />
     </li>
   );
@@ -1153,6 +1177,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
               : group.sessions.slice(0, FOLD_AFTER);
             const hidden = group.sessions.length - visible.length;
             const creating = creatingPath === group.path;
+            const showCreatingRow = creating && !isMember() && !group.sessions.some((session) => session.status === "starting");
             // A user's own folder itself is not a project to them: its sessions are listed without a heading.
             if (group.memberPath === "") {
               if (!group.sessions.length) return null;
@@ -1205,7 +1230,10 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                       aria-label={tr(`在 ${name} 里新建会话`, `New conversation in ${name}`)}
                       title={tr("在这个工作区新建会话", "New conversation in this workspace")}
                       disabled={creatingPath !== null}
-                      onClick={() => props.onCreate(group)}
+                      onClick={() => {
+                        if (closed) toggleCollapsed(group.path);
+                        props.onCreate(group);
+                      }}
                     >
                       {creating ? <Spinner /> : <PlusIcon />}
                     </button>
@@ -1213,8 +1241,16 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                 </div>
                 {!closed && (
                   <>
-                    <ul>{visible.map(row)}</ul>
-                    {group.sessions.length === 0 && (
+                    <ul>
+                      {showCreatingRow && (
+                        <li className="session" role="status">
+                          <span className="session-label">{tr("新会话", "New conversation")}</span>
+                          <Spinner />
+                        </li>
+                      )}
+                      {visible.map(row)}
+                    </ul>
+                    {group.sessions.length === 0 && !showCreatingRow && (
                       <p className="workspace-count">{tr("无任务", "No tasks")}</p>
                     )}
                     {hidden > 0 && (

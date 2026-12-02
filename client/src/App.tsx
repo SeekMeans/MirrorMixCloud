@@ -1164,7 +1164,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                 setRowDelete(null);
                 if (target?.tool === doomed.tool && target.id === doomed.id) clear();
                 await refreshCatalog();
-                setNotice(removed === "trash" ? tr("会话已删除，文件放进了回收站。", "Conversation deleted; its file is in the Recycle Bin.") : tr("会话已从列表移除。它在原来的应用里还在。", "Conversation removed from the list. It is still in its own app."));
+                setNotice(removed === "trash" ? tr("会话已删除，文件放进了回收站。", "Conversation deleted. Its file is in the Recycle Bin.") : tr("会话已从列表移除。", "Conversation removed from the list."));
               },
               (error) => {
                 setRowDeleting(false);
@@ -1176,7 +1176,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
           <p>
             {rowDelete.tool === "cursor" || rowDelete.tool === "deepseek"
               ? tr(`${toolName[rowDelete.tool]} 的会话只会从这里的列表移除，${toolName[rowDelete.tool]} 里还在。`, `A ${toolName[rowDelete.tool]} conversation is only removed from this list; it stays in ${toolName[rowDelete.tool]}.`)
-              : tr("只在命令行用过的会话，记录文件会移到回收站，需要时可以从回收站还原。", "Its record file is moved to the Recycle Bin, where it can be restored if needed.")}
+              : tr("会话会从列表移除。已有的命令行记录文件会移到回收站。", "The conversation will be removed from the list. Existing command-line records go to the Recycle Bin.")}
           </p>
         </ConfirmDialog>
       )}
