@@ -58,7 +58,7 @@ export function launchSpec(
   codexOptions: string[] = [],
   /** A new Claude session started under this id, so it is known before its transcript exists. */
   newSessionId?: string,
-  /** Pass an initial prompt to Claude when a resumed terminal must begin work immediately. */
+  /** Pass the first message at launch when terminal input is unavailable. */
   initialPrompt?: string,
 ): LaunchRequest {
   if (tool === "claude") {
@@ -71,12 +71,11 @@ export function launchSpec(
     };
   }
   codexOptions = [...(bins.codexArgs ?? []), ...codexOptions];
-  if (bins.codexExe) {
-    return { file: bins.codexExe, args: sessionId ? [...codexOptions, "resume", sessionId] : codexOptions, cwd };
-  }
+  const args = sessionId ? [...codexOptions, "resume", sessionId] : codexOptions;
+  if (initialPrompt) args.push("--", initialPrompt);
   return {
-    file: bins.nodeExe,
-    args: sessionId ? [bins.codexJs, ...codexOptions, "resume", sessionId] : [bins.codexJs, ...codexOptions],
+    file: bins.codexExe ?? bins.nodeExe,
+    args: bins.codexExe ? args : [bins.codexJs, ...args],
     cwd,
   };
 }
@@ -121,17 +120,25 @@ export function resolveBins(
   const claudeExe = candidates("claude").map((shim) => shim.toLowerCase().endsWith("claude.exe")
     ? shim
     : packageBin(shim, "@anthropic-ai", "claude-code", "bin", "claude.exe")).find(fileExists) ?? "";
-  const codexShim = candidates("codex")[0];
-  if (!codexShim) return { claudeExe, nodeExe, codexJs: "" };
-  const codexJs = codexShim.toLowerCase().endsWith("codex.js")
-    ? codexShim
-    : packageBin(codexShim, "@openai", "codex", "bin", "codex.js");
-  const native = codexShim.toLowerCase().endsWith(".exe");
+  let codexExe: string | undefined;
+  let codexJs = "";
+  for (const candidate of candidates("codex")) {
+    const lower = candidate.toLowerCase();
+    if (lower.endsWith(".exe")) {
+      // Keep PATH precedence for the TUI, but also find a complete package for background commands.
+      if (!codexJs && !codexExe && fileExists(candidate)) codexExe = candidate;
+      continue;
+    }
+    const script = lower.endsWith("codex.js") ? candidate : packageBin(candidate, "@openai", "codex", "bin", "codex.js");
+    if (!fileExists(script)) continue;
+    codexJs = script;
+    break;
+  }
   let codexArgs: string[] = [];
-  if (native && readHelp) {
+  if (codexExe && readHelp) {
     try {
-      if (readHelp(codexShim).includes("--no-daemon")) codexArgs = ["--no-daemon"];
+      if (readHelp(codexExe).includes("--no-daemon")) codexArgs = ["--no-daemon"];
     } catch { /* older installations keep the error-guided compatibility retry */ }
   }
-  return { claudeExe, nodeExe, codexJs, ...(native ? { codexExe: codexShim } : {}), ...(codexArgs.length ? { codexArgs } : {}) };
+  return { claudeExe, nodeExe, codexJs, ...(codexExe ? { codexExe } : {}), ...(codexArgs.length ? { codexArgs } : {}) };
 }

@@ -1,5 +1,11 @@
 const NUMBERED_CHOICE = /^\s*(?:[›❯>]\s*)?\d+\.\s+\S/;
 
+export function asksForCodexUpdate(lines: string[]): boolean {
+  return lines.some((line) => /\bUpdate available\b.*→/i.test(line)) &&
+    lines.some((line) => /^\s*(?:[›❯>]\s*)?1\.\s+Update now \(runs\b/i.test(line)) &&
+    lines.some((line) => /^\s*(?:[›❯>]\s*)?2\.\s+Skip\s*$/i.test(line));
+}
+
 export function screenAllowsInput(lines: string[]): boolean {
   if (lines.some((line) => /This conversation is open in another app|Not logged in.*(?:\/login|Please run)/i.test(line))) return false;
   // Numbered lists in an earlier answer do not block the composer below them.

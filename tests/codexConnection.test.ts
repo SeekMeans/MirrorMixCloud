@@ -9,7 +9,9 @@ import { createApp, listenLocal } from "../src/server/app";
 import type { LaunchRequest } from "../src/shared/types";
 
 describe("authenticated Codex connection", () => {
-  it("lets a lazy Codex TUI receive its first message before binding the resulting rollout", async () => {
+  it.each(["unlocked", "locked", "locked with a late transcript"])("binds a new Codex thread while %s", async (scenario) => {
+    const locked = scenario !== "unlocked";
+    const late = scenario === "locked with a late transcript";
     const root = mkdtempSync(path.join(tmpdir(), "codex-lazy-"));
     const sessions = path.join(root, "sessions");
     mkdirSync(sessions);
@@ -20,12 +22,22 @@ describe("authenticated Codex connection", () => {
     writeFileSync(path.join(sessions, "existing.jsonl"), transcript("existing", "old"));
     let output!: (data: string) => void;
     const writes: string[] = [];
+    const launches: LaunchRequest[] = [];
+    const killed: number[] = [];
+    const queueCodex = vi.fn(async () => {});
     const supervisor = createSupervisor({
       roots: { claudeProjectsDir: "", claudeDataDir: "", codexSessionsDir: sessions },
       bins: { claudeExe: "", nodeExe: "", codexJs: "", codexExe: "codex.exe" },
       listProcesses: () => [], pollMs: 10,
-      spawn: () => ({ pid: 123, write: (text) => { writes.push(text); }, resize() {}, kill() {}, onData: (cb) => { output = cb; }, onExit() {} }),
+      workstationLocked: () => locked, queueCodex, codexArgsFor: () => ["-c", 'approval_policy="never"'],
+      codexReceiptMs: late ? 250 : undefined,
+      spawn: (spec) => {
+        launches.push(spec);
+        const pid = 122 + launches.length;
+        return { pid, write: (text) => { writes.push(text); }, resize() {}, kill: () => { killed.push(pid); }, onData: (cb) => { output = cb; }, onExit() {} };
+      },
     });
+    const realNow = Date.now;
     try {
       const creating = supervisor.create("codex", root);
       output("› Ask Codex to do anything");
@@ -34,14 +46,40 @@ describe("authenticated Codex connection", () => {
       writeFileSync(path.join(sessions, "unrelated.jsonl"), transcript("unrelated", "someone else's message"));
       await new Promise((resolve) => setTimeout(resolve, 35));
       expect(supervisor.getSession("codex", pending.id).id).toBe(pending.id);
-      await supervisor.send("codex", pending.id, "first message");
-      writeFileSync(path.join(sessions, "created.jsonl"), transcript("created", "first message"));
+      const first = supervisor.send("codex", pending.id, "-first message");
+      if (locked) {
+        await vi.waitFor(() => expect(launches[1]?.args).toEqual(["-c", 'approval_policy="never"', "--", "-first message"]));
+        expect(killed).toEqual([123]);
+        expect(queueCodex).not.toHaveBeenCalled();
+        await expect(supervisor.send("codex", pending.id, "duplicate")).rejects.toMatchObject({ code: "not_idle" });
+        if (late) {
+          await expect(first).rejects.toMatchObject({ code: "codex_delivery_unconfirmed" });
+          expect(supervisor.getSession("codex", pending.id).sendEnabled).toBe(false);
+        } else {
+          // Simulate the observed slow startup without making the test wait 21 seconds.
+          vi.spyOn(Date, "now").mockImplementation(() => realNow() + 21_000);
+          await vi.waitFor(() => expect(supervisor.getSession("codex", pending.id).sendEnabled).toBe(false));
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+      } else {
+        await first;
+      }
+      writeFileSync(path.join(sessions, "created.jsonl"), transcript("created", "-first message"));
+      if (!late) await first;
       await vi.waitFor(() => expect(supervisor.getSession("codex", pending.id).id).toBe("created"));
-      expect(supervisor.getSession("codex", "created").messages[0].text).toBe("first message");
+      expect(supervisor.getSession("codex", "created").messages[0].text).toBe("-first message");
       await supervisor.send("codex", pending.id, "second message");
-      expect(writes).toEqual(["\u001b[200~first message\u001b[201~", "\r", "\u001b[200~second message\u001b[201~", "\r"]);
+      if (locked) {
+        expect(writes).toEqual([]);
+        expect(queueCodex.mock.calls).toEqual([["created", root, "second message"]]);
+      } else {
+        expect(writes).toEqual(["\u001b[200~-first message\u001b[201~", "\r", "\u001b[200~second message\u001b[201~", "\r"]);
+      }
       expect(supervisor.open("codex", pending.id).id).toBe("created");
-    } finally { supervisor.dispose(); }
+    } finally {
+      vi.restoreAllMocks();
+      supervisor.dispose();
+    }
   });
 
   it("opens a native CLI session, streams its snapshot and writes a sent message to its terminal", async () => {

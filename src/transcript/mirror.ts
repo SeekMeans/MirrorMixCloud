@@ -6,7 +6,7 @@ const require = createRequire(import.meta.url);
 const { Terminal } = require("@xterm/headless") as { Terminal: typeof XTerminal };
 
 export interface ScreenMirror {
-  write(data: string): void;
+  write(data: string, onRendered?: () => void): void;
   resize(cols: number, rows: number): void;
   allowsInput(): boolean;
   /** What is on screen now, one string per row. */
@@ -28,8 +28,11 @@ export function createScreenMirror(cols = 100, rows = 28): ScreenMirror {
     lines = next;
   };
   return {
-    write(data: string) {
-      term.write(data, refresh);
+    write(data: string, onRendered?: () => void) {
+      term.write(data, () => {
+        refresh();
+        onRendered?.();
+      });
     },
     resize(nextCols: number, nextRows: number) {
       term.resize(nextCols, nextRows);

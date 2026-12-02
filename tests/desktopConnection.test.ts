@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createSupervisor } from "../src/process/supervisor";
+import { CodexDaemonElevationError } from "../src/process/codexQueue";
 import { resolveClaudeDataDir } from "../src/catalog/claudeData";
 import { detectTools } from "../src/settings/toolSettings";
 import type { LaunchRequest } from "../src/shared/types";
@@ -162,6 +163,27 @@ describe("original transports", () => {
       await supervisor.send("codex", "codex-thread", "to the window");
       expect(submitCodex).toHaveBeenCalledWith("Codex title", "to the window", "codex-thread");
       expect(spawn).not.toHaveBeenCalled();
+    } finally { supervisor.dispose(); }
+  });
+
+  it.each([
+    [new Error("daemon unavailable"), "codex_locked"],
+    [new CodexDaemonElevationError("non-elevated terminal required"), "codex_daemon_elevated"],
+  ])("reports a failed Codex queue (%s) without typing into a locked desktop", async (failure, code) => {
+    const f = fixture();
+    const spawn = vi.fn();
+    const queueCodex = vi.fn(async () => { throw failure; });
+    const supervisor = createSupervisor({ roots: f.roots, bins: { claudeExe: "", nodeExe: "node.exe", codexJs: "codex.js" },
+      spawn, listProcesses: () => [], submitCodex: async () => { throw new Error("locked"); },
+      queueCodex, codexDesktopSession: () => ({ title: "Codex title" }) });
+    try {
+      supervisor.open("codex", "codex-thread");
+      await expect(supervisor.send("codex", "codex-thread", "锁屏时发送")).rejects.toMatchObject({ code });
+      expect(queueCodex).toHaveBeenCalledTimes(1);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(supervisor.getSession("codex", "codex-thread").messages).not.toContainEqual(
+        expect.objectContaining({ text: "锁屏时发送" }),
+      );
     } finally { supervisor.dispose(); }
   });
 

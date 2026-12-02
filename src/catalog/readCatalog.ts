@@ -293,20 +293,35 @@ function summaryOf(tool: ToolId, session: StoredSession, pinned: Set<string>, un
 /**
  * Lays Codex sessions out the way its desktop app does: one group per project, in the app's order,
  * each holding its assigned threads (or matching working folders); then threads without a project.
- * Sessions whose folder is not a project there are left out, as the app leaves them out.
+ * Sessions created from MirrorMixCloud also get a workspace group when their folder has no desktop project.
  */
-function groupCodex(sessions: StoredSession[], pinned: Set<string>, unseen: Set<string>, desktop: CodexDesktopState): WorkspaceGroup[] {
+function groupCodex(
+  sessions: StoredSession[],
+  pinned: Set<string>,
+  unseen: Set<string>,
+  desktop: CodexDesktopState,
+  createdHere?: (id: string) => boolean,
+): WorkspaceGroup[] {
   const when = (session: StoredSession) => desktop.recency.get(session.id.toLowerCase()) ?? session.updatedAt;
   const newestFirst = (list: StoredSession[]) => [...list].sort((a, b) => (when(a) < when(b) ? 1 : -1));
   const summaries = (list: StoredSession[]) => newestFirst(list).map((session) => summaryOf("codex", session, pinned, unseen));
 
   const byProject = new Map<string, StoredSession[]>(desktop.projects.map((root) => [codexPathKey(root), []]));
   const loose: StoredSession[] = [];
+  const local: StoredSession[] = [];
   for (const session of sessions) {
-    if (desktop.projectless.has(session.id.toLowerCase())) loose.push(session);
-    else {
-      const assigned = desktop.threadRoots.get(session.id.toLowerCase());
-      byProject.get(codexPathKey(assigned ?? session.cwd))?.push(session);
+    const id = session.id.toLowerCase();
+    if (desktop.projectless.has(id)) {
+      loose.push(session);
+      continue;
+    }
+    const assigned = desktop.threadRoots.get(id);
+    const project = byProject.get(codexPathKey(assigned ?? session.cwd));
+    if (project) project.push(session);
+    else if (createdHere?.(id)) {
+      const workspace = byProject.get(codexPathKey(session.cwd));
+      if (workspace) workspace.push(session);
+      else local.push(session);
     }
   }
 
@@ -320,6 +335,7 @@ function groupCodex(sessions: StoredSession[], pinned: Set<string>, unseen: Set<
       ...(projectName ? { projectName } : {}),
     };
   });
+  groups.push(...group("codex", local, pinned, unseen));
   if (loose.length) {
     const root = desktop.projectlessRoot ? plainPath(desktop.projectlessRoot) : path.dirname(newestFirst(loose)[0].cwd);
     groups.push({ path: root, label: "任务", missing: !existsSync(root), sessions: summaries(loose) });
@@ -368,14 +384,14 @@ function group(tool: ToolId, sessions: StoredSession[], pinned: Set<string>, uns
       ? { ...groupValue, pinned: true } : groupValue);
 }
 
-function codexGroups(roots: CatalogRoots, sessions: StoredSession[]): WorkspaceGroup[] {
+function codexGroups(roots: CatalogRoots, sessions: StoredSession[], createdHere?: (id: string) => boolean): WorkspaceGroup[] {
   const pinned = new Set(pinnedCodexSessionIds(roots.codexSessionsDir));
   const unseen = unseenCodexSessionIds(roots.codexSessionsDir);
   const desktop = codexDesktopState(roots.codexSessionsDir);
-  return desktop?.projects.length ? groupCodex(sessions, pinned, unseen, desktop) : group("codex", sessions, pinned, unseen);
+  return desktop?.projects.length ? groupCodex(sessions, pinned, unseen, desktop, createdHere) : group("codex", sessions, pinned, unseen);
 }
 
-export function readCatalog(roots: CatalogRoots): Catalog {
+export function readCatalog(roots: CatalogRoots, codexCreatedHere?: (id: string) => boolean): Catalog {
   const indexed = indexSessions(roots);
   const dataDir = claudeDataDir(roots) ?? "";
   const cursorUnseen = new Set(
@@ -385,7 +401,7 @@ export function readCatalog(roots: CatalogRoots): Catalog {
   );
   return {
     claude: group("claude", indexed.claude, pinnedClaudeSessionIds(dataDir), unseenClaudeSessionIds(dataDir)),
-    codex: codexGroups(roots, indexed.codex),
+    codex: codexGroups(roots, indexed.codex, codexCreatedHere),
     cursor: group("cursor", indexed.cursor, pinnedCursorIds(roots.cursorStateDb), cursorUnseen),
     deepseek: group("deepseek", indexed.deepseek, new Set(), new Set()),
     quotas: readQuotas(roots),

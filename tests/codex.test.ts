@@ -5,6 +5,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { indexSessions, readCatalog } from "../src/catalog/readCatalog";
 import { codexDesktopSession } from "../src/catalog/codexDesktop";
+import { createSupervisor } from "../src/process/supervisor";
+import { createHiddenSessions } from "../src/settings/hiddenSessions";
 
 const NL = String.fromCharCode(10);
 
@@ -186,6 +188,7 @@ describe("Codex list", () => {
       archived: "00000000-0000-4000-8000-000000000005",
       nested: "00000000-0000-4000-8000-000000000006",
       chat: "00000000-0000-4000-8000-000000000007",
+      unrelated: "00000000-0000-4000-8000-000000000008",
     };
     thread(ids.renamed, alpha, "第一句话很长很长");
     thread(ids.older, alpha, "更早的一条");
@@ -193,6 +196,7 @@ describe("Codex list", () => {
     thread(ids.sub, alpha, "子代理的任务");
     thread(ids.archived, alpha, "已归档的会话");
     thread(ids.nested, elsewhere, "子目录里的会话");
+    thread(ids.unrelated, elsewhere, "外部会话");
     thread(ids.chat, path.join(chats, "2026-11-11", "new-chat"), "不属于项目的对话");
 
     writeFileSync(
@@ -233,7 +237,8 @@ describe("Codex list", () => {
     insert.run(ids.chat, "不属于项目的对话", null, "vscode", "user", 0, 110, 110);
     db.close();
 
-    const groups = readCatalog({ claudeProjectsDir: path.join(home, "none"), codexSessionsDir: path.join(home, "sessions"), claudeDataDir: "" }).codex;
+    const roots = { claudeProjectsDir: path.join(home, "none"), codexSessionsDir: path.join(home, "sessions"), claudeDataDir: "" };
+    const groups = readCatalog(roots).codex;
     expect(
       groups.map((group) => [group.label ?? path.basename(group.path), group.sessions.map((session) => session.title)]),
     ).toEqual([
@@ -243,6 +248,27 @@ describe("Codex list", () => {
       ["任务", ["不属于项目的对话"]],
     ]);
     expect(groups[0].sessions[0].pinned).toBe(true);
+
+    const createdFile = path.join(home, "created-sessions.json");
+    const created = createHiddenSessions(createdFile);
+    created.add("codex", ids.nested);
+    created.add("codex", ids.archived);
+    const supervisor = createSupervisor({
+      roots, madeHere: createHiddenSessions(createdFile),
+      bins: { claudeExe: "", nodeExe: "", codexJs: "" },
+      listProcesses: () => [],
+      spawn: () => { throw new Error("catalog should not launch a process"); },
+    });
+    try {
+      const groups = supervisor.catalog().codex;
+      expect(groups.map(({ path }) => path)).toEqual([beta, empty, alpha, elsewhere, chats]);
+      expect(groups.find((group) => group.path === elsewhere)?.sessions).toMatchObject([
+        { id: ids.nested, deletable: true },
+      ]);
+      expect(groups.flatMap((group) => group.sessions).map((session) => session.id)).not.toContain(ids.archived);
+    } finally {
+      supervisor.dispose();
+    }
   });
 });
 

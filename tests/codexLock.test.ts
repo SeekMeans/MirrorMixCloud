@@ -73,6 +73,23 @@ it("rejects a send that the Codex terminal reports as read-only", async () => {
   }
 });
 
+it("skips the Codex startup update menu before submitting a message", async () => {
+  const { supervisor, writes, writeScreen } = codexFixture(false);
+  try {
+    supervisor.open("codex", sessionId);
+    writeScreen("Update available · 0.172.0 → 0.173.0\r\n");
+    writeScreen("› 1. Update now (runs `npm install -g @openai/codex`)\r\n  2. Skip\r\n  3. Skip until next version");
+    await expect.poll(() => writes.slice()).toEqual(["\u001b"]);
+    await expect(supervisor.send("codex", sessionId, "继续")).rejects.toMatchObject({ code: "not_idle" });
+    writeScreen("\u001b[2J\u001b[H› ");
+    await expect.poll(() => supervisor.getSession("codex", sessionId).sendEnabled).toBe(true);
+    await supervisor.send("codex", sessionId, "继续");
+    expect(writes).toEqual(["\u001b", "\u001b[200~继续\u001b[201~", "\r"]);
+  } finally {
+    supervisor.dispose();
+  }
+});
+
 it("queues through the daemon when another app keeps the Codex session lock after retry", async () => {
   const { supervisor, writes, queued, writeScreen } = codexFixture(false);
   try {

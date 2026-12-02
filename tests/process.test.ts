@@ -5,6 +5,8 @@ import { claudeChildEnv, isDesktopClaudeCommand } from "../src/process/hostAuth"
 import { isOccupied } from "../src/process/occupancy";
 import { desktopAppPids } from "../src/settings/toolSettings";
 import { launchSpec, projectCliPath, resolveBins, terminalEnv } from "../src/process/launch";
+import { CodexDaemonElevationError, codexQueueSpec, queueCodexMessage } from "../src/process/codexQueue";
+import { EventEmitter } from "node:events";
 
 const bins = {
   claudeExe: "C:\\claude\\claude.exe",
@@ -151,6 +153,20 @@ describe("isClaudePipe", () => {
 });
 
 describe("resolveBins", () => {
+  it("uses the packaged Codex for queueing when the native TUI runs without the daemon", () => {
+    const script = "C:\\app\\node_modules\\@openai\\codex\\bin\\codex.js";
+    const native = "C:\\Codex\\codex.exe";
+    const resolved = resolveBins((name) => name === "codex" ? [native, script] : [], "node.exe", () => "--no-daemon");
+    const cwd = "C:\\work";
+    const args = ["queue", "--thread", "thread", "--message=-这条消息\n第二行", "--resume", "-C", cwd, "-c", 'approval_policy="never"'];
+    expect(launchSpec("codex", cwd, resolved)).toMatchObject({ file: native, args: ["--no-daemon"] });
+    expect(codexQueueSpec(resolved, "thread", cwd, "-这条消息\n第二行", ["-c", 'approval_policy="never"'])).toEqual({
+      file: "node.exe", args: [script, ...args],
+    });
+    expect(codexQueueSpec({ ...resolved, codexJs: "" }, "thread", cwd, "-这条消息\n第二行", ["-c", 'approval_policy="never"'])).toEqual({
+      file: native, args,
+    });
+  });
   it("skips a stale project Claude shim and resolves the next installed CLI", () => {
     const installed = "C:\\tools\\claude.exe";
     const where = (name: string) => name === "claude" ? ["E:\\app\\node_modules\\.bin\\claude.cmd", installed] : [];
@@ -196,6 +212,41 @@ describe("resolveBins", () => {
       nodeExe: "C:\\node.exe",
       codexJs: "",
     });
+  });
+});
+
+describe("Codex background delivery", () => {
+  it("reports Windows daemon elevation refusals before submitting any message", async () => {
+    const calls: string[][] = [];
+    await expect(queueCodexMessage(bins, "thread", "C:\\work", "锁屏消息", [], {
+      spawnFn: (_file, args) => {
+        calls.push(args);
+        const stderr = new EventEmitter();
+        const child = Object.assign(new EventEmitter(), { stderr, kill() {} });
+        queueMicrotask(() => {
+          stderr.emit("data", "Error: start the Windows daemon from a non-elevated terminal; shared clients must not inherit administrator privileges");
+          child.emit("close", 1);
+        });
+        return child;
+      },
+    })).rejects.toBeInstanceOf(CodexDaemonElevationError);
+    expect(calls).toEqual([[bins.codexJs, "app-server", "daemon", "start"]]);
+  });
+
+  it("starts the daemon before queueing a message it needs to resume", async () => {
+    const calls: string[][] = [];
+    await queueCodexMessage(bins, "thread", "C:\\work", "锁屏消息", [], {
+      spawnFn: (_file, args) => {
+        calls.push(args);
+        const child = Object.assign(new EventEmitter(), { kill() {} });
+        queueMicrotask(() => child.emit("close", 0));
+        return child;
+      },
+    });
+    expect(calls).toEqual([
+      [bins.codexJs, "app-server", "daemon", "start"],
+      [bins.codexJs, "queue", "--thread", "thread", "--message=锁屏消息", "--resume", "-C", "C:\\work"],
+    ]);
   });
 });
 

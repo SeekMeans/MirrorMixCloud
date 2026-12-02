@@ -11,7 +11,7 @@ import type { LaunchRequest, ParsedSession, ScheduleJob, SessionStatus, ToolBins
 import { readScreenPrompt, screenAnswerKeys } from "../transcript/screenPrompt";
 import { settleBeforeProcess } from "../transcript/claude";
 import { createScreenMirror, type ScreenMirror } from "../transcript/mirror";
-import { asksForLogin, asksForTrust, trustKeys } from "../transcript/screen";
+import { asksForCodexUpdate, asksForLogin, asksForTrust, trustKeys } from "../transcript/screen";
 import { isOccupied, type ProcessInfo } from "./occupancy";
 import { desktopAppPids } from "../settings/toolSettings";
 import type { DeepseekRun, DeepseekRunResult } from "./deepseekAgent";
@@ -19,6 +19,7 @@ import { DeepseekAppError, type DeepseekApp } from "./deepseekApp";
 import { deepseekSessionFile } from "../catalog/readCatalog";
 import { appendDesktopStream, type WindowPrompt } from "./desktopComposer";
 import { injectClaudeInbox, type ClaudeInbox } from "./claudeInbox";
+import { CodexDaemonElevationError } from "./codexQueue";
 import { cleanSessionName } from "../settings/sessionNames";
 import { codexConfigFix, encodeClaudeProject, exitNote, launchSpec, samePath } from "./launch";
 import { createMessageLog } from "../server/messageLog";
@@ -162,6 +163,8 @@ interface Runtime {
   pendingTurn?: boolean;
   codexSending?: boolean;
   codexPtySending?: boolean;
+  /** Keep tracking the launched first prompt even if the send request times out before the transcript appears. */
+  codexStartupPrompt?: string;
   /** Follow-ups sent while a round is still running. `seen` is how many times that text was already in the transcript. */
   queued?: QueuedItem[];
   /** The session the process was asked to resume, kept so it can be started again. */
@@ -337,6 +340,8 @@ const CREATE_QUIET_MS = 1_500;
 const FOLLOW_NEW_MS = 6 * 3_600_000;
 /** How long a sent message may stay unseen in the transcript before a finished transcript is believed instead. */
 const ECHO_GRACE_MS = 15_000;
+/** A fresh Codex process can need extra time to start and write its first user message. */
+const CODEX_STARTUP_RECEIPT_MS = 45_000;
 /** How long output may settle before the screen is checked for Claude Code's login menu. */
 const LOGIN_CHECK_MS = 400;
 
@@ -560,7 +565,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     // A running round still accepts a follow-up. The client queues it instead of starting a second reply.
     // A DeepSeek session made in its desktop app can only go on there: the command line refuses its preset.
     const appOnly = runtime.tool === "deepseek" && Boolean(stored?.agentPreset) && !options.deepseekApp?.available();
-    const sendEnabled = runtime.status === "running" && screenReady && !runtime.binding && !appOnly && !runtime.codexSending;
+    const sendEnabled = runtime.status === "running" && screenReady && !runtime.binding && !appOnly &&
+      !runtime.codexSending && !runtime.codexStartupPrompt;
     return {
       id: runtime.id,
       tool: runtime.tool,
@@ -592,7 +598,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   };
 
   const catalog = (): Catalog => {
-    const disk = readCatalog(options.roots);
+    const disk = readCatalog(options.roots, (id) => madeHere("codex", id) && !options.hidden?.has("codex", id));
     const meter = options.claudeUsage?.();
     // A limit already hit (from the transcript) says more than the meter until its window resets.
     if (meter && disk.quotas.claude.level !== "full") disk.quotas = { ...disk.quotas, claude: meter };
@@ -652,13 +658,19 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   /** Options the installed Codex CLI turned out to need, learned from its own error and kept for later launches. */
   let codexOptions: string[] = [];
 
-  const attach = (runtime: Runtime, pty: PtyLike) => {
+  const attach = (runtime: Runtime, pty: PtyLike, initialPrompt?: string) => {
     runtime.pty = pty;
     runtime.ptyStartedAt = Date.now();
     runtime.mirror.replyWith((data) => runtime.pty?.write(data));
+    let skippedUpdate = false;
     pty.onData((data) => {
       runtime.buffer = (runtime.buffer + data).slice(-2_000_000);
-      runtime.mirror.write(data);
+      runtime.mirror.write(data, runtime.tool === "codex" ? () => {
+        if (skippedUpdate || runtime.pty !== pty || !asksForCodexUpdate(runtime.mirror.lines())) return;
+        // Escape selects Skip for this invocation. Enter would select the highlighted update.
+        skippedUpdate = true;
+        pty.write("\u001b");
+      } : undefined);
       for (const socket of runtime.sockets) socket.send(data);
       // Started without the sign-in (it could not be found at that moment): once it can be, start it again with it.
       // The screen copy takes output in a moment later, so it is looked at once the output settles.
@@ -695,7 +707,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         runtime.buffer = "";
         runtime.mirror = createScreenMirror();
         try {
-          attach(runtime, launch(runtime.tool, runtime.cwd, runtime.resume));
+          const prompt = runtime.resume ? undefined : initialPrompt;
+          attach(runtime, launch(runtime.tool, runtime.cwd, runtime.resume, undefined, prompt), prompt);
           return;
         } catch {
           /* fall through: the session is reported as exited with what the first attempt printed */
@@ -975,30 +988,30 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       const standIn = runtime.id;
       const startedAt = Date.now();
       const timer = setInterval(() => {
-        const gone = !runtime.pty || runtime.status !== "running";
-        if (gone || Date.now() - startedAt > FOLLOW_NEW_MS) {
+        if (Date.now() - startedAt > FOLLOW_NEW_MS) {
           clearInterval(timer);
           timers.delete(timer);
           return;
         }
-        const appeared = filesFor(tool).filter((file) => !before.has(file));
         // Another Codex in the same folder can write a session file meanwhile. Only the file that starts with
         // the message sent from here is this one.
-        const sent = runtime.echo;
-        if (!sent) return;
-        const stored = indexSessions(options.roots)[tool].find(
+        const sent = runtime.codexStartupPrompt ?? runtime.echo;
+        const appeared = sent ? new Set(filesFor(tool).filter((file) => !before.has(file))) : undefined;
+        const stored = sent && appeared && indexSessions(options.roots)[tool].find(
           (session) =>
-            (appeared.includes(session.filePath) || (tool === "codex" && isCodexHistoryReference(session.filePath) && !beforeThreads.has(session.id))) &&
+            (appeared.has(session.filePath) || (tool === "codex" && isCodexHistoryReference(session.filePath) && !beforeThreads.has(session.id))) &&
             samePath(session.cwd, workspacePath) &&
             (isCodexHistoryReference(session.filePath) ? readSession(tool, session.filePath)?.messages ?? [] : session.messages)
               .some((message) => message.role === "user" && sameWords(message.text) === sameWords(sent)),
         );
-        if (!stored) return;
+        if (!stored && runtime.pty && runtime.status === "running") return;
         clearInterval(timer);
         timers.delete(timer);
+        if (!stored) return;
         runtime.id = stored.id;
         runtime.filePath = stored.filePath;
         runtime.resume = stored.id;
+        runtime.codexStartupPrompt = undefined;
         if (stored.title) runtime.title = stored.title;
         rememberMade(tool, stored.id, runtime);
         runtimes.set(keyOf(tool, stored.id), runtime);
@@ -1093,6 +1106,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
               await options.queueCodex(runtime.id, runtime.cwd, text);
             } catch (error) {
               console.warn(`[codex] could not queue while another app holds the session: ${error instanceof Error ? error.message : "failed"}`);
+              if (error instanceof CodexDaemonElevationError) throw new ApiError(502, "codex_daemon_elevated");
               throw new ApiError(409, "codex_session_in_use");
             }
             const locked = viewOf(runtime);
@@ -1402,8 +1416,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         } else if (reason === "missing" && tool === "claude") {
           throw new ApiError(502, "desktop_unavailable");
         } else if (tool === "codex") {
-          // The Codex app is closed, the thread is not in it, or the screen is locked: the message goes to a Codex
-          // that MirrorMixCloud runs on the same thread instead. Desktop-only mode starts no Codex of its own.
+          // The fallback depends on whether the screen can accept terminal input.
           if (options.desktopOnly) {
             abandonEarly();
             throw new ApiError(502, reason === "locked" ? "codex_locked" : reason === "missing" ? "codex_unavailable" : "codex_failed");
@@ -1416,10 +1429,14 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
               queued = true;
             } catch (error) {
               console.warn(`[codex] could not queue while the screen is locked: ${error instanceof Error ? error.message : "failed"}`);
+              if (error instanceof CodexDaemonElevationError) {
+                abandonEarly();
+                throw new ApiError(502, "codex_daemon_elevated");
+              }
             }
           }
           if (!queued) {
-            if (desktopHistory || inTurn) {
+            if (reason === "locked" || desktopHistory || inTurn) {
               abandonEarly();
               throw new ApiError(502, reason === "locked" ? "codex_locked" : reason === "missing" ? "codex_unavailable" : "codex_failed");
             }
@@ -1489,13 +1506,44 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     } else if (runtime.pty) {
       // The Codex terminal stops reading keystrokes while the screen is locked. The daemon still accepts a queued message.
       if (runtime.tool === "codex" && (await screenLocked())) {
+        if (!runtime.resume) {
+          // Codex creates a thread when it receives its first prompt. Start with that prompt so no keys
+          // need to reach the locked terminal, then let the new-session watcher bind the saved thread.
+          if (!runtime.pty || runtime.status !== "running" || runtime.codexSending || runtime.pendingTurn) {
+            throw new ApiError(409, "not_idle");
+          }
+          const previous = runtime.pty;
+          const next = launch("codex", runtime.cwd, undefined, undefined, text);
+          runtime.codexSending = true;
+          runtime.codexStartupPrompt = text;
+          runtime.buffer = "";
+          runtime.mirror = createScreenMirror();
+          remember();
+          attach(runtime, next, text);
+          previous.kill();
+          emit(tool, id);
+          try {
+            const deadline = Date.now() + (options.codexReceiptMs ?? CODEX_STARTUP_RECEIPT_MS);
+            while (!runtime.resume) {
+              const left = deadline - Date.now();
+              if (left <= 0) throw new ApiError(502, "codex_delivery_unconfirmed");
+              await pause(Math.min(pollMs, left));
+              if (asksForTrust(runtime.mirror.lines())) throw new ApiError(409, "codex_start_trust");
+              if (!runtime.resume && !runtime.pty) throw new ApiError(502, "codex_failed");
+            }
+            return;
+          } finally {
+            runtime.codexSending = false;
+            emit(tool, id);
+          }
+        }
         if (!options.queueCodex) throw new ApiError(502, "codex_locked");
         try {
           await options.queueCodex(runtime.id, runtime.cwd, text);
         } catch (error) {
           const reason = error instanceof Error ? error.message : "failed";
           console.warn(`[codex] could not queue while the screen is locked: ${reason}`);
-          throw new ApiError(502, "codex_locked");
+          throw new ApiError(502, error instanceof CodexDaemonElevationError ? "codex_daemon_elevated" : "codex_locked");
         }
       } else if (tool === "codex") {
         const terminal = runtime.pty;
@@ -1506,6 +1554,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           // then submit a separate key event once its input loop has consumed the text.
           await pause(200);
           if (runtime.pty !== terminal || runtime.status !== "running") throw new ApiError(409, "not_idle");
+          if (asksForCodexUpdate(runtime.mirror.lines())) throw new ApiError(409, "not_idle");
           terminal.write("\r");
           // Let the terminal mirror render an immediate refusal before accepting the send.
           await pause(200);
@@ -1676,7 +1725,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       const terminal = runtime.pty;
       terminal.write(`\u001b[200~${text}\u001b[201~`);
       await pause(200);
-      if (runtime.pty === terminal) terminal.write("\r");
+      if (runtime.pty !== terminal || asksForCodexUpdate(runtime.mirror.lines())) throw new ApiError(502, failure);
+      terminal.write("\r");
     } else {
       runtime.pty.write(`${text}\r`);
     }

@@ -67,6 +67,8 @@ const ERRORS: Record<string, [string, string]> = {
     "Cursor's command-line agent was not found on this computer. Install cursor-agent, sign in, then send again.",
   ],
   codex_locked: ["电脑锁屏了，这条消息没能交给 Codex 的后台。", "The computer is locked and the message could not be handed to Codex in the background."],
+  codex_daemon_elevated: ["Codex 无法从管理员进程启动后台服务。请用普通权限重启 MirrorMixCloud，再重新发送。", "Codex cannot start its background service from an elevated process. Restart MirrorMixCloud without administrator privileges, then resend the message."],
+  codex_start_trust: ["Codex 需要先确认是否信任这个文件夹。确认后请查看首条消息的发送状态。", "Codex needs you to confirm whether you trust this folder. Check the first message after confirming."],
   codex_unavailable: ["没有在 Codex 桌面窗口里找到这条会话。先在 Codex 里点开它，再从这里发送。", "This conversation was not found in the Codex window. Open it in Codex first, then send from here."],
   codex_failed: ["消息没有从 Codex 桌面窗口发出，请查看桌面端的输入框和提示。", "The message was not sent from the Codex window. Check the input box and messages there."],
   codex_delivery_unconfirmed: [
