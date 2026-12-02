@@ -206,7 +206,11 @@ const supervisor = createSupervisor({
     // than a panel reading taken at the last lock.
     const meter = claudeUsageQuota(usage.meter);
     const liveFiveHour = meter?.label.startsWith("5小时") ? meter : null;
-    return fromStatusLine ?? liveFiveHour ?? desktopUsageQuota(usage) ?? meter;
+    const chosen = fromStatusLine ?? liveFiveHour ?? desktopUsageQuota(usage) ?? meter;
+    // The button names one window at a time. When that is the weekly one, keep it under the 5-hour figure
+    // instead of losing it, the way the status line's seven-day window is kept (see readStatusLineQuota).
+    const weeklyMeter = meter?.label.startsWith("本周") ? meter : null;
+    return chosen && weeklyMeter && chosen !== weeklyMeter && !chosen.weekly ? { ...chosen, weekly: weeklyMeter } : chosen;
   },
   cursorUsage: () => cursorUsageQuota(cursorUsage?.current() ?? null),
   disposeExtra: () => {

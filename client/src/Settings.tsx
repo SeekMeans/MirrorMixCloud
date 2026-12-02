@@ -33,34 +33,18 @@ import { deskName, isMember } from "./role";
  * A tool's limit inside its card: the window (usually 5小时), how much of it is used, and how long until it resets.
  * Ticks on its own, so the countdown moves while the page stays open.
  */
-function CardQuota({ quota }: { quota: ToolQuota | null | undefined }) {
+/** One window of a tool's limit: how much is used, when it comes back, and a bar. */
+function QuotaRow({ quota }: { quota: ToolQuota }) {
   const [now, setNow] = useState(() => Date.now());
-  const resetsAt = quota?.resetsAt ?? null;
+  const resetsAt = quota.resetsAt ?? null;
   useEffect(() => {
     if (resetsAt == null) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, [resetsAt]);
-  if (!quota) {
-    return (
-      <div className="card-quota is-empty">
-        <span className="card-quota-name">{tr("5小时限额", "5h limit")}</span>
-        <span className="card-quota-reset">{tr("暂无数据", "Not known yet")}</span>
-      </div>
-    );
-  }
   const windowName = quota.label.replace(/\s*(\d+%|已满)$/, "") || "5小时";
   const percent = quota.percent == null ? null : Math.max(0, Math.min(100, Math.round(quota.percent)));
-  // Some tools have no limit to read and name the current model instead (Cursor: "Grok 4.7").
-  if (percent == null && !/^(5小时|本周|本月)/.test(windowName)) {
-    return (
-      <div className="card-quota is-empty" title={quota.title}>
-        <span className="card-quota-name">{tr("当前模型", "Current model")}</span>
-        <span className="card-quota-value">{quota.label}</span>
-      </div>
-    );
-  }
   const reset =
     resetsAt != null && resetsAt > now
       ? tr(`${timeUntil(resetsAt, now)}后重置`, `Resets in ${timeUntil(resetsAt, now)}`)
@@ -70,7 +54,7 @@ function CardQuota({ quota }: { quota: ToolQuota | null | undefined }) {
       <div className="card-quota-line">
         {/* The window and when it comes back read as one label, so the card needs no separate reset row. */}
         <span className="card-quota-head">
-          <span className="card-quota-name">{tr(`${windowName}限额`, `${windowName.replace("5小时", "5h").replace("本周", "Weekly")} limit`)}</span>
+          <span className="card-quota-name">{tr(`${windowName}限额`, `${windowName.replace("5小时", "5h").replace("本周", "Weekly").replace("本月", "Monthly")} limit`)}</span>
           <span className="card-quota-sep" aria-hidden="true">/</span>
           <span className="card-quota-reset">{reset}</span>
         </span>
@@ -82,6 +66,37 @@ function CardQuota({ quota }: { quota: ToolQuota | null | undefined }) {
         </span>
       )}
     </div>
+  );
+}
+
+/**
+ * A tool's limit in its settings card: the 5-hour window, and under it the wider window the same plan counts
+ * (Claude's and Codex's weekly), written the same way.
+ */
+export function CardQuota({ quota }: { quota: ToolQuota | null | undefined }) {
+  if (!quota) {
+    return (
+      <div className="card-quota is-empty">
+        <span className="card-quota-name">{tr("5小时限额", "5h limit")}</span>
+        <span className="card-quota-reset">{tr("暂无数据", "Not known yet")}</span>
+      </div>
+    );
+  }
+  const windowName = quota.label.replace(/\s*(\d+%|已满)$/, "") || "5小时";
+  // Some tools have no limit to read and name the current model instead (Cursor: "Grok 4.7").
+  if (quota.percent == null && !/^(5小时|本周|本月)/.test(windowName)) {
+    return (
+      <div className="card-quota is-empty" title={quota.title}>
+        <span className="card-quota-name">{tr("当前模型", "Current model")}</span>
+        <span className="card-quota-value">{quota.label}</span>
+      </div>
+    );
+  }
+  return (
+    <>
+      <QuotaRow quota={quota} />
+      {quota.weekly && <QuotaRow quota={quota.weekly} />}
+    </>
   );
 }
 
