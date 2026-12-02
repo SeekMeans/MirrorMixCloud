@@ -40,9 +40,16 @@ describe("authenticated Codex connection", () => {
     const realNow = Date.now;
     try {
       const creating = supervisor.create("codex", root);
+      expect(supervisor.catalog().codex.flatMap((group) => group.sessions)).toContainEqual(
+        expect.objectContaining({ id: "pending-123", status: "starting" }),
+      );
       output("› Ask Codex to do anything");
       const pending = await creating;
       expect(pending).toMatchObject({ id: "pending-123", status: "running", sendEnabled: true });
+      expect(supervisor.catalog().codex.flatMap((group) => group.sessions)).toContainEqual(
+        expect.objectContaining({ id: pending.id, deletable: true }),
+      );
+      expect(supervisor.open("codex", pending.id).id).toBe(pending.id);
       writeFileSync(path.join(sessions, "unrelated.jsonl"), transcript("unrelated", "someone else's message"));
       await new Promise((resolve) => setTimeout(resolve, 35));
       expect(supervisor.getSession("codex", pending.id).id).toBe(pending.id);
@@ -68,6 +75,10 @@ describe("authenticated Codex connection", () => {
       if (!late) await first;
       await vi.waitFor(() => expect(supervisor.getSession("codex", pending.id).id).toBe("created"));
       expect(supervisor.getSession("codex", "created").messages[0].text).toBe("-first message");
+      expect(supervisor.catalog().codex.flatMap((group) => group.sessions.map((session) => session.id))).toEqual(
+        expect.arrayContaining(["created"]),
+      );
+      expect(supervisor.catalog().codex.flatMap((group) => group.sessions.map((session) => session.id))).not.toContain(pending.id);
       await supervisor.send("codex", pending.id, "second message");
       if (locked) {
         expect(writes).toEqual([]);

@@ -1151,8 +1151,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                       current={session.id === selectedId}
                       loading={session.id === loadingId}
                       onChoose={props.onChoose}
+                      mobile={props.mobile}
                       onEdit={editRow(session)}
-                      onDelete={deleteRow(session)}
+                      onDelete={deleteRow(tool, session)}
                     />
                   </li>
                 ))}

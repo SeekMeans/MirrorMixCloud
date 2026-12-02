@@ -1947,7 +1947,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     // session (it opens one for any session looked at) is closed here first.
     const replying =
       runtime &&
-      (runtime.pendingTurn || runtime.codexSending || runtime.codexPtySending || runtime.codexStartupPrompt ||
+      (runtime.status === "starting" || runtime.pendingTurn || runtime.codexSending || runtime.codexPtySending || runtime.codexStartupPrompt ||
         runtime.stop ||
         (runtime.pty && runtime.status === "running" && viewOf(runtime).messages.some((message) => message.role === "turn" && !message.endedAt)));
     if (replying) throw new ApiError(409, "session_running");
