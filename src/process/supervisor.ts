@@ -13,6 +13,7 @@ import { settleBeforeProcess } from "../transcript/claude";
 import { createScreenMirror, type ScreenMirror } from "../transcript/mirror";
 import { asksForLogin, asksForTrust, trustKeys } from "../transcript/screen";
 import { isOccupied, type ProcessInfo } from "./occupancy";
+import { desktopAppPids } from "../settings/toolSettings";
 import type { DeepseekRun, DeepseekRunResult } from "./deepseekAgent";
 import { DeepseekAppError, type DeepseekApp } from "./deepseekApp";
 import { deepseekSessionFile } from "../catalog/readCatalog";
@@ -20,6 +21,7 @@ import { appendDesktopStream, type WindowPrompt } from "./desktopComposer";
 import { injectClaudeInbox, type ClaudeInbox } from "./claudeInbox";
 import { cleanSessionName } from "../settings/sessionNames";
 import { codexConfigFix, encodeClaudeProject, exitNote, launchSpec, samePath } from "./launch";
+import { createMessageLog } from "../server/messageLog";
 
 /** The latest call in the open round that waits on the person and has no answer yet. */
 export function pendingAsk(messages: TranscriptMessage[]): NonNullable<TranscriptMessage["ask"]> | undefined {
@@ -150,6 +152,8 @@ interface Runtime {
   /** Cursor has no terminal. Sending starts one background run and the page reads the transcript file. */
   headless?: boolean;
   stop?: () => void;
+  /** Bumped for each Cursor/DeepSeek command-line run so a killed process cannot clear the next message. */
+  cliRunId?: number;
   echo?: string;
   /** When the echoed message was sent, so the web can start the round's clock before the transcript catches up. */
   echoAt?: string;
@@ -193,6 +197,7 @@ export interface TerminalSocket {
 }
 
 export interface SupervisorOptions {
+  messageLogDir?: string;
   spawn: SpawnFn;
   bins: ToolBins;
   roots: CatalogRoots;
@@ -391,6 +396,12 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     return stored && isCodexHistoryReference(stored.filePath) ? readSession(tool, stored.filePath) ?? undefined : stored;
   };
 
+  const messageLog = options.messageLogDir && createMessageLog(options.messageLogDir, (tool, id) => {
+    const runtime = runtimeFor(tool, id);
+    const stored = runtime?.filePath ? readSession(tool, runtime.filePath, options.roots.cursorStateDb) : undefined;
+    return stored ?? findStored(tool, runtime?.id ?? id);
+  }, sameWords);
+
   const workspaceKnown = (tool: ToolId, workspacePath: string) =>
     indexSessions(options.roots)[tool].some((session) => samePath(session.cwd, workspacePath)) ||
     // A project the tool lists with no sessions yet is still somewhere a session can be started.
@@ -506,7 +517,10 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         Date.parse(stored.updatedAt) > sentAt;
       const unconfirmedCodex = runtime.tool === "codex" && !runtime.codexSending && echoed < 0 &&
         sentAt > 0 && Date.now() - sentAt > ECHO_GRACE_MS;
-      if (answered || stopped || finished || lost || unconfirmedCodex) {
+      // A Cursor/DeepSeek command-line reply keeps its own process; the chat file can look idle before that process
+      // exits, so the pending markers stay until `stop` is cleared.
+      const cliReplying = Boolean(runtime.takenOver && runtime.stop);
+      if ((answered || stopped || finished || lost || unconfirmedCodex) && !cliReplying) {
         runtime.echo = undefined;
         runtime.pendingTurn = false;
       } else if (echoed < 0) {
@@ -524,10 +538,21 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       ? runtime.queued?.filter((item) => now - (item.at ?? 0) <= ECHO_GRACE_MS) : runtime.queued;
     const queued = reconcileQueue(pendingQueue ?? [], clientQueue, userTexts, now);
     runtime.queued = queued.length ? queued : undefined;
-    const shown = withRound(appendDesktopStream(messages, live), running, runtime.tool !== "codex" && runtime.pendingTurn ? runtime.echoAt : undefined);
-    const withQueue = queued.length
-      ? [...shown, ...queued.map((item, index) => ({ id: `queued-${index}`, role: "user" as const, text: item.text }))]
-      : shown;
+    // Cursor and DeepSeek reply in a separate command line: keep a live turn for Stop / “responding” while it runs,
+    // even when the stored chat already marked its own round complete.
+    const cliReplying = Boolean(runtime.takenOver && runtime.stop);
+    // Follow-ups sit after the message in flight and before the round clock — never below “responding”.
+    const body = appendDesktopStream(messages, live);
+    const withFollowUps = queued.length
+      ? [...body, ...queued.map((item, index) => ({ id: `queued-${index}`, role: "user" as const, text: item.text }))]
+      : body;
+    const shown = withRound(
+      withFollowUps,
+      // withRound prefers `running` over a pending turn; while our CLI owns the reply, force the pending marker.
+      cliReplying ? undefined : running,
+      cliReplying || (runtime.pendingTurn && !runtime.codexSending) ? (runtime.echoAt ?? new Date().toISOString()) : undefined,
+    );
+    const withQueue = shown;
     const turnComplete = (stored?.turnComplete ?? runtime.status !== "running") && !runtime.pendingTurn && !live.trim();
     const trusting = Boolean(runtime.pty) && asksForTrust(runtime.mirror.lines());
     const screenReady = runtime.inbox || runtime.headless ? true : runtime.mirror.allowsInput() && !trusting;
@@ -590,10 +615,9 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
             session.working && runtime?.pty && runtime.filePath
               ? currentRound(runtime, readSession(runtime.tool, runtime.filePath, options.roots.cursorStateDb))?.turnComplete === true
               : false;
-          const asking =
-            session.asking ||
-            (runtime && (session.working || runtime.pendingTurn) ? Boolean(promptFor(runtime, null, true)) : false);
-          const activity = shownActivity(stale ? { ...session, working: false } : session, tool !== "codex" && Boolean(runtime?.pendingTurn), live.trim().length > 0);
+          const prompt = runtime && (session.working || runtime.pendingTurn) ? promptFor(runtime, null, true) : undefined;
+          const asking = session.asking || Boolean(prompt && prompt.id !== "codex-session-lock");
+          const activity = shownActivity(stale ? { ...session, working: false } : session, Boolean(runtime?.pendingTurn && !runtime.codexSending), live.trim().length > 0);
           return {
             ...session,
             title: nameOf(tool, session.id, runtime) || session.title || runtime?.title || "",
@@ -698,6 +722,15 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     return pty;
   };
 
+  /**
+   * A command line of the person's own is holding this session, so resuming it here would write into the same
+   * transcript twice. A session the tool's own app runs does not count: MirrorMixCloud takes those over.
+   */
+  const heldElsewhere = (id: string, ours: number[]) => {
+    const processes = options.listProcesses();
+    return isOccupied(id, processes, ours, desktopAppPids(processes));
+  };
+
   const externalInbox = (tool: ToolId, id: string) =>
     tool === "claude" && !options.desktopOnly ? options.findClaudeInbox?.(id, ownedPids()) ?? null : null;
 
@@ -773,8 +806,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     if (options.desktopOnly) return getSession(tool, id);
     const existing = runtimeFor(tool, id);
     if (existing?.status === "running" && existing.pty) return viewOf(existing);
-    const occupied = isOccupied(id, options.listProcesses(), ownedPids());
-    if (occupied) throw new ApiError(409, "occupied");
+    if (heldElsewhere(id, ownedPids())) throw new ApiError(409, "occupied");
     const pty = launch(tool, stored.cwd, id);
     const runtime: Runtime = {
       id,
@@ -1040,6 +1072,42 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       followTool(tool, id, { cwd: runtime.cwd, title: runtime.title, filePath: runtime.filePath ?? "" }, inbox);
       runtime = runtimeFor(tool, id);
     }
+    // Codex keeps a single writer per thread. When its desktop app (or another CLI) holds it, resume shows a
+    // lock card: press R once in case the owner just left, and if the card stays, hand the text to the local
+    // daemon instead — the interactive TUI cannot type, but queue still reaches the same thread.
+    if (tool === "codex" && runtime?.pty && !runtime.codexSending) {
+      const terminal = runtime.pty;
+      const retry = screenAnswerKeys(runtime.mirror.lines(), "codex-session-lock", "retry");
+      if (retry) {
+        runtime.codexSending = true;
+        try {
+          terminal.write(retry);
+          for (let waited = 0; waited < 2_000 && runtime.pty === terminal && !runtime.mirror.allowsInput(); waited += 100) {
+            await pause(100);
+          }
+          if (screenAnswerKeys(runtime.mirror.lines(), "codex-session-lock", "retry")) {
+            if (!options.queueCodex) throw new ApiError(409, "codex_session_in_use");
+            try {
+              await options.queueCodex(runtime.id, runtime.cwd, text);
+            } catch (error) {
+              console.warn(`[codex] could not queue while another app holds the session: ${error instanceof Error ? error.message : "failed"}`);
+              throw new ApiError(409, "codex_session_in_use");
+            }
+            const locked = viewOf(runtime);
+            runtime.echo = text;
+            runtime.echoSeen = locked.messages.filter(
+              (message) => message.role === "user" && message.id !== "pending-user" && sameWords(message.text) === sameWords(text),
+            ).length;
+            runtime.echoAt = new Date().toISOString();
+            runtime.pendingTurn = true;
+            emit(tool, id);
+            return;
+          }
+        } finally {
+          runtime.codexSending = false;
+        }
+      }
+    }
     const current = runtime ? viewOf(runtime) : null;
     if (!runtime || !current?.sendEnabled) throw new ApiError(409, "not_idle");
     const inTurn = Boolean(current.messages.some((message) => message.role === "turn" && !message.endedAt));
@@ -1077,10 +1145,14 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     /**
      * Runs the reply with Cursor's command-line agent. A run that fails at once (not signed in, say) is reported to
      * the page instead of letting the message vanish; one still going after a few seconds is treated as started.
+     * Follow-ups are queued rather than killing the active run (that used to wipe the next message's echo).
      */
     const startCursorReply = async (target: Runtime, reply: string) => {
       if (!options.startCursor) return false;
-      target.stop?.();
+      const runId = (target.cliRunId = (target.cliRunId ?? 0) + 1);
+      const previous = target.stop;
+      target.stop = undefined;
+      previous?.();
       target.takenOver = true;
       let settle: (result: { code: number; output: string } | null) => void = () => {};
       const early = new Promise<{ code: number; output: string } | null>((resolve) => {
@@ -1088,15 +1160,34 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       });
       const wait = setTimeout(() => settle(null), options.cursorStartWaitMs ?? CURSOR_EARLY_EXIT_MS);
       const run = options.startCursor(target.id, target.cwd, reply, (code, output = "") => {
+        if (target.cliRunId !== runId) return;
         clearTimeout(wait);
         settle({ code, output });
         if (target.stop === run.kill) target.stop = undefined;
         if (code !== 0) {
-          target.echo = undefined;
+          target.takenOver = false;
           target.pendingTurn = false;
+          // Keep echo when send already returned: the draft is gone from the box, so the words must stay in the chat.
           console.warn(`[cursor agent] reply failed (exit ${code}): ${output.trim().slice(-400)}`);
+          emit(tool, id);
+          return;
         }
+        target.takenOver = false;
+        target.echo = undefined;
+        target.pendingTurn = false;
         emit(tool, id);
+        const next = target.queued?.[0];
+        if (!next || !options.startCursor) return;
+        target.queued = target.queued!.slice(1);
+        if (!target.queued.length) target.queued = undefined;
+        target.echo = next.text;
+        target.echoSeen = next.seen;
+        target.echoAt = new Date().toISOString();
+        target.pendingTurn = true;
+        emit(tool, id);
+        void startCursorReply(target, next.text).catch((error) => {
+          console.warn(`[cursor agent] queued reply failed: ${error instanceof Error ? error.message : "failed"}`);
+        });
       });
       target.stop = run.kill;
       emit(tool, id);
@@ -1205,6 +1296,13 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     if (runtime.headless) {
       // Without the window transport (MirrorMixCloud wires none) the reply runs in Cursor's command-line agent.
       if (!options.submitCursor) {
+        // A second send while the agent is still running used to kill that run and wipe the new echo; queue instead.
+        if (runtime.takenOver && runtime.stop) {
+          const seen = viewOf(runtime).messages.filter((message) => message.role === "user" && message.text === text).length;
+          runtime.queued = [...(runtime.queued ?? []), { text, seen, at: Date.now() }];
+          emit(tool, id);
+          return;
+        }
         remember();
         emit(tool, id);
         if (await startCursorReply(runtime, text)) return;
@@ -1722,7 +1820,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     const stored = findStored(tool, id);
     if (!stored) throw new ApiError(404, "unknown_session");
     // Cursor and DeepSeek replies run as separate processes per message; none of them holds the session.
-    const occupied = tool !== "cursor" && tool !== "deepseek" && isOccupied(id, options.listProcesses(), ownedPids());
+    const occupied = tool !== "cursor" && tool !== "deepseek" && heldElsewhere(id, ownedPids());
     const readOnlyReason = tool === "deepseek"
       ? (stored.agentPreset && !options.deepseekApp?.available() ? "deepseek_app_session" : undefined)
       : options.desktopOnly && tool !== "cursor" && !desktopRow(tool, id)
@@ -1788,7 +1886,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     }
     // The process just closed may still be on the process list for a moment; it is ours, not another program's.
     const ours = closing ? [...ownedPids(), closing.pid] : ownedPids();
-    if (tool !== "cursor" && tool !== "deepseek" && isOccupied(id, options.listProcesses(), ours)) throw new ApiError(409, "occupied");
+    if (tool !== "cursor" && tool !== "deepseek" && heldElsewhere(id, ours)) throw new ApiError(409, "occupied");
     const forget = () => {
       for (const [key, held] of runtimes) if (held === runtime || key === keyOf(tool, id)) runtimes.delete(key);
       emit(tool, id);
@@ -1870,14 +1968,17 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     open,
     create,
     close,
-    send,
-    sendNow,
+    send: messageLog ? (tool, id, text, sendOptions) =>
+      messageLog.send(tool, id, text, "send", () => send(tool, id, text, sendOptions)) : send,
+    sendNow: messageLog ? (tool, id, text) =>
+      messageLog.send(tool, id, text, "send-now", () => sendNow(tool, id, text)) : sendNow,
     interrupt,
     answer,
     answerPrompt,
     connectTerminal,
     subscribe,
     dispose() {
+      if (messageLog) messageLog.dispose();
       for (const timer of timers) {
         clearInterval(timer);
         clearTimeout(timer);

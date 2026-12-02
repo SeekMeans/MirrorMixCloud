@@ -2151,9 +2151,9 @@ body.is-resizing-x iframe { pointer-events: none; }
 
 .tool-list li + li { border-top: 1px solid var(--line-soft); }
 
-.tool-text { flex: 1; min-width: 0; display: grid; }
+/* The name and whether a command line was found read as one line, and wrap together in a narrow card. */
+.tool-text { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; }
 .tool-text strong { font-size: 14px; font-weight: 600; }
-.tool-text span { color: var(--faint); font-size: 12.5px; }
 
 .link-state {
   flex: none;
@@ -5544,9 +5544,14 @@ button.pref-row:active { background: var(--rail); }
 .usage-table tr.is-idle td, .usage-table tr.is-idle th { color: var(--muted); }
 .usage-table tfoot th, .usage-table tfoot td { font-weight: 600; border-bottom: 0; }
 
-/* A tool's limit inside its settings card: window, share used, a bar, and the time until it resets. */
+/* A tool's limit inside its settings card: the window and when it resets, the share used, and a bar. */
 .card-quota { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line-soft); font-size: 12px; }
-.card-quota-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.card-quota-line { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; }
+/* "5小时限额 / 3 小时后重置" is one label; in a narrow card the reset wraps under it, the used figure stays apart. */
+.card-quota-head { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; gap: 3px 5px; }
+.card-quota-sep { color: var(--faint); }
+/* Narrow cards wrap the used figure onto its own line; it stays on the right there too. */
+.card-quota-line .card-quota-value { margin-left: auto; }
 .card-quota-name { color: var(--muted); }
 .card-quota-value { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); }
 .card-quota-bar { display: block; height: 4px; border-radius: 2px; background: var(--line-soft); overflow: hidden; }

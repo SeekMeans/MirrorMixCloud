@@ -278,6 +278,56 @@ interface OwnerGroup<T> {
   items: T[];
 }
 
+/** One pinned folder: its sessions, whatever tool each belongs to. */
+export interface PinnedFolder {
+  path: string;
+  label?: string;
+  owner?: { slug: string; name: string };
+  rows: Array<{ tool: ToolId; session: SessionSummary }>;
+}
+
+/**
+ * The pinned sessions, grouped by the folder each works in. Sessions of different tools in one folder share it,
+ * and a pin whose session is gone is skipped. Folders are ordered by the session that moved last — the one the
+ * person most likely wants — and so are the sessions inside each one; the order they were pinned in does not
+ * decide anything.
+ */
+export function pinnedFolders(catalog: Catalog | null, tools: ToolId[], pinned: string[]): PinnedFolder[] {
+  if (!catalog) return [];
+  const byKey = new Map<string, { session: SessionSummary; path: string; label?: string; owner?: { slug: string; name: string } }>();
+  for (const item of tools) {
+    for (const group of catalog[item] ?? []) {
+      for (const session of group.sessions) {
+        const key = `${item}:${session.id}`;
+        if (!byKey.has(key))
+          byKey.set(key, {
+            session,
+            path: group.path,
+            label: group.label ?? (group.memberPath !== undefined ? groupName(group) : group.projectName),
+            owner: group.owner,
+          });
+      }
+    }
+  }
+  const folders = new Map<string, PinnedFolder>();
+  for (const key of pinned) {
+    const found = byKey.get(key);
+    if (!found) continue;
+    const folderKey = found.path.replace(/[\\/]+$/, "").toLowerCase();
+    let folder = folders.get(folderKey);
+    if (!folder) {
+      folder = { path: found.path, label: found.label, owner: found.owner, rows: [] };
+      folders.set(folderKey, folder);
+    }
+    folder.rows.push({ tool: key.slice(0, key.indexOf(":")) as ToolId, session: found.session });
+  }
+  // The times are ISO strings, so comparing them as text is comparing the moments.
+  const newest = (folder: PinnedFolder) => folder.rows.reduce((latest, row) => (row.session.updatedAt > latest ? row.session.updatedAt : latest), "");
+  const list = [...folders.values()];
+  for (const folder of list) folder.rows.sort((left, right) => (left.session.updatedAt < right.session.updatedAt ? 1 : -1));
+  return list.sort((left, right) => (newest(left) < newest(right) ? 1 : -1));
+}
+
 /**
  * Splits rows by the user whose folder they work in. What belongs to nobody — this PC's own projects — comes
  * first; the users follow by name. Used by 工作台 and 钉住, which otherwise mix every user together.
@@ -415,54 +465,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
   }, [catalog, usableTools, finished]);
   const busyCount = busy.reduce((total, group) => total + group.rows.length, 0);
 
-  // Pinned here, grouped by the folder each session works in, in the order they were pinned (a folder comes where
-  // its first pin does). Sessions of different tools in one folder share it. A pin whose session is gone is skipped.
+  // Pinned here, grouped by the folder each session works in, newest first (see pinnedFolders).
   const { pinned } = props;
-  const myPins = useMemo(() => {
-    if (!catalog) return [];
-    const byKey = new Map<
-      string,
-      { session: SessionSummary; path: string; label?: string; owner?: { slug: string; name: string } }
-    >();
-    for (const item of usableTools) {
-      for (const group of catalog[item] ?? []) {
-        for (const session of group.sessions) {
-          const key = `${item}:${session.id}`;
-          if (!byKey.has(key))
-            byKey.set(key, {
-              session,
-              path: group.path,
-              label: group.label ?? (group.memberPath !== undefined ? groupName(group) : group.projectName),
-              owner: group.owner,
-            });
-        }
-      }
-    }
-    const folders = new Map<
-      string,
-      {
-        path: string;
-        label?: string;
-        owner?: { slug: string; name: string };
-        rows: { tool: ToolId; session: SessionSummary }[];
-      }
-    >();
-    for (const key of pinned) {
-      const found = byKey.get(key);
-      if (!found) continue;
-      const folderKey = found.path.replace(/[\\/]+$/, "").toLowerCase();
-      let folder = folders.get(folderKey);
-      if (!folder) {
-        folder = { path: found.path, label: found.label, owner: found.owner, rows: [] };
-        folders.set(folderKey, folder);
-      }
-      folder.rows.push({
-        tool: key.slice(0, key.indexOf(":")) as ToolId,
-        session: found.session,
-      });
-    }
-    return [...folders.values()];
-  }, [catalog, usableTools, pinned]);
+  const myPins = useMemo(() => pinnedFolders(catalog, usableTools, pinned), [catalog, usableTools, pinned]);
 
   const liveCount = busy.reduce(
     (total, group) => total + group.rows.filter((entry) => !entry.done).length,
@@ -749,7 +754,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                 disabled={off}
                 title={
                   off
-                    ? tr(`${toolName[item]} 的客户端没有在本机开启`, `${toolName[item]}'s app is not open on this computer`)
+                    ? tr(`没找到 ${toolName[item]} 的命令行`, `${toolName[item]}'s command line was not found`)
                     : used != null
                       ? quota?.title
                       : toolName[item]
@@ -962,7 +967,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                       disabled={off}
                       title={
                         off
-                          ? tr(`${toolName[item]} 的客户端没有在本机开启`, `${toolName[item]}'s app is not open on this computer`)
+                          ? tr(`没找到 ${toolName[item]} 的命令行`, `${toolName[item]}'s command line was not found`)
                           : used != null
                             ? quota?.title
                             : toolName[item]
@@ -1010,7 +1015,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
           )}
           {down && (
             <p className="rail-note is-warning">
-              {tr(`${toolName[tool]} 的客户端没有在本机开启。打开它之后，这里会自动恢复。`, `${toolName[tool]}'s app is not open on this computer. This recovers once you open it.`)}
+              {tr(`这台电脑上没找到 ${toolName[tool]} 的命令行。装好并登录后（见帮助），这里会自动恢复。`, `${toolName[tool]}'s command line was not found on this computer. Install and sign in to it (see Help) and this recovers by itself.`)}
             </p>
           )}
           {running && !offline && !unchosen && catalog === null && (
@@ -1031,7 +1036,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             catalog &&
             usableTools.length === 0 && (
               <p className="rail-note is-warning">
-                {tr("选中的 AI 工具都没有在本机开启。打开其中一个，这里会自动恢复。", "None of the chosen AI tools is open on this computer. Open one and this recovers by itself.")}
+                {tr("选中的 AI 工具都没找到命令行。按帮助里的说明装好并登录，这里会自动恢复。", "No command line was found for any of the chosen AI tools. Install and sign in to one as Help describes, and this recovers by itself.")}
               </p>
             )}
           {running && props.mobile && !offline && props.today}

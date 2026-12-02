@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { ParsedSession, TranscriptMessage } from "../shared/types";
@@ -8,7 +8,7 @@ import { codexDesktopState, type CodexThreadMetadata } from "./codexDesktop";
 
 const PREFIX = "codex-history:";
 interface Turn { thread_id: string; turn_id: string; status: string; started_at: number | null; completed_at: number | null }
-interface Item { turn_id: string; item_id: string; item_json: string }
+interface Item { turn_id: string; item_id: string; created_at_ms: number | null; item_json: string }
 interface HistoryDb {
   prepare(sql: string): { all(...args: string[]): unknown[] };
   exec(sql: string): void;
@@ -35,18 +35,13 @@ function database(sessionsDir: string): string | null {
 const statusCache = new Map<string, { signature: string; turns: Map<string, Turn> }>();
 const contentCache = new Map<string, { signature: string; session: ParsedSession }>();
 const CONTENT_CACHE_LIMIT = 24;
-// Mirrors the threshold Claude uses in settleAbandoned: an inProgress turn whose database has not
-// been touched in 10 minutes is treated as complete so the UI stops showing a working spinner.
-const ABANDONED_IDLE_MS = 10 * 60_000;
 export const isCodexHistoryReference = (file: string) => file.startsWith(PREFIX);
 
-/** The catalog reads only metadata and the latest turn, never every chat body. */
+/** Only in-progress threads need a history read to check for a final reply. */
 export function listCodexSqliteSessions(sessionsDir: string, threads: Map<string, CodexThreadMetadata>): Array<ParsedSession & { filePath: string }> {
   const file = database(sessionsDir);
   if (!file) return [];
   const stamp = signature(file);
-  let dbIdle = false;
-  try { dbIdle = Date.now() - statSync(file).mtimeMs > ABANDONED_IDLE_MS; } catch {}
   let hit = statusCache.get(file);
   if (hit?.signature !== stamp) {
     let db: HistoryDb | undefined;
@@ -63,8 +58,11 @@ export function listCodexSqliteSessions(sessionsDir: string, threads: Map<string
   return [...threads.values()].flatMap(thread => {
     const turn = hit!.turns.get(thread.id);
     if (thread.historyMode !== "paginated" || !turn) return [];
-    return [{ ...thread, messages: [], turnComplete: turn.status !== "inProgress" || dbIdle,
-      filePath: `${PREFIX}${encodeURIComponent(file)}:${thread.id}` }];
+    const filePath = `${PREFIX}${encodeURIComponent(file)}:${thread.id}`;
+    // A live Windows SQLite writer can leave both file timestamps unchanged.
+    const turnComplete = turn.status !== "inProgress" || turn.completed_at != null ||
+      readCodexSqliteSession(filePath)?.turnComplete === true;
+    return [{ ...thread, messages: [], turnComplete, filePath }];
   });
 }
 
@@ -135,12 +133,17 @@ export function readCodexSqliteSession(reference: string): ParsedSession | null 
     db = open(file);
     db.exec("BEGIN");
     const turns = db.prepare("select thread_id, turn_id, status, started_at, completed_at from thread_turns where thread_id = ? order by rollout_ordinal").all(id) as Turn[];
-    const items = db.prepare("select turn_id, item_id, item_json from thread_items where thread_id = ? order by rollout_ordinal, created_at_ms, item_id").all(id) as Item[];
+    const items = db.prepare("select turn_id, item_id, created_at_ms, item_json from thread_items where thread_id = ? order by rollout_ordinal, created_at_ms, item_id").all(id) as Item[];
     db.exec("COMMIT");
     const byTurn = new Map<string, TranscriptMessage[]>();
+    const finalReplies = new Map<string, number>();
     for (const row of items) {
       try {
-        const messages = messagesOf(JSON.parse(row.item_json), `sql:${row.turn_id}:${row.item_id}`, thread.cwd);
+        const item = JSON.parse(row.item_json);
+        const messages = messagesOf(item, `sql:${row.turn_id}:${row.item_id}`, thread.cwd);
+        if (item.type === "agentMessage" && item.phase === "final_answer" && messages.length && row.created_at_ms != null) {
+          finalReplies.set(row.turn_id, row.created_at_ms / 1000);
+        }
         const held = byTurn.get(row.turn_id) ?? [];
         held.push(...messages);
         byTurn.set(row.turn_id, held);
@@ -153,7 +156,7 @@ export function readCodexSqliteSession(reference: string): ParsedSession | null 
       byTurn.delete(turn.turn_id);
       if (turn.status === "interrupted") interruptedAt = messages.length;
       const next = turns[index + 1];
-      const endedAt = turn.completed_at ?? next?.started_at;
+      const endedAt = turn.completed_at ?? finalReplies.get(turn.turn_id) ?? next?.started_at;
       if (turn.started_at != null) messages.push({ id: `sql:turn:${turn.turn_id}`, role: "turn", text: "",
         startedAt: new Date(turn.started_at * 1000).toISOString(),
         ...(endedAt != null ? { endedAt: new Date(endedAt * 1000).toISOString() } :
@@ -161,8 +164,10 @@ export function readCodexSqliteSession(reference: string): ParsedSession | null 
       });
     }
     for (const remaining of byTurn.values()) messages.push(...remaining);
+    const lastTurn = turns.at(-1);
     const session: ParsedSession = { ...thread, title: desktop?.names.get(id) || thread.title, messages,
-      turnComplete: turns.at(-1)?.status !== "inProgress", ...(interruptedAt !== undefined ? { interruptedAt } : {}) };
+      turnComplete: lastTurn?.status !== "inProgress" || lastTurn.completed_at != null || finalReplies.has(lastTurn.turn_id),
+      ...(interruptedAt !== undefined ? { interruptedAt } : {}) };
     contentCache.set(reference, { signature: stamp, session });
     if (contentCache.size > CONTENT_CACHE_LIMIT) {
       const oldest = contentCache.keys().next();

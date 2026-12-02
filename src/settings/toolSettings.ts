@@ -20,10 +20,28 @@ const APP_PATTERNS: Record<ToolId, RegExp[]> = {
 };
 
 export interface ToolStatus {
-  /** The tool's desktop app is open on this machine. */
+  /**
+   * The tool can be used from here. MirrorMixCloud talks to every tool through its command line, so this is
+   * whether that command line was found on this PC — not whether the tool's desktop app happens to be open.
+   */
   running: boolean;
 }
 
+/**
+ * Every process that belongs to a tool's own desktop app, its helper processes included. A session the app is
+ * running is a child of one of these, which is how it is told apart from a command line the person opened
+ * themselves (see isOccupied).
+ */
+export function desktopAppPids(processes: ProcessInfo[]): number[] {
+  const pids: number[] = [];
+  for (const { pid, commandLine, name, windowTitle } of processes) {
+    if (name?.toLowerCase() === "claude.exe" && windowTitle === "Claude") pids.push(pid);
+    else if (commandLine && ALL_TOOLS.some((tool) => APP_PATTERNS[tool].some((pattern) => pattern.test(commandLine)))) pids.push(pid);
+  }
+  return pids;
+}
+
+/** Whose desktop app is open on this machine. Used for reading the apps' own meters, not for who may be used. */
 export function detectTools(processes: ProcessInfo[]): Record<ToolId, ToolStatus> {
   const status = { claude: { running: false }, codex: { running: false }, cursor: { running: false }, deepseek: { running: false } };
   for (const { commandLine, name, windowTitle } of processes) {
@@ -86,7 +104,11 @@ function cleanPlugins(value: unknown): string[] | null {
   return [...new Set(value.filter((id): id is string => typeof id === "string" && known.has(id)))];
 }
 
-export function createSettingsStore(file: string, listProcesses: () => ProcessInfo[]): SettingsStore {
+/**
+ * `ready` says which tools can be used from here (their command line was found). Without it the tools' apps
+ * stand in, as they did before every transport went through the CLI.
+ */
+export function createSettingsStore(file: string, listProcesses: () => ProcessInfo[], ready?: () => Record<ToolId, boolean>): SettingsStore {
   const read = (): ToolSettings => {
     try {
       const data = JSON.parse(readFileSync(file, "utf8")) as { tools?: unknown; pinned?: unknown; language?: unknown };
@@ -97,7 +119,11 @@ export function createSettingsStore(file: string, listProcesses: () => ProcessIn
     }
     return { tools: [...ALL_TOOLS], pinned: [], language: undefined };
   };
-  const status = () => detectTools(listProcesses());
+  const status = (): Record<ToolId, ToolStatus> => {
+    if (!ready) return detectTools(listProcesses());
+    const found = ready();
+    return Object.fromEntries(ALL_TOOLS.map((tool) => [tool, { running: Boolean(found[tool]) }])) as Record<ToolId, ToolStatus>;
+  };
   const pluginFile = path.join(path.dirname(file), "plugins.json");
   const plugins = (): string[] => {
     try {

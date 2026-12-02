@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -39,6 +39,38 @@ function fixture(withProjectList = true) {
 }
 
 describe("Codex paginated SQLite history", () => {
+  it("shows an active turn in the catalog even when SQLite file timestamps are old", () => {
+    const f = fixture();
+    try {
+      f.thread("chat");
+      f.history.prepare("UPDATE thread_turns SET status='inProgress', completed_at=NULL").run();
+      f.item("chat", { type: "agentMessage", text: "Working", phase: "commentary" });
+      const old = new Date(Date.now() - 30 * 60_000);
+      const database = path.join(f.home, "thread_history_1.sqlite");
+      utimesSync(database, old, old);
+      utimesSync(database + "-wal", old, old);
+      const ref = indexSessions(f.roots).codex[0].filePath;
+      expect(readSession("codex", ref)?.turnComplete).toBe(false);
+      expect(readCatalog(f.roots).codex[0].sessions[0].working).toBe(true);
+    } finally { f.close(); }
+  });
+
+  it("closes the turn on a stored final reply even if its status row still says in progress", () => {
+    const f = fixture();
+    try {
+      f.thread("chat");
+      f.history.prepare("UPDATE thread_turns SET status='inProgress', completed_at=NULL").run();
+      f.item("chat", { type: "agentMessage", text: "Looking into it", phase: "commentary" });
+      const ref = indexSessions(f.roots).codex[0].filePath;
+      expect(readSession("codex", ref)?.turnComplete).toBe(false);
+      f.item("chat", { type: "agentMessage", text: "Done", phase: "final_answer" });
+      const finished = readSession("codex", ref)!;
+      expect(finished.turnComplete).toBe(true);
+      expect(finished.messages.at(-1)).toMatchObject({ role: "turn", endedAt: expect.any(String) });
+      expect(readCatalog(f.roots).codex[0].sessions[0].working).toBe(false);
+    } finally { f.close(); }
+  });
+
   it("does not start a second writer if the paginated desktop thread cannot be opened", async () => {
     const f = fixture();
     f.thread("chat");

@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { readScreenPrompt, screenAnswerKeys } from "../src/transcript/screenPrompt";
 
+it("offers Codex retry only while its session lock card is visible", () => {
+  const lock = [
+    "■ This conversation is read-only or unavailable; no operation was sent.",
+    "  🔒   This conversation is open in another app          r to retry",
+    "      Close it there and press R to continue here.",
+  ];
+  const prompt = readScreenPrompt(lock)!;
+  expect(prompt.options).toEqual([{ id: "retry", label: "Retry" }]);
+  expect(screenAnswerKeys(lock, prompt.id, "retry")).toBe("r");
+  expect(screenAnswerKeys(["›"], prompt.id, "retry")).toBeNull();
+});
+
 const claudeBash = [
   "● I'll run the tests.",
   "",

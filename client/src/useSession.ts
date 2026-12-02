@@ -154,7 +154,12 @@ export function useSession(): SessionHandle {
       });
       if (!options?.open) return;
       api.open(tool, id).then(
-        (view) => update(key, (current) => ({ ...applyFrame(current, view, atBottom.current), opening: false })),
+        (view) => update(key, (current) => {
+          // A live frame can report readiness before the older open response reaches the browser.
+          const alreadyReady = current.link === "live" && current.meta?.status === "running" && current.meta.sendEnabled;
+          const next = alreadyReady ? current : applyFrame(current, view, atBottom.current);
+          return { ...next, opening: false };
+        }),
         (error: { code?: string }) =>
           update(key, (current) => ({ ...current, opening: false, openError: error.code ?? "failed" })),
       );

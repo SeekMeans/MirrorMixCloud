@@ -108,14 +108,20 @@ export function projectCliPath(appRoot: string, name: string): string | null {
  * Where the Claude Code and Codex CLIs are. One that is not installed is left empty: MirrorMixCloud still runs, follows
  * the desktop apps and Cursor, and says so only when that CLI would have to be started.
  */
-export function resolveBins(where: (name: string) => string | null, nodeExe: string, readHelp?: (file: string) => string): ToolBins {
-  const claudeShim = where("claude");
-  const codexShim = where("codex");
-  const claudeExe = !claudeShim
-    ? ""
-    : claudeShim.toLowerCase().endsWith("claude.exe")
-      ? claudeShim
-      : packageBin(claudeShim, "@anthropic-ai", "claude-code", "bin", "claude.exe");
+export function resolveBins(
+  where: (name: string) => string | string[] | null,
+  nodeExe: string,
+  readHelp?: (file: string) => string,
+  fileExists: (file: string) => boolean = () => true,
+): ToolBins {
+  const candidates = (name: string) => {
+    const result = where(name);
+    return typeof result === "string" ? [result] : result ?? [];
+  };
+  const claudeExe = candidates("claude").map((shim) => shim.toLowerCase().endsWith("claude.exe")
+    ? shim
+    : packageBin(shim, "@anthropic-ai", "claude-code", "bin", "claude.exe")).find(fileExists) ?? "";
+  const codexShim = candidates("codex")[0];
   if (!codexShim) return { claudeExe, nodeExe, codexJs: "" };
   const codexJs = codexShim.toLowerCase().endsWith("codex.js")
     ? codexShim

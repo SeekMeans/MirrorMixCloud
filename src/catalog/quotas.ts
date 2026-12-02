@@ -13,6 +13,11 @@ export interface ToolQuota {
   resetsAt?: number | null;
   /** When only the day is known (Cursor's month: "11月19日重置"), shown in place of a countdown. */
   resetLabel?: string;
+  /**
+   * The wider window the same plan also counts, shown under this one in the settings card: Claude's and Codex's
+   * weekly limit. Only ever set on the 5-hour window, never on itself.
+   */
+  weekly?: ToolQuota | null;
 }
 
 export interface QuotaSnapshot {
@@ -29,6 +34,8 @@ interface FiveHourSample {
 }
 
 const FIVE_HOUR: ToolQuota = { label: "5小时", title: "5小时限额", level: "ok", percent: null };
+/** Codex's wider window, in minutes, as it writes it beside the 5-hour one. */
+const WEEK_MINUTES = 10080;
 
 const MODEL_WORDS: Record<string, string> = {
   gpt: "GPT",
@@ -57,6 +64,12 @@ export function modelLabel(name: string): string {
     .join(" ");
 }
 
+/** A weekly window resets days away, so the day is named as well as the time. */
+function dayClock(ms: number): string {
+  const date = new Date(ms);
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${clock(ms)}`;
+}
+
 function clock(ms: number): string {
   const date = new Date(ms);
   const hours = String(date.getHours()).padStart(2, "0");
@@ -81,6 +94,28 @@ export function describeFiveHour(sample: FiveHourSample | null, now = Date.now()
     title: when ? `5小时限额已用 ${percent}%，${when}` : `5小时限额已用 ${percent}%`,
     level: percent >= 80 ? "high" : "ok",
     percent: Math.max(0, Math.min(100, percent)),
+    resetsAt: reset,
+  };
+}
+
+/**
+ * The wider window the same plan counts: Claude's seven days, Codex's week. Worded and graded like the 5-hour
+ * one, so the card can draw it the same way underneath. Null when there is nothing to show yet, or when the
+ * window it describes has already reset — what came after it is not known.
+ */
+export function describeWeekly(sample: FiveHourSample | null, now = Date.now()): ToolQuota | null {
+  if (!sample) return null;
+  const stale = sample.resetsAt != null && sample.resetsAt <= now;
+  if (stale || sample.usedPercent == null) return null;
+  const percent = Math.max(0, Math.min(100, Math.round(sample.usedPercent)));
+  const reset = sample.resetsAt != null && sample.resetsAt > now ? sample.resetsAt : null;
+  const when = reset ? `，${dayClock(reset)} 重置` : "";
+  const full = sample.exhausted || percent >= 100;
+  return {
+    label: full ? "本周 已满" : `本周 ${percent}%`,
+    title: full ? `本周限额已用尽${when}` : `本周限额已用 ${percent}%${when}`,
+    level: full ? "full" : percent >= 80 ? "high" : "ok",
+    percent,
     resetsAt: reset,
   };
 }
@@ -235,7 +270,7 @@ function claudeSample(file: string): { at: number; sample: FiveHourSample } | nu
   return null;
 }
 
-function codexSample(file: string): FiveHourSample | null {
+function codexSample(file: string): { five: FiveHourSample; week: FiveHourSample | null } | null {
   let lines: string[];
   try {
     lines = tailLines(file, 256 * 1024);
@@ -257,7 +292,17 @@ function codexSample(file: string): FiveHourSample | null {
     if (!primary || primary.window_minutes !== 300) continue;
     const used = typeof primary.used_percent === "number" ? primary.used_percent : null;
     const resets = typeof primary.resets_at === "number" ? primary.resets_at * 1000 : null;
-    return { usedPercent: used, exhausted: used != null && used >= 100, resetsAt: resets };
+    // The week sits beside it as `secondary`, same shape.
+    const secondary = asRecord(limits?.secondary);
+    const weekUsed = typeof secondary?.used_percent === "number" ? secondary.used_percent : null;
+    const weekResets = typeof secondary?.resets_at === "number" ? secondary.resets_at * 1000 : null;
+    return {
+      five: { usedPercent: used, exhausted: used != null && used >= 100, resetsAt: resets },
+      week:
+        secondary && secondary.window_minutes === WEEK_MINUTES && weekUsed != null
+          ? { usedPercent: weekUsed, exhausted: weekUsed >= 100, resetsAt: weekResets }
+          : null,
+    };
   }
   return null;
 }
@@ -273,14 +318,16 @@ export function readClaudeQuota(projectsDir: string, now = Date.now()): ToolQuot
 
 export function readCodexQuota(sessionsDir: string, now = Date.now()): ToolQuota {
   for (const file of recentCodexFiles(sessionsDir)) {
-    const sample = codexSample(file);
-    if (!sample) continue;
+    const found = codexSample(file);
+    if (!found) continue;
+    const weekly = describeWeekly(found.week, now);
     // Codex writes the window after every reply. A window that has already ended with nothing newer means
-    // nothing has been used since it reset.
-    if (sample.resetsAt != null && sample.resetsAt <= now) {
-      return { label: "5小时 0%", title: "5小时限额已重置，还没有用", level: "ok", percent: 0 };
-    }
-    return describeFiveHour(sample, now);
+    // nothing has been used since it reset. The week it was written with is still the week we are in.
+    const five =
+      found.five.resetsAt != null && found.five.resetsAt <= now
+        ? { label: "5小时 0%", title: "5小时限额已重置，还没有用", level: "ok" as const, percent: 0 }
+        : describeFiveHour(found.five, now);
+    return weekly ? { ...five, weekly } : five;
   }
   return describeFiveHour(null, now);
 }
@@ -320,7 +367,7 @@ export function claudeUsageQuota(name: string): ToolQuota | null {
  * Null when there is no such file or its window has already reset: what came after is not known.
  */
 export function readStatusLineQuota(file: string, now = Date.now()): ToolQuota | null {
-  let saved: { fiveHour?: { usedPercent?: unknown; resetsAt?: unknown } | null };
+  let saved: { fiveHour?: { usedPercent?: unknown; resetsAt?: unknown } | null; sevenDay?: { usedPercent?: unknown; resetsAt?: unknown } | null };
   try {
     saved = JSON.parse(readFileSync(file, "utf8")) as typeof saved;
   } catch {
@@ -331,7 +378,14 @@ export function readStatusLineQuota(file: string, now = Date.now()): ToolQuota |
   const resetsAt = typeof window.resetsAt === "number" ? window.resetsAt : null;
   if (resetsAt == null || resetsAt <= now) return null;
   const quota = describeFiveHour({ usedPercent: window.usedPercent, exhausted: window.usedPercent >= 100, resetsAt }, now);
-  return { ...quota, title: `Claude ${quota.title}` };
+  // The same file carries the seven-day window; it is the plan's wider limit, shown under the 5-hour one.
+  const week = saved?.sevenDay;
+  const weekly =
+    week && typeof week.usedPercent === "number"
+      ? describeWeekly({ usedPercent: week.usedPercent, exhausted: week.usedPercent >= 100, resetsAt: typeof week.resetsAt === "number" ? week.resetsAt : null }, now)
+      : null;
+  const named = { ...quota, title: `Claude ${quota.title}` };
+  return weekly ? { ...named, weekly: { ...weekly, title: `Claude ${weekly.title}` } } : named;
 }
 
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];

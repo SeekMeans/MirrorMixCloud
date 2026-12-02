@@ -48,6 +48,22 @@ describe("tool settings", () => {
     expect(detectTools([deepseekHelper, deepseekUpdated]).deepseek.running).toBe(true);
   });
 
+  it("reports a tool as usable from its command line, not from its desktop app", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aimiss-ready-"));
+    // Every app is open, but only Claude and Codex have a command line on this PC.
+    const settings = createSettingsStore(path.join(root, "settings.json"), () => [claudeApp, codexApp, cursorApp, deepseekApp], () => ({
+      claude: true,
+      codex: true,
+      cursor: false,
+      deepseek: false,
+    }));
+    expect(settings.status()).toEqual({ claude: { running: true }, codex: { running: true }, cursor: { running: false }, deepseek: { running: false } });
+    expect(settings.usable("claude")).toBe(true);
+    expect(settings.usable("cursor")).toBe(false);
+    // Without that list the tools' apps still stand in, as they did before.
+    expect(createSettingsStore(path.join(root, "apps.json"), () => [cursorApp]).status().cursor.running).toBe(true);
+  });
+
   it("saves the chosen tools and refuses work for a tool that is off or not open", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "aimiss-settings-"));
     let processes: ProcessInfo[] = [codexApp];

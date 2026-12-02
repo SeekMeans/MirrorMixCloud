@@ -367,6 +367,7 @@ function pastedName(file: File): string {
 export function Composer({
   sessionKey,
   enabled,
+  canEditDraft = enabled,
   placeholder,
   queue,
   onSend,
@@ -388,6 +389,8 @@ export function Composer({
   /** Shown at the bottom left while the box has focus, opposite the send button: the model picker. */
   tools?: ReactNode;
   enabled: boolean;
+  /** Whether the message field can be edited while delivery is unavailable. */
+  canEditDraft?: boolean;
   placeholder: string;
   /** Touch keyboards: return adds a line, the button sends, and the keyboard stays up after sending. */
   mobile?: boolean;
@@ -699,7 +702,7 @@ export function Composer({
           value={draft}
           placeholder={(sending || busy) && respondingPlaceholder ? respondingPlaceholder : placeholder}
           aria-label={tr("消息", "Message")}
-          disabled={!enabled}
+          disabled={!canEditDraft}
           enterKeyHint={mobile ? "enter" : "send"}
           onChange={(event) => change(event.target.value)}
           onPaste={(event) => {

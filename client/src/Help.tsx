@@ -24,6 +24,31 @@ export function HelpContent() {
 function HelpZh() {
   return (
     <div className="help">
+      <Topic title="AI 工具的命令行">
+        <ul>
+          <li>
+            MirrorMixCloud 只通过<strong>命令行</strong>和 AI 工具说话。桌面版开着也没关系，它不会去写桌面版的窗口，而是用自己启动的命令行接着这条会话回复——所以手机上、锁屏时、人不在电脑前都照常能用。前提是每个工具的命令行在这台电脑上装好、并且登录过。
+          </li>
+          <li>
+            <strong>Claude Code</strong>：<code>npm install -g @anthropic-ai/claude-code</code>，然后在终端运行{" "}
+            <code>claude auth login</code>（或先运行 <code>claude</code> 再输入 <code>/login</code>），在打开的浏览器里登录。<code>claude auth status</code> 看当前账号。你要是在 Claude 桌面版里登录过，MirrorMixCloud 启动的 Claude 会借用那份登录，但命令行自己登录过更稳。
+          </li>
+          <li>
+            <strong>Codex</strong>：<code>npm install -g @openai/codex</code>，然后运行 <code>codex login</code>，在浏览器里用 ChatGPT 账号登录；用 API key 的话{" "}
+            <code>$env:OPENAI_API_KEY | codex login --with-api-key</code>。<code>codex login status</code> 看状态。
+          </li>
+          <li>
+            <strong>Cursor</strong>：装上 Cursor 的 <code>cursor-agent</code> 命令行，在终端运行一次 <code>cursor-agent login</code> 登录。MirrorMixCloud 默认在{" "}
+            <code>%LOCALAPPDATA%\cursor-agent</code> 找它，装在别处就把 <code>AIMISS_CURSOR_AGENT</code> 指过去。
+          </li>
+          <li>
+            <strong>DeepSeek Harness</strong>：在 DSH 里登录一次，密钥存在 <code>~/.dsh/.credentials.yaml</code>，MirrorMixCloud 每次运行时读它；也可以给 MirrorMixCloud 设环境变量{" "}
+            <code>DEEPSEEK_API_KEY</code>。
+          </li>
+          <li>登录跟着这台电脑的 Windows 账号走，登一次就一直有效，MirrorMixCloud 重启也不用重登。左栏里灰掉的工具，就是没找到它的命令行。</li>
+        </ul>
+      </Topic>
+
       <Topic title="会话列表">
         <ul>
           <li>
@@ -32,7 +57,7 @@ function HelpZh() {
           <li>
             左栏最上面是<strong>首页</strong>：所有 AI 工具里还在回复的会话，按工具分组。图标上的数字是会话数量，绿色表示有正在回复的。回复完成但你还没看的会话会留在这里，带一个绿色闪电；点开看过、再离开这个会话后，它才从这里移除。
           </li>
-          <li>首页下面是 Claude、Codex、Cursor，点一个看这个工具的全部会话，按文件夹分组。客户端没在本机开启的工具是灰的。</li>
+          <li>首页下面是 Claude、Codex、Cursor，点一个看这个工具的全部会话，按文件夹分组。没找到命令行的工具是灰的。</li>
           <li>
             在 Claude、Codex、Cursor 里<strong>置顶</strong>的会话，会列在这个工具列表最上面的“置顶”里。要置顶或取消，在原来的应用里操作，这里会自动跟着变。
           </li>
@@ -53,17 +78,14 @@ function HelpZh() {
             在输入框开头输入 <code>/</code> 会弹出<strong>斜杠命令</strong>：工具自带的命令（如 /compact、/model），加上你和项目里自定义的命令、技能。接着打字可以筛选，↑↓
             选择，回车或 Tab 填入，Esc 关闭；手机上直接点。填好后可以补上参数再发送。
           </li>
-          <li>Claude 桌面版里开着的会话，消息会写进桌面版，两边都能看到。</li>
           <li>
-            电脑<strong>锁屏</strong>时，桌面版窗口没法输入，MirrorMixCloud 会自动换路：先写进正在运行的 Claude 进程；如果不行，就用自己的 Claude
-            接管这条会话，输入框上方会写“已由 MirrorMixCloud 接管”。接管期间的新内容，要在桌面版里重新点开这条会话才看得到；接管时别同时在桌面版发消息。
+            消息一律通过 MirrorMixCloud 自己启动的命令行发出去，桌面版开着与否都一样。所以锁屏、人不在电脑前、只有手机在手，都能照常发。
           </li>
           <li>
-            Cursor 的消息锁屏时也照常写进 Cursor 窗口。窗口最小化了也没关系：锁屏时会在后台把它还原、发完再最小化回去；没锁屏时不会把窗口弹到你面前，改用 Cursor 命令行回复。Cursor 停在设置页时会先关掉设置页再发送。只有窗口发不出去时，才改用 Cursor 命令行回复，这需要先在电脑终端里运行一次 agent login。
+            一条会话在桌面版里也开着时，这里仍然可以接着聊，它们写的是同一份记录。两边同时发容易把记录搅乱，一次只在一边聊比较好；桌面版要重新点开这条会话，才看得到这边新加的内容。
           </li>
           <li>
-            Codex 桌面版开着、并且里面有这条会话时，消息写进 Codex 窗口，两边都能看到。锁屏时交给 Codex 的后台服务；Codex 桌面版没开，或者窗口发不出去时，由
-            MirrorMixCloud 自己的 Codex 接着这条会话回复，这时 Codex 桌面版要重新点开这条会话才看得到新内容。
+            有个别会话会提示“正在另一个命令行里打开着”：那是你自己在某个终端里跑着同一条会话（比如 <code>claude --resume</code>）。在那边退出，这里就能接管。
           </li>
         </ul>
       </Topic>
@@ -72,8 +94,7 @@ function HelpZh() {
         <ul>
           <li>在某个工具的列表里，点文件夹右边的“+”。</li>
           <li>
-            Claude 的新会话在你发出第一条消息时才真正建立：Claude 桌面版开着、没锁屏，并且桌面版左侧有这个文件夹时，会在桌面版里新建，桌面版的列表里也能看到它；这时桌面版窗口会切到这条新会话。否则由
-            MirrorMixCloud 自己的 Claude 新建，只在网页上看得到。
+            Claude 的新会话由 MirrorMixCloud 自己的 Claude 命令行建立，发出第一条消息时才真正落到记录里。它和桌面版用的是同一份记录目录，桌面版那边刷新后也能看到。
           </li>
           <li>
             Claude 或 Codex 第一次在一个文件夹里以命令行运行时，会先问<strong>是否信任这个文件夹</strong>。页面上会出现提示，点“信任并继续”即可，以后不会再问。
@@ -186,7 +207,7 @@ function HelpZh() {
       <Topic title="常见问题">
         <dl>
           <dt>消息发不出去</dt>
-          <dd>先看输入框上方的提示。锁屏时会自动换路；如果提示“这一轮还在进行”，等它结束或直接发送排队。</dd>
+          <dd>先看输入框上方的提示。提示命令行没登录或启动失败时，按上面「AI 工具的命令行」一节处理；如果提示“这一轮还在进行”，等它结束或直接发送排队。</dd>
           <dt>会话打开后马上显示“进程已退出”</dt>
           <dd>红色提示里是程序最后的输出。常见原因是 CLI 没装好或者没登录，在电脑终端里运行一次 claude 或 codex 看看。</dd>
           <dt>预览打开是“需要从 MirrorMixCloud 打开”</dt>

@@ -1,8 +1,71 @@
 import { useEffect, useRef, useState } from "react";
-import { BackIcon, ChevronIcon, CloseIcon, HelpIcon, Mark, ShieldQuestionIcon } from "./icons";
+import { BackIcon, ChevronIcon, CloseIcon, ConsoleIcon, HelpIcon, Mark, ShieldQuestionIcon } from "./icons";
 import { tr } from "./i18n";
 
-type HelpSection = "security" | "feedback";
+type HelpSection = "cli" | "security" | "feedback";
+
+/** How each AI tool is reached, and how to sign its command line in. Nothing works until one of them is ready. */
+function CliContent() {
+  return (
+    <div className="help">
+      <section className="help-topic">
+        <h3>{tr("怎么接入", "How it connects")}</h3>
+        <p>{tr(
+          "MirrorMixCloud 只通过命令行和 AI 工具说话。桌面版开着也没关系，它不会去写桌面版的窗口，而是用自己启动的命令行接着这条会话回复——所以手机上、锁屏时、人不在电脑前都照常能用。前提是每个工具的命令行在这台电脑上装好、并且登录过。",
+          "MirrorMixCloud talks to every AI tool through its command line. It never types into a desktop app's window: it resumes the conversation in a command line of its own, which is why a phone, a locked screen or being away from the computer all work the same. What it needs is each tool's command line installed on this computer and signed in.",
+        )}</p>
+        <p>{tr(
+          "左栏里灰掉的工具，就是没找到它的命令行。登录跟着这台电脑的 Windows 账号走，登一次就一直有效，MirrorMixCloud 重启也不用重登。",
+          "A tool greyed out in the left bar is one whose command line was not found. A sign-in belongs to this computer's Windows account and lasts: restarting MirrorMixCloud does not undo it.",
+        )}</p>
+      </section>
+      <section className="help-topic">
+        <h3>{tr("各个工具怎么登录", "Signing each one in")}</h3>
+        <ul>
+          <li>
+            <strong>Claude Code</strong>{tr("：", ": ")}<code>npm install -g @anthropic-ai/claude-code</code>
+            {tr(
+              "，然后在终端运行 claude auth login（或先运行 claude 再输入 /login），在打开的浏览器里登录。claude auth status 看当前账号。你要是在 Claude 桌面版里登录过，MirrorMixCloud 启动的 Claude 会借用那份登录，但命令行自己登录过更稳。",
+              ", then run claude auth login in a terminal (or run claude and type /login) and sign in in the browser it opens. claude auth status shows the account. If you are signed in to the Claude desktop app, the Claude that MirrorMixCloud starts borrows that sign-in, but its own is steadier.",
+            )}
+          </li>
+          <li>
+            <strong>Codex</strong>{tr("：", ": ")}<code>npm install -g @openai/codex</code>
+            {tr(
+              "，然后运行 codex login，在浏览器里用 ChatGPT 账号登录；用 API key 的话 $env:OPENAI_API_KEY | codex login --with-api-key。codex login status 看状态。",
+              ", then run codex login and sign in with your ChatGPT account; with an API key, $env:OPENAI_API_KEY | codex login --with-api-key. codex login status shows where it stands.",
+            )}
+          </li>
+          <li>
+            <strong>Cursor</strong>{tr("：", ": ")}
+            {tr(
+              "装上 Cursor 的 cursor-agent 命令行，在终端运行一次 cursor-agent login 登录。MirrorMixCloud 默认在 %LOCALAPPDATA%\\cursor-agent 找它，装在别处就把 AIMISS_CURSOR_AGENT 指过去。",
+              "install Cursor's cursor-agent command line and run cursor-agent login once in a terminal. MirrorMixCloud looks in %LOCALAPPDATA%\\cursor-agent; point AIMISS_CURSOR_AGENT elsewhere if it lives somewhere else.",
+            )}
+          </li>
+          <li>
+            <strong>DeepSeek Harness</strong>{tr("：", ": ")}
+            {tr(
+              "在 DSH 里登录一次，密钥存在 ~/.dsh/.credentials.yaml，MirrorMixCloud 每次运行时读它；也可以给 MirrorMixCloud 设环境变量 DEEPSEEK_API_KEY。",
+              "sign in once in DSH. The key is kept in ~/.dsh/.credentials.yaml and read on every run; you can also set DEEPSEEK_API_KEY for MirrorMixCloud instead.",
+            )}
+          </li>
+        </ul>
+      </section>
+      <section className="help-topic">
+        <h3>{tr("同一条会话两边都开着", "The same conversation on both sides")}</h3>
+        <p>{tr(
+          "一条会话在桌面版里也开着时，这里仍然可以接着聊，它们写的是同一份记录。两边同时发容易把记录搅乱，一次只在一边聊比较好；桌面版要重新点开这条会话，才看得到这边新加的内容。",
+          "A conversation that is also open in the desktop app can still be carried on here; both write the same record. Sending from both at once muddles it, so keep to one side at a time, and reopen the conversation in the app to see what was added here.",
+        )}</p>
+        <p>{tr(
+          "提示“正在另一个命令行里打开着”，是你自己在某个终端里跑着同一条会话（比如 claude --resume）。在那边退出，这里就能接管。",
+          "If it says the conversation is open in another command line, that is one of your own terminals holding it (claude --resume, say). Leave it there and this side takes over.",
+        )}</p>
+      </section>
+    </div>
+  );
+}
 
 function SecurityContent() {
   return (
@@ -10,8 +73,8 @@ function SecurityContent() {
       <section className="help-topic">
         <h3>{tr("本机数据", "Local data")}</h3>
         <p>{tr(
-          "MirrorMixCloud 在本机运行，默认只监听 127.0.0.1:3789。它不调用模型 API，会读取和写入本机 AI 工具的会话记录，并在需要时与桌面应用交互。",
-          "MirrorMixCloud runs on this computer and listens on 127.0.0.1:3789 by default. It does not call model APIs. It reads and writes local AI tool session records and may interact with desktop apps.",
+          "MirrorMixCloud 在本机运行，默认只监听 127.0.0.1:3789。它不调用模型 API，会读取和写入本机 AI 工具的会话记录，并通过这些工具的命令行接着会话回复。",
+          "MirrorMixCloud runs on this computer and listens on 127.0.0.1:3789 by default. It does not call model APIs. It reads and writes local AI tool session records and carries conversations on through those tools' own command lines.",
         )}</p>
       </section>
       <section className="help-topic">
@@ -44,12 +107,13 @@ function FeedbackContent() {
 }
 
 export function HelpDialog({ variant = "dialog", onClose }: { variant?: "dialog" | "page"; onClose: () => void }) {
-  const [section, setSection] = useState<HelpSection | null>(variant === "page" ? null : "security");
+  const [section, setSection] = useState<HelpSection | null>(variant === "page" ? null : "cli");
   const closeButton = useRef<HTMLButtonElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   const page = variant === "page";
-  const title = section === "feedback" ? tr("问题反馈", "Problem feedback") : tr("安全说明", "Security information");
+  const title =
+    section === "feedback" ? tr("问题反馈", "Problem feedback") : section === "security" ? tr("安全说明", "Security information") : tr("命令行登录", "Command-line sign-in");
 
   useEffect(() => {
     if (page) return;
@@ -71,6 +135,7 @@ export function HelpDialog({ variant = "dialog", onClose }: { variant?: "dialog"
         </header>
         {!section ? (
           <div className="settings-body">
+            <button type="button" className="pref-row" onClick={() => setSection("cli")}><span className="pref-icon"><ConsoleIcon /></span><span className="pref-title">{tr("命令行登录", "Command-line sign-in")}</span><span className="pref-caret"><ChevronIcon /></span></button>
             <button type="button" className="pref-row" onClick={() => setSection("security")}><span className="pref-icon"><ShieldQuestionIcon /></span><span className="pref-title">{tr("安全说明", "Security information")}</span><span className="pref-caret"><ChevronIcon /></span></button>
             <button type="button" className="pref-row" onClick={() => setSection("feedback")}><span className="pref-icon"><HelpIcon /></span><span className="pref-title">{tr("问题反馈", "Problem feedback")}</span><span className="pref-caret"><ChevronIcon /></span></button>
           </div>
@@ -90,6 +155,7 @@ export function HelpDialog({ variant = "dialog", onClose }: { variant?: "dialog"
       <section className="settings" role="dialog" aria-modal="true" aria-labelledby="help-title">
         <nav className="settings-nav" aria-label={tr("帮助菜单", "Help menu")}>
           <div className="brand"><Mark /><span>MirrorMixCloud</span></div>
+          {navItem("cli", ConsoleIcon, tr("命令行登录", "Command-line sign-in"))}
           {navItem("security", ShieldQuestionIcon, tr("安全说明", "Security information"))}
           {navItem("feedback", HelpIcon, tr("问题反馈", "Problem feedback"))}
         </nav>
@@ -98,7 +164,7 @@ export function HelpDialog({ variant = "dialog", onClose }: { variant?: "dialog"
             <div><h2 id="help-title">{title}</h2></div>
             <button type="button" className="icon-button" ref={closeButton} onClick={onClose} aria-label={tr("关闭", "Close")}><CloseIcon /></button>
           </header>
-          <div className="settings-body"><HelpSectionContent section={section ?? "security"} /></div>
+          <div className="settings-body"><HelpSectionContent section={section ?? "cli"} /></div>
         </div>
       </section>
     </div>
@@ -106,5 +172,6 @@ export function HelpDialog({ variant = "dialog", onClose }: { variant?: "dialog"
 }
 
 function HelpSectionContent({ section }: { section: HelpSection }) {
+  if (section === "cli") return <CliContent />;
   return section === "security" ? <SecurityContent /> : <FeedbackContent />;
 }

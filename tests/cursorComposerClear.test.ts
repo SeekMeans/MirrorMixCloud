@@ -18,9 +18,14 @@ describe("Cursor composer delivery", () => {
     expect(app).toContain('clearOnSend={target.tool === "cursor"}');
   });
 
-  it("shows Cursor's response placeholder while a delivery or reply is in progress", () => {
+  it("shows a response placeholder while Cursor or Codex is delivering or replying", () => {
     expect(conversation).toContain("respondingPlaceholder?: string;");
     expect(conversation).toContain("placeholder={(sending || busy) && respondingPlaceholder ? respondingPlaceholder : placeholder}");
-    expect(app).toContain('respondingPlaceholder={target.tool === "cursor" ? tr("消息响应中", "Replying") : undefined}');
+    expect(app).toContain('respondingPlaceholder={target.tool === "cursor" || target.tool === "codex" ? tr("消息响应中", "Replying") : undefined}');
+  });
+
+  it("shows Codex a response placeholder instead of an empty composer hint", () => {
+    expect(app).not.toContain('return meta.tool === "codex" ? "" : tr("终端暂时不能接收", "Not accepting")');
+    expect(app).toContain('if (meta.tool === "codex" && turnOpen(state)) return tr("消息响应中…", "Replying…")');
   });
 });

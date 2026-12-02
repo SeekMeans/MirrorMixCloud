@@ -13,13 +13,34 @@ function Topic({ title, children }: { title: string; children: ReactNode }) {
 export function HelpEn({ statusLine }: { statusLine: string }) {
   return (
     <div className="help">
+      <Topic title="The AI tools&apos; command lines">
+        <ul>
+          <li>
+            MirrorMixCloud talks to every AI tool through its <strong>command line</strong>. It never types into a desktop app&apos;s window: it resumes the conversation in a command line of its own, which is why a phone, a locked screen or being away from the computer all work the same. What it needs is each tool&apos;s command line installed on this computer and signed in.
+          </li>
+          <li>
+            <strong>Claude Code</strong>: <code>npm install -g @anthropic-ai/claude-code</code>, then run <code>claude auth login</code> in a terminal (or run <code>claude</code> and type <code>/login</code>) and sign in in the browser it opens. <code>claude auth status</code> shows the account. If you are signed in to the Claude desktop app, the Claude that MirrorMixCloud starts borrows that sign-in, but its own is steadier.
+          </li>
+          <li>
+            <strong>Codex</strong>: <code>npm install -g @openai/codex</code>, then <code>codex login</code> and sign in with your ChatGPT account; with an API key, <code>$env:OPENAI_API_KEY | codex login --with-api-key</code>. <code>codex login status</code> shows where it stands.
+          </li>
+          <li>
+            <strong>Cursor</strong>: install Cursor&apos;s <code>cursor-agent</code> command line and run <code>cursor-agent login</code> once in a terminal. MirrorMixCloud looks in <code>%LOCALAPPDATA%\cursor-agent</code>; point <code>AIMISS_CURSOR_AGENT</code> elsewhere if it is installed somewhere else.
+          </li>
+          <li>
+            <strong>DeepSeek Harness</strong>: sign in once in DSH. The key is kept in <code>~/.dsh/.credentials.yaml</code> and read on every run; you can also set <code>DEEPSEEK_API_KEY</code> for MirrorMixCloud instead.
+          </li>
+          <li>A sign-in belongs to this computer&apos;s Windows account and lasts: restarting MirrorMixCloud does not undo it. A tool greyed out in the left bar is one whose command line was not found.</li>
+        </ul>
+      </Topic>
+
       <Topic title="The conversation list">
         <ul>
           <li>On a computer the page has three columns: navigation on the far left, the conversation list in the middle, the conversation on the right. On a phone, tools are switched at the top of the list.</li>
           <li>
             At the top of the left bar is <strong>Home</strong>: conversations still replying in every AI tool, grouped by tool. The number on the icon is how many; green means one is replying. A finished reply you have not seen stays here with a green bolt, and leaves once you have opened it and moved on.
           </li>
-          <li>Below Home are Claude, Codex and Cursor. Click one to see all its conversations, grouped by folder. A tool whose app is not open on this computer is grey.</li>
+          <li>Below Home are Claude, Codex and Cursor. Click one to see all its conversations, grouped by folder. A tool whose command line was not found is grey.</li>
           <li>
             Conversations <strong>pinned</strong> in Claude, Codex or Cursor are listed under Pinned at the top of that tool&apos;s list. Pin or unpin them in their own app; this follows along.
           </li>
@@ -38,15 +59,14 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
           <li>
             Typing <code>/</code> at the start of the input box opens <strong>slash commands</strong>: the tool&apos;s own commands (such as /compact, /model) plus your and the project&apos;s custom commands and skills. Keep typing to filter, ↑↓ to choose, Enter or Tab to fill it in, Esc to close; on a phone, tap. Add arguments, then send.
           </li>
-          <li>For a conversation open in the Claude desktop app, messages are written into the app, so both sides see them.</li>
           <li>
-            When the computer is <strong>locked</strong>, the desktop app cannot be typed into, so MirrorMixCloud switches route: it writes into the running Claude process first, and if that fails, takes over the conversation with its own Claude; the input box says MirrorMixCloud has taken over. Reopen the conversation in the desktop app to see what was added meanwhile, and do not send from the app at the same time.
+            Every message goes out through the command line MirrorMixCloud starts itself, whether or not the tool&apos;s desktop app is open. A locked screen, being away from the computer, or having only a phone to hand all work the same.
           </li>
           <li>
-            Cursor messages still go into the Cursor window while locked. A minimized window is fine: while locked it is restored in the background, sent, and minimized again; while unlocked the window is not pulled in front of you and Cursor&apos;s command line replies instead. If Cursor is on its settings page, that is closed first. Only when the window cannot send does Cursor&apos;s command line reply, which needs agent login run once in a terminal on the computer.
+            A conversation that is also open in the desktop app can still be carried on here; both write the same record. Sending from both at once muddles it, so keep to one side at a time, and reopen the conversation in the app to see what was added here.
           </li>
           <li>
-            When the Codex desktop app is open and has the conversation, messages go into the Codex window. While locked they go to Codex&apos;s background service; when the app is closed or cannot send, MirrorMixCloud&apos;s own Codex replies, and you reopen the conversation in Codex to see it.
+            A conversation may say it is open in another command line: that is one of your own terminals holding the same conversation (<code>claude --resume</code>, say). Leave it there and this side takes over.
           </li>
         </ul>
       </Topic>
@@ -55,7 +75,7 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
         <ul>
           <li>In a tool&apos;s list, click the + to the right of a folder.</li>
           <li>
-            A new Claude conversation is created when you send the first message. If the Claude desktop app is open, unlocked and lists that folder, it is created there and shows in the app&apos;s list, and the app switches to it. Otherwise MirrorMixCloud&apos;s own Claude creates it and it shows only on this page.
+            A new Claude conversation is made by MirrorMixCloud&apos;s own Claude command line, and lands in the record when you send the first message. It uses the same record folder as the desktop app, so the app shows it after a refresh.
           </li>
           <li>
             The first time Claude or Codex runs from the command line in a folder, it asks <strong>whether to trust the folder</strong>. Click Trust and continue on the page; it will not ask again.
@@ -166,7 +186,7 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
       <Topic title="Common questions">
         <dl>
           <dt>A message will not send</dt>
-          <dd>Read the note above the input box first. While locked the route switches by itself; if it says this turn is still going, wait for it or send to queue.</dd>
+          <dd>Read the note above the input box first. If it says the command line is not signed in or failed to start, follow the “AI tool command lines” section above; if it says this turn is still going, wait for it or send to queue.</dd>
           <dt>A conversation shows &quot;Process exited&quot; right after opening</dt>
           <dd>The red note has the program&apos;s last output. Usually the CLI is not installed or not signed in; run claude or codex once in a terminal on the computer.</dd>
           <dt>A preview opens to &quot;open it from MirrorMixCloud&quot;</dt>

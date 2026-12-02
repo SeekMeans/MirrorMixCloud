@@ -115,6 +115,11 @@ export interface ToolQuota {
   resetsAt?: number | null;
   /** When only the day is known (Cursor's month: "11月19日重置"), shown in place of a countdown. */
   resetLabel?: string;
+  /**
+   * The wider window the same plan also counts — Claude's and Codex's weekly limit — shown under this one in the
+   * tool's card. Only ever set on the 5-hour window, never on itself.
+   */
+  weekly?: ToolQuota | null;
 }
 
 export interface Catalog {

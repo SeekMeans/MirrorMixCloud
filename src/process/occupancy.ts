@@ -6,16 +6,23 @@ export interface ProcessInfo {
   windowTitle?: string;
 }
 
-export function isOccupied(sessionId: string, processes: ProcessInfo[], ownedPids: number[]): boolean {
+/**
+ * Another program on this PC holds the session: its id is on a command line that is neither ours nor, through
+ * `ignoredPids`, one of the tools' own desktop apps. The apps run their sessions through the same command line
+ * (Claude's app starts `claude --resume=<id>` itself), and MirrorMixCloud resumes a session beside them on
+ * purpose — it only ever talks to a tool through the CLI — so their processes are passed in here and skipped.
+ * What is left is a command line the person opened themselves, where a second one really would collide.
+ */
+export function isOccupied(sessionId: string, processes: ProcessInfo[], ownedPids: number[], ignoredPids: number[] = []): boolean {
   if (!sessionId) return false;
-  const owned = new Set(ownedPids);
+  const skip = new Set([...ownedPids, ...ignoredPids]);
   const byPid = new Map(processes.map((processInfo) => [processInfo.pid, processInfo]));
 
-  const belongsToUs = (pid: number) => {
+  const skipped = (pid: number) => {
     const seen = new Set<number>();
     let current = pid;
     while (current && !seen.has(current)) {
-      if (owned.has(current)) return true;
+      if (skip.has(current)) return true;
       seen.add(current);
       current = byPid.get(current)?.parentPid ?? 0;
     }
@@ -23,6 +30,6 @@ export function isOccupied(sessionId: string, processes: ProcessInfo[], ownedPid
   };
 
   return processes.some(
-    (processInfo) => processInfo.commandLine.includes(sessionId) && !belongsToUs(processInfo.pid),
+    (processInfo) => processInfo.commandLine.includes(sessionId) && !skipped(processInfo.pid),
   );
 }

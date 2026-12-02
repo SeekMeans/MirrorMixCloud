@@ -100,6 +100,16 @@ function plainLabel(label: string): string {
 
 /** The question the terminal is asking, or null when its bottom is not a menu. */
 export function readScreenPrompt(lines: string[]): ToolPrompt | null {
+  if (lines.some((line, index) => /This conversation is open in another app\s+r to retry\s*$/i.test(line) &&
+    /Close it there and press R to continue here/i.test(lines[index + 1] ?? ""))) {
+    return {
+      id: "codex-session-lock",
+      kind: "question",
+      title: "This conversation is open in another app",
+      options: [{ id: "retry", label: "Retry" }],
+      via: "terminal",
+    };
+  }
   const menu = findMenu(lines);
   if (!menu) return null;
   // Above the menu, back to the start of its card: a blank run of two lines, a box's top border, or 14 lines.
@@ -161,6 +171,7 @@ export function readScreenPrompt(lines: string[]): ToolPrompt | null {
 export function screenAnswerKeys(lines: string[], promptId: string, optionId: string): string | null {
   const prompt = readScreenPrompt(lines);
   if (!prompt || prompt.id !== promptId) return null;
+  if (prompt.id === "codex-session-lock") return optionId === "retry" ? "r" : null;
   const menu = findMenu(lines)!;
   const wanted = menu.options.findIndex((option) => option.number === optionId);
   if (wanted < 0) return null;

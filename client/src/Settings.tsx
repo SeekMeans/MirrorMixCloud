@@ -13,6 +13,7 @@ import {
   Mark,
   ModelIcon,
   PuzzleIcon,
+  RefreshIcon,
   ShieldIcon,
   SlidersIcon,
   Spinner,
@@ -67,7 +68,12 @@ function CardQuota({ quota }: { quota: ToolQuota | null | undefined }) {
   return (
     <div className={`card-quota is-${quota.level ?? "ok"}`} title={quota.title}>
       <div className="card-quota-line">
-        <span className="card-quota-name">{tr(`${windowName}限额`, `${windowName.replace("5小时", "5h").replace("本周", "Weekly")} limit`)}</span>
+        {/* The window and when it comes back read as one label, so the card needs no separate reset row. */}
+        <span className="card-quota-head">
+          <span className="card-quota-name">{tr(`${windowName}限额`, `${windowName.replace("5小时", "5h").replace("本周", "Weekly")} limit`)}</span>
+          <span className="card-quota-sep" aria-hidden="true">/</span>
+          <span className="card-quota-reset">{reset}</span>
+        </span>
         <span className="card-quota-value">{percent == null ? (quota.level === "full" ? tr("已满", "Full") : tr("暂无数据", "Not known yet")) : tr(`已用 ${percent}%`, `${percent}% used`)}</span>
       </div>
       {percent != null && (
@@ -75,7 +81,6 @@ function CardQuota({ quota }: { quota: ToolQuota | null | undefined }) {
           <span style={{ width: `${percent}%` }} />
         </span>
       )}
-      <span className="card-quota-reset">{reset}</span>
     </div>
   );
 }
@@ -118,13 +123,6 @@ const LANGUAGES: { id: UiLanguage; label: string }[] = [
   { id: "zh-CN", label: "中文" },
   { id: "en", label: "English" },
 ];
-
-const toolNote = (): Record<ToolId, string> => ({
-  claude: tr("Claude 桌面客户端", "Claude desktop app"),
-  codex: tr("Codex 桌面客户端", "Codex desktop app"),
-  cursor: tr("Cursor 编辑器", "Cursor editor"),
-  deepseek: tr("DSH 桌面客户端", "DSH desktop app"),
-});
 
 export function SettingsDialog({
   variant = "dialog",
@@ -179,7 +177,6 @@ export function SettingsDialog({
   onClose: () => void;
 }) {
   const language = useLanguage();
-  const notes = toolNote();
   const closeButton = useRef<HTMLButtonElement>(null);
   const [theme, setTheme] = useTheme();
   const [restoring, setRestoring] = useState(false);
@@ -242,9 +239,11 @@ export function SettingsDialog({
   const tools = (
     <>
       <div className="setting is-stacked">
-        <div className="setting-label">
-          <h3>{tr("AI 工具", "AI tools")}</h3>
-        </div>
+        {!page && (
+          <div className="setting-label">
+            <h3>{tr("AI 工具", "AI tools")}</h3>
+          </div>
+        )}
         <ul className="tool-cards">
           {ALL_TOOLS.map((tool) => {
             const shown = prefs ? prefs.tools.includes(tool) : true;
@@ -254,7 +253,19 @@ export function SettingsDialog({
                 <div className="tool-card-head">
                   <div className="tool-text">
                     <strong>{toolName[tool]}</strong>
-                    <span>{notes[tool]}</span>
+                    {/* MirrorMixCloud only talks through the command line, so whether it found one is the
+                        tool's whole state: it reads as part of the name instead of a line of its own. */}
+                    {prefs ? (
+                      <span className={running ? "link-state on" : "link-state"}>
+                        <span className="dot" />
+                        {running ? tr("命令行已就绪", "Command line ready") : tr("没找到命令行", "Command line not found")}
+                      </span>
+                    ) : (
+                      <span className="link-state">
+                        <Spinner />
+                        {tr("检测中", "Checking")}
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -269,17 +280,6 @@ export function SettingsDialog({
                   </button>
                 </div>
                 <CardQuota quota={quotas?.[tool]} />
-                {prefs ? (
-                  <span className={running ? "link-state on" : "link-state"}>
-                    <span className="dot" />
-                    {running ? tr("客户端已开启", "App is open") : tr("客户端未开启", "App is not open")}
-                  </span>
-                ) : (
-                  <span className="link-state">
-                    <Spinner />
-                    {tr("检测中", "Checking")}
-                  </span>
-                )}
               </li>
             );
           })}
@@ -493,8 +493,8 @@ export function SettingsDialog({
               <span className={online ? "me-card-state is-on" : "me-card-state"}>
                 {prefs
                   ? online
-                    ? tr(`${online} 个 AI 工具在线`, `${online} AI ${online === 1 ? "tool" : "tools"} online`)
-                    : tr("没有 AI 工具在线", "No AI tools online")
+                    ? tr(`${online} 个 AI 工具可用`, `${online} AI ${online === 1 ? "tool" : "tools"} ready`)
+                    : tr("没有可用的 AI 工具", "No AI tools ready")
                   : tr("正在检测", "Checking")}
               </span>
             </span>
@@ -558,6 +558,7 @@ export function SettingsDialog({
             )}
             {!isMember() && (
               <button type="button" className="pref-row" disabled={restoring} onClick={restoreDefaults}>
+                <span className="pref-icon"><RefreshIcon /></span>
                 <span className="pref-title">{tr("恢复默认", "Restore defaults")}</span>
                 <span className="pref-value">{restoring ? tr("正在恢复", "Restoring") : ""}</span>
               </button>

@@ -61,6 +61,11 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
   queue. By the owner's decision (2026-11-28) `src/server/main.ts` wires none of the desktop-app transports
   (submitDesktop, createDesktop, submitCodex, desktop sessions, window prompts, submitCursor, the DeepSeek app) and
   ignores `connection-mode.json` / `AIMISS_CONNECTION_MODE`; the supervisor code for them stays, unused.
+  Following from that (2026-12-01): a session the tool's own desktop app is running no longer counts as
+  `occupied` — `isOccupied` takes the app's process tree (`desktopAppPids`) as pids to skip, so MirrorMixCloud
+  resumes it in its own CLI beside the app; only a command line the person opened themselves still refuses.
+  And `settings.status()` (the `running` flag the page shows per tool) is now whether that tool's **CLI** was
+  found (`cliReady` in `main.ts`), not whether its app is open; `detectTools` stays for reading the apps' meters.
   Window automation lives in `src/process/*.ps1` next to the `.ts` that spawns it (`desktopComposer`,
   `cursorComposer`, `windowPrompt`, `workstationLock`).
 - **Security model** (do not loosen): bind is `127.0.0.1` only; `sameDesk`/`originAllowed` check Origin on both HTTP

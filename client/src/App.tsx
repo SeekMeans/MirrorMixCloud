@@ -63,34 +63,37 @@ function turnOpen(state: SessionState | null): boolean {
   return Boolean(state?.messages.some((message) => message.role === "turn" && !message.endedAt));
 }
 
-function composerHint(state: SessionState | null, mobile: boolean): string {
-  const hint = desktopHint(state);
-  // A phone keyboard's return key makes a new line; the button sends.
-  return mobile ? hint.replace("。Enter 发送，Shift+Enter 换行", "").replace(". Enter sends, Shift+Enter starts a new line", "") : hint;
-}
-
-function desktopHint(state: SessionState | null): string {
-  if (!state || state.phase === "loading") return tr("正在读取会话", "Loading the conversation");
-  if (state.opening) return tr("正在接入进程，接上后就能发送", "Connecting to the process. You can send once it is connected");
+/**
+ * The message box's placeholder, for whatever state the session is in. It sits inside the box on a phone, where
+ * anything longer than about 15 characters is clipped mid-sentence, so every line here stays within that — it
+ * names the state and nothing else. What to do about a state belongs in the banner above the box, not here.
+ */
+function composerHint(state: SessionState | null): string {
+  if (!state || state.phase === "loading") return tr("正在读取会话", "Loading…");
+  if (state.opening) return tr("正在接入进程", "Connecting…");
   const meta = state.meta;
-  if (meta?.readOnlyReason === "deepseek_app_session") return tr("打开 DSH 后才能从这里继续这条会话", "Open DSH to continue this conversation from here");
-  if (meta?.readOnlyReason) return tr("这条历史记录目前只能查看，请在桌面端打开对应会话后刷新", "This history is view only for now. Open the conversation in the desktop app, then refresh");
-  if (!meta || meta.status !== "running") return tr("进程没有在运行，重新接入后才能发送", "The process is not running. Reconnect to send");
+  if (meta?.readOnlyReason === "deepseek_app_session") return tr("打开 DSH 才能继续", "Open DSH first");
+  if (meta?.readOnlyReason) return tr("这条暂时只能查看", "View only");
+  if (!meta || meta.status !== "running") return tr("进程没运行，请接入", "Not running");
   if (meta.takenOver) {
     return turnOpen(state)
-      ? tr("已由 MirrorMixCloud 接管。这一轮还在进行，现在发送会排进队列", "MirrorMixCloud has taken over. This turn is still going, so a message sent now is queued")
+      ? tr("已接管，正在回复", "Taken over")
       : meta.tool === "deepseek"
-        ? tr("这条由 DSH 的命令行在后台回复。桌面端要重新打开这条会话才看得到新内容", "DSH's command line replies to this in the background. Reopen the conversation in the desktop app to see new content")
+        ? tr("DSH 命令行在回复", "CLI is replying")
         : meta.tool === "cursor"
-        ? tr("Cursor 窗口发不出去（比如锁屏了），这条由 Cursor 命令行在后台回复。Cursor 窗口里可能看不到", "The Cursor window cannot send (the screen may be locked), so Cursor's command line replies in the background. It may not show in the Cursor window")
-        : tr("Claude 桌面版发不出去（比如锁屏了），已由 MirrorMixCloud 接管。桌面版要重新点开这条会话才看得到新内容", "The Claude desktop app cannot send (the screen may be locked), so MirrorMixCloud has taken over. Reopen the conversation in the desktop app to see new content");
+          ? tr("Cursor 命令行在回复", "CLI is replying")
+          : tr("桌面版发不出，已接管", "Taken over");
   }
-  if (meta.inputPrompt) return tr("终端正在等待确认，请查看上方提示", "The terminal is waiting for a confirmation. See the prompt above");
-  if (meta.attached !== "process" && turnOpen(state)) return tr("消息响应中...", "Replying...");
-  if (meta.attached !== "process") return tr(`写到 ${toolName[meta.tool]} 桌面端的同一条会话。Enter 发送，Shift+Enter 换行`, `Writes to the same conversation in the ${toolName[meta.tool]} desktop app. Enter sends, Shift+Enter starts a new line`);
-  if (meta.sendEnabled && turnOpen(state)) return tr("这一轮还在进行。现在发送会排进队列", "This turn is still going. A message sent now is queued");
-  if (meta.sendEnabled) return tr("写给这个会话。Enter 发送，Shift+Enter 换行", "Write to this conversation. Enter sends, Shift+Enter starts a new line");
-  return tr("这一轮结束后才能发送", "You can send once this turn ends");
+  if (meta.inputPrompt) {
+    // Codex hides the terminal-status banner; while a reply is on screen the box still needs a short hint.
+    if (meta.tool === "codex" && turnOpen(state)) return tr("消息响应中…", "Replying…");
+    return tr("终端暂时不能接收", "Not accepting");
+  }
+  if (meta.attached !== "process" && turnOpen(state)) return tr("消息响应中…", "Replying…");
+  if (meta.attached !== "process") return tr(`写到 ${toolName[meta.tool]} 同一会话`, `To ${toolName[meta.tool]} chat`);
+  if (meta.sendEnabled && turnOpen(state)) return tr("这一轮还在进行，会排队", "Will be queued");
+  if (meta.sendEnabled) return tr("写给这个会话", "Write a message");
+  return tr("这一轮结束后才能发送", "Turn not done");
 }
 
 
@@ -100,9 +103,6 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   const [tool, setTool] = useState<ToolId>("claude");
   // The list opens on the sessions still replying, across all tools.
   const [railView, setRailView] = useState<RailView>("running");
-  /** The tab last used inside 会话 on a phone (钉住 or a tool), so returning to 会话 lands on it again. */
-  const sessionsView = useRef<RailView>("tool");
-  if (railView !== "running") sessionsView.current = railView;
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [offline, setOffline] = useState(false);
   const [notice, setNotice] = useState("");
@@ -604,7 +604,9 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         );
         if (ok) return send(text, true);
       }
-      if (code === "not_idle") {
+      if (code === "not_idle" && meta.tool === "codex" && !turnOpen(state)) {
+        setNotice(tr("消息未发送。Codex 会话尚未接入，请稍后再试。", "Message not sent. The Codex session is not connected yet. Try again shortly."));
+      } else if (code === "not_idle") {
         setNotice(meta.attached === "claude" ? tr("Claude 正在回复，等这一轮结束再发。", "Claude is replying. Send once this turn ends.") : tr("消息没有发出。这一轮还没结束，等它完成再发。", "The message was not sent. This turn has not ended; send once it finishes."));
       } else {
         setNotice(errorText(code));
@@ -862,11 +864,11 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               </>
             ) : (
               <>
-                <h1>{tr("没有检测到开启的 AI 工具", "No open AI tool found")}</h1>
+                <h1>{tr("没有找到可用的 AI 工具", "No AI tool is ready")}</h1>
                 <p>
                   {tr(
-                    `${shownTools.map((item) => toolName[item]).join("、")} 的客户端都没有在本机开启。打开其中一个，这里会在几秒内自动恢复。`,
-                    `None of ${shownTools.map((item) => toolName[item]).join(", ")} is open on this computer. Open one and this page recovers within a few seconds.`,
+                    `这台电脑上没找到 ${shownTools.map((item) => toolName[item]).join("、")} 的命令行。按帮助里的说明装好并登录其中一个，这里会在几秒内自动恢复。`,
+                    `No command line was found for ${shownTools.map((item) => toolName[item]).join(", ")} on this computer. Install and sign in to one as Help describes, and this page recovers within a few seconds.`,
                   )}
                 </p>
                 <button type="button" className="quiet-button" disabled={checking} onClick={() => void checkNow()}>
@@ -960,10 +962,9 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               )}
               {state?.openError && <p className="banner is-warning">{errorText(state.openError)}</p>}
               {meta?.readOnlyReason && <p className="banner">{errorText(meta.readOnlyReason)}</p>}
-              {meta?.inputPrompt && !meta.prompt && (
+              {meta?.inputPrompt && meta.tool !== "codex" && !meta.prompt && (
                 <div className="banner is-warning">
-                  <p>{tr("终端正在等待你的选择，请在会话终端处理后继续聊天。", "The terminal is waiting for your choice. Answer it in the conversation's terminal, then carry on.")}</p>
-                  <pre style={{ whiteSpace: "pre-wrap", maxHeight: 220, overflow: "auto" }}>{meta.inputPrompt}</pre>
+                  <p>{tr("会话终端暂时无法接收消息。打开终端查看当前状态。", "The session terminal cannot accept messages right now. Open it to check its status.")}</p>
                   <button type="button" onClick={() => { setCmdMode("terminal"); setCmdOpen(true); }}>{tr("打开会话终端", "Open the terminal")}</button>
                 </div>
               )}
@@ -973,7 +974,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
 
               <MessageList session={session} state={state ?? PLACEHOLDER} />
 
-              {meta?.prompt && <PromptCard key={meta.prompt.id} tool={target.tool} sessionId={target.id} prompt={meta.prompt} />}
+              {meta?.prompt && meta.prompt.id !== "codex-session-lock" && <PromptCard key={meta.prompt.id} tool={target.tool} sessionId={target.id} prompt={meta.prompt} />}
 
               <ActionDock
                 tool={target.tool}
@@ -1005,11 +1006,14 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               <Composer
               key={`${target.tool}:${target.id}`}
               sessionKey={`${target.tool}:${target.id}`}
-              enabled={Boolean(meta?.sendEnabled && state?.phase === "ready" && !state.opening)}
-              placeholder={composerHint(state, mobile)}
+              enabled={state?.phase === "ready" && (target.tool === "codex"
+                ? !turnOpen(state)
+                : Boolean(meta?.sendEnabled && !state.opening))}
+              canEditDraft={target.tool === "codex" ? state?.phase === "ready" : undefined}
+              placeholder={composerHint(state)}
               mobile={mobile}
               clearOnSend={target.tool === "cursor"}
-              respondingPlaceholder={target.tool === "cursor" ? tr("消息响应中", "Replying") : undefined}
+              respondingPlaceholder={target.tool === "cursor" || target.tool === "codex" ? tr("消息响应中", "Replying") : undefined}
               queue={
                 target.tool === "cursor"
                   ? state?.messages.filter((message) => message.id.startsWith("queued-")).map((message) => message.text)
@@ -1093,11 +1097,10 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                     showRunning();
                     setScreen("list");
                   } else if (key === "sessions") {
-                    setPluginsOpen(false);
-      setAdminOpen(false);
-      setWorkflowsOpen(false);
-                    // 会话 comes back to the tab last used inside it: 钉住 or a tool.
-                    setRailView(sessionsView.current);
+                    // 会话 always opens on its first tab, 钉住, instead of coming back to whichever tool was
+                    // last open inside it: the pins are the short list kept by hand, so that is where a tap
+                    // on 会话 should land every time.
+                    showPinned();
                     setScreen("list");
                   } else {
                     pluginsEntry.current = false;

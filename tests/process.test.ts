@@ -3,6 +3,7 @@ import { claudeInboxFrames, isClaudePipe } from "../src/process/claudeInbox";
 import { appendDesktopStream } from "../src/process/desktopComposer";
 import { claudeChildEnv, isDesktopClaudeCommand } from "../src/process/hostAuth";
 import { isOccupied } from "../src/process/occupancy";
+import { desktopAppPids } from "../src/settings/toolSettings";
 import { launchSpec, projectCliPath, resolveBins, terminalEnv } from "../src/process/launch";
 
 const bins = {
@@ -32,6 +33,25 @@ describe("isOccupied", () => {
     ];
     expect(isOccupied("sess-1", processes, [10])).toBe(false);
     expect(isOccupied("sess-2", processes, [10])).toBe(true);
+  });
+
+  // The Claude desktop app runs its conversations through the same command line, under its own window process.
+  const app = { pid: 20, parentPid: 1, commandLine: String.raw`"C:\Program Files\WindowsApps\Claude_7.3_x64__abc\app\Claude.exe"` };
+  const appHelper = { pid: 21, parentPid: 20, commandLine: String.raw`"C:\Program Files\WindowsApps\Claude_7.3_x64__abc\app\Claude.exe" --type=utility --utility-sub-type=node.mojom.NodeService` };
+  const appSession = { pid: 22, parentPid: 21, commandLine: String.raw`C:\Claude-Data\claude-code\2.1.331\claude.exe --output-format stream-json --resume=sess-app` };
+  const myTerminal = { pid: 30, parentPid: 1, commandLine: "claude.exe --resume sess-mine" };
+
+  it("lets MirrorMixCloud take a session over from a tool's own desktop app", () => {
+    const processes = [app, appHelper, appSession, myTerminal];
+    const apps = desktopAppPids(processes);
+    expect(apps).toContain(20);
+    expect(apps).toContain(21);
+    // The app's conversation is not held against us: the page resumes it through the CLI instead.
+    expect(isOccupied("sess-app", processes, [], apps)).toBe(false);
+    // A terminal the person opened themselves still is: two command lines would write the same transcript.
+    expect(isOccupied("sess-mine", processes, [], apps)).toBe(true);
+    // Without the app's pids it would refuse, which is what it used to do.
+    expect(isOccupied("sess-app", processes, [])).toBe(true);
   });
 });
 
@@ -131,6 +151,11 @@ describe("isClaudePipe", () => {
 });
 
 describe("resolveBins", () => {
+  it("skips a stale project Claude shim and resolves the next installed CLI", () => {
+    const installed = "C:\\tools\\claude.exe";
+    const where = (name: string) => name === "claude" ? ["E:\\app\\node_modules\\.bin\\claude.cmd", installed] : [];
+    expect(resolveBins(where, "node.exe", undefined, (file) => file === installed).claudeExe).toBe(installed);
+  });
   it("preselects standalone mode only when a native CLI advertises it", () => {
     const where = (name: string) => name === "claude" ? "C:\\claude.exe" : "C:\\codex.exe";
     const resolved = resolveBins(where, "node.exe", () => "Options: --no-daemon");

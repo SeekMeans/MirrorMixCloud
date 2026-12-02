@@ -19,6 +19,7 @@ function codexFixture(locked: boolean) {
   );
   const writes: string[] = [];
   const queued: string[] = [];
+  let output = (_data: string) => {};
   const pty: PtyLike = {
     pid: 4,
     write(data) {
@@ -26,7 +27,7 @@ function codexFixture(locked: boolean) {
     },
     resize() {},
     kill() {},
-    onData() {},
+    onData(listener) { output = listener; },
     onExit() {},
   };
   const supervisor = createSupervisor({
@@ -39,8 +40,41 @@ function codexFixture(locked: boolean) {
     },
     spawn: () => pty,
   });
-  return { supervisor, writes, queued };
+  return { supervisor, writes, queued, writeScreen: (data: string) => output(data) };
 }
+
+it("retries a Codex session lock on send, then delivers once the terminal is writable", async () => {
+  const { supervisor, writes, writeScreen } = codexFixture(false);
+  try {
+    supervisor.open("codex", sessionId);
+    writeScreen("This conversation is open in another app    r to retry\r\nClose it there and press R to continue here.");
+    await expect.poll(() => supervisor.getSession("codex", sessionId).sendEnabled).toBe(false);
+    const sending = supervisor.send("codex", sessionId, "继续");
+    expect(writes).toEqual(["r"]);
+    writeScreen("\u001b[2J\u001b[H› ");
+    await sending;
+    expect(writes).toEqual(["r", "\u001b[200~继续\u001b[201~", "\r"]);
+  } finally {
+    supervisor.dispose();
+  }
+});
+
+it("queues through the daemon when another app keeps the Codex session lock after retry", async () => {
+  const { supervisor, writes, queued, writeScreen } = codexFixture(false);
+  try {
+    supervisor.open("codex", sessionId);
+    writeScreen("This conversation is open in another app    r to retry\r\nClose it there and press R to continue here.");
+    await expect.poll(() => supervisor.getSession("codex", sessionId).sendEnabled).toBe(false);
+    await supervisor.send("codex", sessionId, "桌面占着也发出去");
+    expect(writes).toEqual(["r"]);
+    expect(queued).toEqual(["桌面占着也发出去"]);
+    const session = supervisor.catalog().codex.flatMap((group) => group.sessions).find((item) => item.id === sessionId);
+    expect(session?.working).toBe(true);
+    expect(session?.asking).toBeFalsy();
+  } finally {
+    supervisor.dispose();
+  }
+});
 
 describe("Codex while the screen is locked", () => {
   it("queues the message with the daemon instead of typing into the frozen terminal", async () => {
@@ -49,6 +83,13 @@ describe("Codex while the screen is locked", () => {
     await supervisor.send("codex", sessionId, "锁屏也要发出去");
     expect(queued).toEqual(["锁屏也要发出去"]);
     expect(writes).toEqual([]);
+    // Codex keeps the words as a pending user line until the daemon writes them into the transcript.
+    expect(supervisor.getSession("codex", sessionId).messages).toContainEqual(
+      expect.objectContaining({ id: "pending-user", role: "user", text: "锁屏也要发出去" }),
+    );
+    expect(supervisor.catalog().codex.flatMap((group) => group.sessions)).toContainEqual(
+      expect.objectContaining({ id: sessionId, working: true }),
+    );
     supervisor.dispose();
   });
 

@@ -11,6 +11,7 @@ import { createSshManager } from "../ssh/manager";
 import { createSshStore } from "../ssh/store";
 import { dpapiBox } from "../settings/secrets";
 import type { ProcessInfo } from "../process/occupancy";
+import type { ToolId } from "../shared/types";
 import { createCursorComposer } from "../process/cursorComposer";
 import { createDesktopComposer } from "../process/desktopComposer";
 import { terminalElevation } from "../process/terminalPrivilege";
@@ -145,19 +146,19 @@ function deepseekBins(): DeepseekBins | null {
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-function where(name: string): string | null {
+function where(name: string): string[] {
+  let onPath: string[] = [];
   try {
     // where.exe's own "not found" goes to stderr in the console's code page; a missing CLI is reported below instead.
-    const onPath = execFileSync("where.exe", [name], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
-      .split(/\r?\n/).map(line => line.trim()).find(Boolean);
-    if (onPath) return onPath;
+    onPath = execFileSync("where.exe", [name], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
+      .split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   } catch { /* nothing on PATH; the project dependency below may still be there */ }
   const local = projectCliPath(appRoot, name);
-  return local && existsSync(local) ? local : null;
+  return local && existsSync(local) ? [...onPath, local] : onPath;
 }
 // Desktop mode neither requires CLI installs nor reads their authentication.
 const bins = desktopOnly ? { claudeExe: "", nodeExe: "", codexJs: "" } : resolveBins(where, process.execPath, file =>
-  execFileSync(file, ["--help"], { encoding: "utf8", windowsHide: true, timeout: 10_000 }));
+  execFileSync(file, ["--help"], { encoding: "utf8", windowsHide: true, timeout: 10_000 }), existsSync);
 if (!desktopOnly) {
   if (!bins.claudeExe) console.warn("[setup] Claude Code 命令行没找到（在项目目录运行 npm install）。桌面版和其他功能照常可用。");
   if (!bins.codexJs && !("codexExe" in bins && bins.codexExe)) console.warn("[setup] Codex 命令行没找到（在项目目录运行 npm install）。桌面版和其他功能照常可用。");
@@ -178,6 +179,7 @@ const workstation = createWorkstationLock();
 const codexGuard = (cwd: string) => users.codexArgs(cwd, usesLegacySandbox(readCodexConfig(process.env.CODEX_HOME || path.join(home, ".codex"))));
 const supervisor = createSupervisor({
   bins,
+  messageLogDir: path.join(dataHome, "message-logs"),
   codexArgsFor: codexGuard,
   desktopOnly,
   roots,
@@ -249,7 +251,18 @@ const port = Number(process.env.AIMISS_PORT ?? 3789);
 // Pages running on this PC (a dev server) are shown through this second listener, at the root of their own address.
 const previewPort = Number(process.env.AIMISS_PREVIEW_PORT ?? port + 1);
 const preview = createPreview({ port: previewPort, blocked: [port, previewPort] });
-const settings = createSettingsStore(process.env.AIMISS_SETTINGS || path.join(dataHome, "settings.json"), listProcesses);
+/**
+ * Which tools can be used from here. Every transport goes through the command line, so what counts is whether
+ * that command line is installed — not whether the tool's desktop app happens to be open. A tool whose CLI is
+ * there but not signed in reaches its own sign-in prompt in the terminal; 帮助 says how to sign each one in.
+ */
+const cliReady = (): Record<ToolId, boolean> => ({
+  claude: Boolean(bins.claudeExe),
+  codex: Boolean(bins.codexJs || bins.codexExe),
+  cursor: Boolean(cursorBins),
+  deepseek: Boolean(deepseekBins()),
+});
+const settings = createSettingsStore(process.env.AIMISS_SETTINGS || path.join(dataHome, "settings.json"), listProcesses, cliReady);
 // Reaching this PC from outside through your own server, switched on in Settings.
 const remoteConfigFile = path.resolve(process.env.MIRRORMIX_CONFIG || "mirrormix.config.json");
 const remoteServer = loadRemoteServer(remoteConfigFile);

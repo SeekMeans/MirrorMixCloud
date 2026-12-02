@@ -632,6 +632,153 @@ describe("cursor send", () => {
     busy.dispose();
     locked.dispose();
   });
+
+  it("queues a follow-up instead of killing the running CLI reply, so the second message is not lost", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aimiss-cursor-cli-queue-"));
+    const dbPath = path.join(root, "state.vscdb");
+    const workspace = path.join(root, "workspace");
+    mkdirSync(workspace, { recursive: true });
+    const require = createRequire(import.meta.url);
+    const { DatabaseSync } = require(["node", "sqlite"].join(":")) as {
+      DatabaseSync: new (location: string) => {
+        exec(sql: string): void;
+        prepare(sql: string): { run(...args: unknown[]): unknown };
+        close(): void;
+      };
+    };
+    const db = new DatabaseSync(dbPath);
+    db.exec(
+      "CREATE TABLE composerHeaders (composerId TEXT, workspaceId TEXT, createdAt INTEGER, lastUpdatedAt INTEGER, isArchived INTEGER, isSubagent INTEGER, recency INTEGER, checkpointAt INTEGER, value TEXT, subagentTypeName TEXT)",
+    );
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    const id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    db.prepare(
+      "INSERT INTO composerHeaders (composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, value) VALUES (?, '', 0, ?, 0, 0, ?)",
+    ).run(
+      id,
+      1_600_000_000_000,
+      JSON.stringify({ name: "连发", lastUpdatedAt: 1_600_000_000_000, workspaceIdentifier: { uri: { fsPath: workspace } } }),
+    );
+    db.close();
+    clearCursorCache();
+
+    const prompts: string[] = [];
+    const exits: Array<(code: number) => void> = [];
+    const supervisor = createSupervisor({
+      bins: { claudeExe: "claude.exe", nodeExe: "node.exe", codexJs: "codex.js" },
+      roots: {
+        claudeProjectsDir: path.join(root, "missing-claude"),
+        codexSessionsDir: path.join(root, "missing-codex"),
+        claudeDataDir: "",
+        cursorStateDb: dbPath,
+        cursorProjectsDir: path.join(root, "projects"),
+      },
+      listProcesses: () => [],
+      spawn: () => {
+        throw new Error("spawn");
+      },
+      cursorStartWaitMs: 30,
+      startCursor: (_runId, _cwd, text, onExit) => {
+        prompts.push(text);
+        exits.push(onExit);
+        return { kill() {} };
+      },
+    });
+    try {
+      supervisor.open("cursor", id);
+      await supervisor.send("cursor", id, "第一条");
+      await supervisor.send("cursor", id, "第二条");
+      expect(prompts).toEqual(["第一条"]);
+      expect(supervisor.getSession("cursor", id).messages.map((message) => message.text)).toEqual(
+        expect.arrayContaining(["第一条", "第二条"]),
+      );
+      exits[0]?.(0);
+      await expect.poll(() => prompts.slice()).toEqual(["第一条", "第二条"]);
+    } finally {
+      supervisor.dispose();
+    }
+  });
+
+  it("keeps a running turn while the command-line agent is still replying", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aimiss-cursor-cli-turn-"));
+    const dbPath = path.join(root, "state.vscdb");
+    const workspace = path.join(root, "workspace");
+    mkdirSync(workspace, { recursive: true });
+    const require = createRequire(import.meta.url);
+    const { DatabaseSync } = require(["node", "sqlite"].join(":")) as {
+      DatabaseSync: new (location: string) => {
+        exec(sql: string): void;
+        prepare(sql: string): { run(...args: unknown[]): unknown };
+        close(): void;
+      };
+    };
+    const db = new DatabaseSync(dbPath);
+    db.exec(
+      "CREATE TABLE composerHeaders (composerId TEXT, workspaceId TEXT, createdAt INTEGER, lastUpdatedAt INTEGER, isArchived INTEGER, isSubagent INTEGER, recency INTEGER, checkpointAt INTEGER, value TEXT, subagentTypeName TEXT)",
+    );
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    const id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    db.prepare(
+      "INSERT INTO composerHeaders (composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, value) VALUES (?, '', 0, ?, 0, 0, ?)",
+    ).run(
+      id,
+      1_600_000_000_000,
+      JSON.stringify({ name: "CLI 回复", lastUpdatedAt: 1_600_000_000_000, workspaceIdentifier: { uri: { fsPath: workspace } } }),
+    );
+    db.close();
+    clearCursorCache();
+
+    let finish: ((code: number) => void) | undefined;
+    let killed = false;
+    const supervisor = createSupervisor({
+      bins: { claudeExe: "claude.exe", nodeExe: "node.exe", codexJs: "codex.js" },
+      roots: {
+        claudeProjectsDir: path.join(root, "missing-claude"),
+        codexSessionsDir: path.join(root, "missing-codex"),
+        claudeDataDir: "",
+        cursorStateDb: dbPath,
+        cursorProjectsDir: path.join(root, "projects"),
+      },
+      listProcesses: () => [],
+      spawn: () => {
+        throw new Error("spawn");
+      },
+      cursorStartWaitMs: 30,
+      startCursor: (_runId, _cwd, _text, onExit) => {
+        finish = (code) => onExit(code, "");
+        return {
+          kill() {
+            killed = true;
+            finish?.(0);
+          },
+        };
+      },
+    });
+    try {
+      supervisor.open("cursor", id);
+      await supervisor.send("cursor", id, "请继续");
+      // The agent is still running: the page needs an open turn so Stop and “responding” show.
+      expect(supervisor.getSession("cursor", id).messages).toContainEqual(
+        expect.objectContaining({ id: "pending-turn", role: "turn" }),
+      );
+      // The chat file may already look idle (turn complete) once the user line is stored; the CLI is still working.
+      const live = new DatabaseSync(dbPath);
+      live.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)").run(
+        `bubbleId:${id}:22222222-2222-4222-8222-222222222222`,
+        JSON.stringify({ type: 1, text: "请继续", createdAt: new Date().toISOString() }),
+      );
+      live.close();
+      clearCursorCache();
+      expect(supervisor.getSession("cursor", id).messages).toContainEqual(
+        expect.objectContaining({ id: "pending-turn", role: "turn" }),
+      );
+      await supervisor.interrupt("cursor", id);
+      expect(killed).toBe(true);
+      expect(supervisor.getSession("cursor", id).messages.some((message) => message.id === "pending-turn")).toBe(false);
+    } finally {
+      supervisor.dispose();
+    }
+  });
 });
 
 describe("resolveCursorAgent", () => {

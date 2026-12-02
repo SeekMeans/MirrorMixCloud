@@ -50,11 +50,21 @@ interface HeaderRow {
 
 /** After this long with no composer write, a run whose status is not `generating` has stopped. */
 const RUN_QUIET_MS = 20_000;
+/**
+ * `composerData.status === "generating"` is sometimes left set after a command-line reply finishes.
+ * Without a cap that stuck flag parked a live “Working…” round under every message forever.
+ */
+const GENERATING_STALE_MS = 3 * 60_000;
 
 /** The same rule Cursor uses for the sidebar: generating, or a composer that is still being written. */
-export function cursorRunOpen(row: { generating: boolean; activeAt: number }): boolean {
-  if (row.generating) return true;
-  return row.activeAt > 0 && Date.now() - row.activeAt < RUN_QUIET_MS;
+export function cursorRunOpen(row: { generating: boolean; activeAt: number }, now = Date.now()): boolean {
+  if (row.activeAt > 0) {
+    const age = now - row.activeAt;
+    if (row.generating) return age < GENERATING_STALE_MS;
+    return age < RUN_QUIET_MS;
+  }
+  // No checkpoint time: trust a fresh generating flag only until something has written.
+  return false;
 }
 
 function present(row: HeaderRow): HeaderRow {

@@ -105,3 +105,46 @@ describe("列表顶上的名字", () => {
     }
   });
 });
+
+describe("钉住：文件夹按最后更新时间排", () => {
+  const at = (tool: "claude" | "codex", id: string, updatedAt: string) => ({
+    tool,
+    id,
+    title: id,
+    updatedAt,
+    status: "idle" as const,
+    pinned: false,
+    working: false,
+    unseen: false,
+  });
+  const site = at("claude", "site-1", "2026-12-01T10:00:00.000Z");
+  const shopOld = at("claude", "shop-1", "2026-11-30T09:00:00.000Z");
+  const shopNew = at("codex", "shop-2", "2026-12-01T18:00:00.000Z");
+  const catalog = {
+    claude: [
+      { path: "E:/site", missing: false, sessions: [site] },
+      { path: "E:/shop", missing: false, sessions: [shopOld] },
+    ],
+    codex: [{ path: "E:/shop", missing: false, sessions: [shopNew] }],
+    cursor: [],
+    deepseek: [],
+    quotas: {},
+  } as unknown as Parameters<typeof import("../client/src/Sidebar").pinnedFolders>[0];
+
+  it("puts the folder whose session moved last first, and its newest session on top", async () => {
+    const { pinnedFolders } = await import("../client/src/Sidebar");
+    // Pinned in this order: site first, then the older shop session, then the newer one.
+    const folders = pinnedFolders(catalog, ["claude", "codex"], ["claude:site-1", "claude:shop-1", "codex:shop-2"]);
+    expect(folders.map((folder) => folder.path)).toEqual(["E:/shop", "E:/site"]);
+    // Sessions of different tools share the folder, newest first.
+    expect(folders[0].rows.map((row) => row.session.id)).toEqual(["shop-2", "shop-1"]);
+    expect(folders[0].rows.map((row) => row.tool)).toEqual(["codex", "claude"]);
+  });
+
+  it("skips a pin whose session is gone, and has nothing to show without a catalog", async () => {
+    const { pinnedFolders } = await import("../client/src/Sidebar");
+    const folders = pinnedFolders(catalog, ["claude", "codex"], ["claude:went-away", "claude:site-1"]);
+    expect(folders.map((folder) => folder.path)).toEqual(["E:/site"]);
+    expect(pinnedFolders(null, ["claude"], ["claude:site-1"])).toEqual([]);
+  });
+});
