@@ -45,6 +45,7 @@ const ERRORS: Record<string, [string, string]> = {
   delete_failed: ["没有删掉，文件可能正被别的程序占用。稍后再试。", "Not deleted; another program may be using the file. Try again later."],
   occupied: ["这条会话正在另一个命令行里打开着。先在那边关掉它，这里会用命令行接着聊。", "This conversation is open in another command line. Close it there and it carries on here through the command line."],
   codex_session_in_use: ["消息未发送。Codex 会话仍被另一个应用占用，请在那边关闭会话后再发送。", "Message not sent. Another app still holds this Codex session. Close it there, then send again."],
+  codex_read_only: ["消息未发送。Codex 将这条会话标记为只读或不可用。", "Message not sent. Codex reports that this conversation is read-only or unavailable."],
   bad_origin: [
     "请求被拒绝：当前页面的地址没有被允许。经过反向代理访问时，在 MIRRORMIX_ALLOWED_ORIGINS 里加上它。",
     "Request refused: this page's address is not allowed. When going through a reverse proxy, add it to MIRRORMIX_ALLOWED_ORIGINS.",

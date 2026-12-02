@@ -161,6 +161,7 @@ interface Runtime {
   echoSeen?: number;
   pendingTurn?: boolean;
   codexSending?: boolean;
+  codexPtySending?: boolean;
   /** Follow-ups sent while a round is still running. `seen` is how many times that text was already in the transcript. */
   queued?: QueuedItem[];
   /** The session the process was asked to resume, kept so it can be started again. */
@@ -1066,6 +1067,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   const send = async (tool: ToolId, id: string, text: string, sendOptions: { replaceDraft?: boolean } = {}) => {
     if (!text.trim() || text.length > MAX_TEXT) throw new ApiError(400, "bad_request");
     let runtime = runtimeFor(tool, id);
+    if (runtime?.codexPtySending) throw new ApiError(409, "not_idle");
     // A session taken over here keeps its own process; going back to the window would drop it.
     const inbox = runtime?.pty && !runtime.takenOver ? externalInbox(tool, id) ?? (desktopRow(tool, id) ? VIA_WINDOW : null) : null;
     if (runtime && inbox) {
@@ -1497,12 +1499,22 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         }
       } else if (tool === "codex") {
         const terminal = runtime.pty;
-        terminal.write(`\u001b[200~${text}\u001b[201~`);
-        // Codex treats a fast text+Enter burst as pasted input. End the bracketed paste first,
-        // then submit a separate key event once its input loop has consumed the text.
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        if (runtime.pty !== terminal || runtime.status !== "running") throw new ApiError(409, "not_idle");
-        terminal.write("\r");
+        runtime.codexPtySending = true;
+        try {
+          terminal.write(`\u001b[200~${text}\u001b[201~`);
+          // Codex treats a fast text+Enter burst as pasted input. End the bracketed paste first,
+          // then submit a separate key event once its input loop has consumed the text.
+          await pause(200);
+          if (runtime.pty !== terminal || runtime.status !== "running") throw new ApiError(409, "not_idle");
+          terminal.write("\r");
+          // Let the terminal mirror render an immediate refusal before accepting the send.
+          await pause(200);
+          if (/This conversation is read-only or unavailable[;,.]?\s+no\s+operation\s+was\s+sent/i.test(runtime.mirror.lines().join(" "))) {
+            throw new ApiError(409, "codex_read_only");
+          }
+        } finally {
+          runtime.codexPtySending = false;
+        }
       } else {
         runtime.pty.write(`${text}\r`);
       }

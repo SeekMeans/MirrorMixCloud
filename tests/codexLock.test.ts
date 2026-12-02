@@ -6,7 +6,7 @@ import { createSupervisor, type PtyLike } from "../src/process/supervisor";
 
 const sessionId = "11111111-1111-4111-8111-111111111111";
 
-function codexFixture(locked: boolean) {
+function codexFixture(locked: boolean, replyToEnter = "") {
   const root = mkdtempSync(path.join(tmpdir(), "aimiss-codex-lock-"));
   const cwd = path.join(root, "work");
   const sessions = path.join(root, "sessions");
@@ -24,6 +24,7 @@ function codexFixture(locked: boolean) {
     pid: 4,
     write(data) {
       writes.push(data);
+      if (data === "\r" && replyToEnter) output(replyToEnter);
     },
     resize() {},
     kill() {},
@@ -54,6 +55,19 @@ it("retries a Codex session lock on send, then delivers once the terminal is wri
     writeScreen("\u001b[2J\u001b[H› ");
     await sending;
     expect(writes).toEqual(["r", "\u001b[200~继续\u001b[201~", "\r"]);
+  } finally {
+    supervisor.dispose();
+  }
+});
+
+it("rejects a send that the Codex terminal reports as read-only", async () => {
+  const { supervisor } = codexFixture(false, "This conversation is read-only or unavailable; no\r\noperation was sent.");
+  try {
+    supervisor.open("codex", sessionId);
+    await expect(supervisor.send("codex", sessionId, "发送失败")).rejects.toMatchObject({ code: "codex_read_only" });
+    expect(supervisor.getSession("codex", sessionId).messages).not.toContainEqual(
+      expect.objectContaining({ text: "发送失败" }),
+    );
   } finally {
     supervisor.dispose();
   }
