@@ -400,10 +400,15 @@ export function cursorMeta(stateDb: string | undefined, id: string): HeaderRow |
 export function listCursorSessions(stateDb: string | undefined, projectsDir: string | undefined): CursorSessionRecord[] {
   if (!stateDb) return [];
   const files = transcriptFiles(projectsDir ?? "");
-  return readHeaders(stateDb).map((row) => ({
-    ...present(row),
-    filePath: files.get(row.id.toLowerCase()) ?? `cursor:${row.id}`,
-  }));
+  return readHeaders(stateDb).map((row) => {
+    const transcript = files.get(row.id.toLowerCase());
+    const transcriptTime = transcript ? statSync(transcript, { throwIfNoEntry: false })?.mtime.toISOString() : undefined;
+    return {
+      ...present(row),
+      updatedAt: transcriptTime && transcriptTime > row.updatedAt ? transcriptTime : row.updatedAt,
+      filePath: transcript ?? `cursor:${row.id}`,
+    };
+  });
 }
 
 /** The text of each item still waiting in Cursor's own queue. Items that have started are no longer here. */

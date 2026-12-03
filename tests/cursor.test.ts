@@ -349,10 +349,13 @@ describe("cursor catalog", () => {
     const dbPath = path.join(root, "state.vscdb");
     const projects = path.join(root, "projects", "aime", "agent-transcripts", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
     mkdirSync(projects, { recursive: true });
+    const transcriptFile = path.join(projects, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl");
+    const transcriptUpdatedAt = new Date("2026-12-03T12:20:20.000Z");
     writeFileSync(
-      path.join(projects, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl"),
+      transcriptFile,
       JSON.stringify({ role: "user", message: { content: [{ type: "text", text: "你好" }] } }),
     );
+    utimesSync(transcriptFile, transcriptUpdatedAt, transcriptUpdatedAt);
     const require = createRequire(import.meta.url);
     const { DatabaseSync } = require(["node", "sqlite"].join(":")) as {
       DatabaseSync: new (location: string) => {
@@ -377,12 +380,16 @@ describe("cursor catalog", () => {
         workspaceIdentifier: { uri: { fsPath: workspace } },
         ...extra,
       });
-    insert.run("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 1_700_000_000_000, 0, 0, header("正在写", 1_700_000_000_000, { unfinishedRunAt: 1_700_000_000_000, hasUnreadMessages: true }));
+    insert.run("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 1_700_000_000_000, 0, 0, header("正在写", 1_700_000_000_000, { unfinishedRunAt: Date.now(), hasUnreadMessages: true }));
     insert.run("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 1_600_000_000_000, 0, 0, header("写完了", 1_600_000_000_000, { hasUnreadMessages: true }));
     insert.run("ffffffff-ffff-4fff-8fff-ffffffffffff", 1_650_000_000_000, 0, 0, header("停了", 1_650_000_000_000, { unfinishedRunAt: 1_650_000_000_000, hasUnreadMessages: true }));
     insert.run("cccccccc-cccc-4ccc-8ccc-cccccccccccc", 1_500_000_000_000, 1, 0, header("归档", 1_500_000_000_000, {}));
     insert.run("dddddddd-dddd-4ddd-8ddd-dddddddddddd", 1_500_000_000_000, 0, 1, header("子任务", 1_500_000_000_000, {}));
     const bubble = db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)");
+    bubble.run(
+      "bubbleId:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:11111111-1111-4111-8111-111111111111",
+      JSON.stringify({ type: 1, text: "Older database question", createdAt: "2025-11-01T00:00:00.000Z" }),
+    );
     const id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     bubble.run(
       `bubbleId:${id}:11111111-1111-4111-8111-111111111111`,
@@ -422,6 +429,11 @@ describe("cursor catalog", () => {
       },
     ]);
     const opened = readSession("cursor", "cursor:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", dbPath);
+    expect(catalog.cursor[0].sessions[0].updatedAt).toBe(transcriptUpdatedAt.toISOString());
+    const live = readSession("cursor", transcriptFile, dbPath);
+    expect(live?.updatedAt).toBe(transcriptUpdatedAt.toISOString());
+    expect(live?.messages.filter((message) => message.role === "user")).toHaveLength(1);
+    expect(live?.messages.some((message) => message.text === "Older database question")).toBe(false);
     expect(opened?.messages.map((message) => message.role)).toEqual(["user", "assistant", "turn"]);
     expect(opened?.messages[0]).toMatchObject({ text: "你好" });
     expect(opened?.messages[1]).toMatchObject({ text: "你好，我在。" });

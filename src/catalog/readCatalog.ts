@@ -108,7 +108,13 @@ export function listCodexSessionFiles(sessionsDir: string): string[] {
 function applyCursorMeta(parsed: ParsedSession, stateDb: string | undefined): ParsedSession {
   const meta = cursorMeta(stateDb, parsed.id);
   if (!meta) return parsed;
-  return { ...parsed, cwd: meta.cwd || parsed.cwd, title: meta.title || parsed.title, turnComplete: meta.turnComplete, updatedAt: meta.updatedAt };
+  return {
+    ...parsed,
+    cwd: meta.cwd || parsed.cwd,
+    title: meta.title || parsed.title,
+    turnComplete: meta.turnComplete,
+    updatedAt: meta.updatedAt > parsed.updatedAt ? meta.updatedAt : parsed.updatedAt,
+  };
 }
 
 function cursorFromBubbles(id: string, stateDb: string | undefined): ParsedSession | null {
@@ -139,7 +145,14 @@ function withLiveTurn(parsed: ParsedSession, stateDb: string | undefined): Parse
   let next = parsed;
   if (live.length && (!idle || openTail)) {
     const fresh = parseCursorBubbles(parsed.id, live, parsed.updatedAt, parsed.cwd, idle);
-    if (fresh.messages.length) {
+    const newestFirst = [...parsed.messages].reverse();
+    const savedUser = newestFirst.find((message) => message.role === "user");
+    const savedStart = newestFirst.find((message) => message.role === "turn")?.startedAt;
+    const freshUser = fresh.messages.find((message) => message.role === "user");
+    // Composer storage can still point at an older question while the JSONL has moved on.
+    const olderQuestion = savedStart && savedUser && freshUser && savedUser.text !== freshUser.text &&
+      Date.parse(live[0].createdAt) < Date.parse(savedStart);
+    if (fresh.messages.length && !olderQuestion) {
       let end = 0;
       parsed.messages.forEach((message, index) => {
         if (message.role === "turn" && message.endedAt) end = index + 1;
