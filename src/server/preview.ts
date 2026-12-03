@@ -309,8 +309,8 @@ export function fileInFolder(root: string, requestPath: string): string | null {
   if (!inside(real)) return null;
   try {
     if (statSync(real).isDirectory()) {
-      const index = path.join(real, "index.html");
-      return statSync(index).isFile() ? index : null;
+      const index = realpathSync(path.join(real, "index.html"));
+      return inside(index) && statSync(index).isFile() ? index : null;
     }
   } catch {
     return null;

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { api, type HtmlFile, type ListeningPort, type PreviewPickView, type PreviewRequest, type ToolId } from "./api";
 import { CloseIcon, GlobeIcon, PlusIcon, Spinner, TrashIcon } from "./icons";
+import { isMember } from "./role";
 
 import { tr } from "./i18n";
 function ago(iso: string): string {
@@ -28,12 +29,14 @@ type PickedPort = { port: number; name?: string };
  * (added here). Picking one opens it in a new tab through MirrorMixCloud, so it works from a phone and the tunnel too.
  */
 export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
+  const canPreviewServices = !isMember();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<PreviewPickView | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [running, setRunning] = useState<ListeningPort[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [tab, setTab] = useState<"files" | "services">("files");
+  const activeTab = canPreviewServices ? tab : "files";
   const [newName, setNewName] = useState("");
   const [newPort, setNewPort] = useState("");
   const [saving, setSaving] = useState(false);
@@ -49,10 +52,11 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
     setView(null);
     setLoadFailed(false);
     setRunning(null);
-    api
-      .previewPorts()
-      .then((result) => setRunning(result.ports))
-      .catch(() => setRunning([]));
+    if (canPreviewServices) {
+      api.previewPorts()
+        .then((result) => setRunning(result.ports))
+        .catch(() => setRunning([]));
+    }
     try {
       setView(await api.previewPicks(tool, id));
     } catch {
@@ -170,10 +174,14 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
       <button
         type="button"
         className={open ? "icon-button is-on" : "icon-button"}
-        aria-label={tr("浏览器：打开这个项目的网页文件和本地服务", "Browser: open this project's web files and local services")}
+        aria-label={canPreviewServices
+          ? tr("浏览器：打开这个项目的网页文件和本地服务", "Browser: open this project's web files and local services")
+          : tr("浏览器：打开这个项目的网页文件", "Browser: open this project's web files")}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title={tr("浏览器：这个项目的网页文件和本地服务", "Browser: this project's web files and local services")}
+        title={canPreviewServices
+          ? tr("浏览器：这个项目的网页文件和本地服务", "Browser: this project's web files and local services")
+          : tr("浏览器：这个项目的网页文件", "Browser: this project's web files")}
         onClick={() => setOpen((value) => !value)}
       >
         <GlobeIcon />
@@ -183,13 +191,13 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
         <div className={stage ? "preview-menu is-docked" : "preview-menu"} role="dialog" aria-label={tr("浏览器", "Browser")} ref={menu} data-dock-panel="">
           <div className="preview-bar">
             <div className="preview-tabs" role="tablist" aria-label={tr("浏览器列表", "Browser list")}>
-              {(["files", "services"] as const).map((key) => (
+              {(["files", "services"] as const).filter((key) => key === "files" || canPreviewServices).map((key) => (
                 <button
                   key={key}
                   type="button"
                   role="tab"
-                  aria-selected={tab === key}
-                  className={tab === key ? "preview-tab is-on" : "preview-tab"}
+                  aria-selected={activeTab === key}
+                  className={activeTab === key ? "preview-tab is-on" : "preview-tab"}
                   onClick={() => { setTab(key); setError(""); }}
                 >
                   {key === "files" ? tr("文件", "Files") : tr("服务", "Services")}
@@ -215,7 +223,7 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
             </div>
           ) : (
             <>
-              {tab === "files" && (fileRows.length === 0 ? (
+              {activeTab === "files" && (fileRows.length === 0 ? (
                 <p className="preview-empty">{tr("还没有文件。在资源管理器里预览 HTML 或 Markdown 文件时，点右上角的 ＋ 加到这里。", "No files yet. When previewing an HTML or Markdown file in Files, click ＋ at the top right to add it here.")}</p>
               ) : (
                 <ul className="preview-list">
@@ -255,7 +263,7 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
                 </ul>
               ))}
 
-              {tab === "services" && (pickedPorts.length === 0 && !adding ? (
+              {activeTab === "services" && (pickedPorts.length === 0 && !adding ? (
                 <p className="preview-empty">{tr("还没有服务。添加一个，填上名字和端口。", "No services yet. Add one with a name and a port.")}</p>
               ) : (
                 <ul className="preview-list">
@@ -295,7 +303,7 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
                   })}
                 </ul>
               ))}
-              {tab === "services" && (adding ? (
+              {activeTab === "services" && (adding ? (
                 <form className="preview-add" onSubmit={(event) => void addService(event)}>
                   <strong className="preview-add-title">{tr("添加服务", "Add service")}</strong>
                   <label className="preview-field">

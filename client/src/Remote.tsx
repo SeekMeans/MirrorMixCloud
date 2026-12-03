@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api, type RemoteApplication, type RemoteBindCode, type RemoteView } from "./api";
-import { CloseIcon, EyeIcon, EyeOffIcon, Spinner, WeChatIcon } from "./icons";
+import { CloseIcon, EyeIcon, EyeOffIcon, Spinner, TrashIcon, WeChatIcon } from "./icons";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 import { tr } from "./i18n";
 const STATE_TEXT = (): Record<RemoteView["status"]["state"], string> => ({
@@ -30,6 +31,7 @@ function errorText(failure: Failure | undefined): string {
   if (code === "bad_access_password") return tr(`访问密码至少 ${ACCESS_MIN} 位。`, `The access password needs at least ${ACCESS_MIN} characters.`);
   if (code === "access_password_required") return tr("开启外网访问前要先设置访问密码。", "Set an access password before turning on remote access.");
   if (code === "api_unreachable") return tr("连不上地址服务器，稍后再试。", "Cannot reach the address server. Try again later.");
+  if (code === "application_not_found") return tr("这条申请记录已不存在。", "This application record is gone.");
   return tr("没有完成。确认 MirrorMixCloud 还在运行，再试一次。", "Not done. Check that MirrorMixCloud is still running and try again.");
 }
 
@@ -41,6 +43,35 @@ function imageUrl(base64: string): string {
 /** Checks a subdomain before sending it; returns what is wrong, or "". */
 function slugProblem(slug: string): string {
   return SUBDOMAIN.test(slug.trim().toLowerCase()) ? "" : errorText({ code: "bad_subdomain" });
+}
+
+function ConnectionTokenNotice({ application }: { application: string }) {
+  const storageKey = `mirrormix.remoteTokenNotice.${application}`;
+  const [show] = useState(() => {
+    try {
+      return localStorage.getItem(storageKey) !== "seen";
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    if (!show) return;
+    try {
+      localStorage.setItem(storageKey, "seen");
+    } catch {
+      // The reminder can still be shown when browser storage is unavailable.
+    }
+  }, [show, storageKey]);
+
+  return show ? (
+    <p className="remote-keep">
+      {tr(
+        "请妥善保管连接口令：换电脑、重装 MirrorMixCloud 后要用域名标识和它重新绑定。不要发给别人，拿到它的人能把这个地址绑到自己电脑上。",
+        "Keep this token safe: you need it with the subdomain to bind again on another computer or after reinstalling. Do not share it; whoever has it can bind this address to their computer.",
+      )}
+    </p>
+  ) : null;
 }
 
 /** The subdomain field: the same for binding and for applying. */
@@ -120,15 +151,22 @@ export function RemotePanel() {
   /** Tokens shown in the application records (eye button), by subdomain. */
   const [shownTokens, setShownTokens] = useState<Record<string, string>>({});
   const [copiedSlug, setCopiedSlug] = useState("");
+  const [deleteRecord, setDeleteRecord] = useState<RemoteApplication | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const revision = useRef(0);
 
   const load = useCallback(async () => {
+    const before = revision.current;
     const unreadable = tr("读不到外网访问的设置。确认 MirrorMixCloud 还在运行。", "Cannot read the remote access settings. Check that MirrorMixCloud is still running.");
     try {
-      setView(await api.remote());
+      const next = await api.remote();
+      if (before !== revision.current) return;
+      setView(next);
       // Read again after a restart: the warning from the missed read no longer holds.
       setError((current) => (current === unreadable ? "" : current));
     } catch {
-      setError(unreadable);
+      if (before === revision.current) setError(unreadable);
     }
   }, []);
 
@@ -297,6 +335,25 @@ export function RemotePanel() {
     }
   };
 
+  const removeApplication = async () => {
+    if (!deleteRecord) return;
+    const { slug } = deleteRecord;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      const next = await api.deleteRemoteApplication(slug);
+      revision.current += 1;
+      setView(next);
+      setShownTokens(({ [slug]: _removed, ...rest }) => rest);
+      setApplied("");
+      setDeleteRecord(null);
+    } catch (failure) {
+      setDeleteError(errorText(failure as Failure));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   if (!view) {
     return (
       <div className="remote-loading">
@@ -308,7 +365,7 @@ export function RemotePanel() {
   const { state, message } = view.status;
   const domain = view.domain || REMOTE_DOMAIN;
   const bindingInfo = view.binding ?? { bound: false, slug: "", wechat: false, nickname: "" };
-  const records = view.applications ?? [];
+  const records = (view.applications ?? []).filter((record) => !record.forUser);
   const url = bindingInfo.bound && view.subdomain ? `https://${view.subdomain}.${domain}` : "";
   const showBindForm = !bindingInfo.bound || rebinding;
   // The form starts from the last binding (a token that stopped working is one click from binding again).
@@ -607,7 +664,7 @@ export function RemotePanel() {
             {records.length ? (
               <ul className="remote-records">
                 {records.map((record) => (
-                  <li key={record.slug}>
+                  <li className="remote-application-record" key={record.slug}>
                     <div className="remote-record-main">
                       <code>{record.slug}.{domain}</code>
                     </div>
@@ -623,12 +680,10 @@ export function RemotePanel() {
                         <button type="button" className="link-button" onClick={() => void copyToken(record.slug)}>
                           {copiedSlug === record.slug ? tr("已复制", "Copied") : tr("复制", "Copy")}
                         </button>
-                        <p className="remote-keep">
-                          {tr(
-                            "请妥善保管连接口令：换电脑、重装 MirrorMixCloud 后要用域名标识和它重新绑定。不要发给别人，拿到它的人能把这个地址绑到自己电脑上。",
-                            "Keep this token safe: you need it with the subdomain to bind again on another computer or after reinstalling. Do not share it; whoever has it can bind this address to their computer.",
-                          )}
-                        </p>
+                        <ConnectionTokenNotice
+                          key={`${record.slug}:${record.submittedAt}`}
+                          application={`${record.slug}:${record.submittedAt}`}
+                        />
                       </div>
                     )}
                     {record.status === "ready" && !record.current && (
@@ -641,6 +696,19 @@ export function RemotePanel() {
                         )}
                       </div>
                     )}
+                    <button
+                      type="button"
+                      className="icon-button remote-record-delete"
+                      title={tr("删除申请记录", "Delete application record")}
+                      aria-label={tr(`删除 ${record.slug} 的申请记录`, `Delete the application record for ${record.slug}`)}
+                      disabled={applying || binding || checking || deleting}
+                      onClick={() => {
+                        setDeleteError("");
+                        setDeleteRecord(record);
+                      }}
+                    >
+                      <TrashIcon />
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -649,6 +717,27 @@ export function RemotePanel() {
             )}
           </section>
         </>
+      )}
+
+      {deleteRecord && (
+        <ConfirmDialog
+          title={tr(`删除 ${deleteRecord.slug} 的申请记录？`, `Delete the application record for ${deleteRecord.slug}?`)}
+          confirmLabel={tr("删除记录", "Delete record")}
+          busyLabel={tr("正在删除", "Deleting")}
+          danger
+          centered
+          busy={deleting}
+          error={deleteError}
+          onConfirm={() => void removeApplication()}
+          onCancel={() => setDeleteRecord(null)}
+        >
+          <p>{tr("删除后，这台电脑会停止跟踪这条申请。地址服务器仍会保留原申请。", "This computer will stop tracking the application. The address server will keep the original application.")}</p>
+          {deleteRecord.current ? (
+            <p>{tr("当前绑定和外网连接会继续使用。", "The current binding and remote connection will stay active.")}</p>
+          ) : deleteRecord.hasToken && (
+            <p>{tr("如需以后绑定这个地址，请先复制并保存连接口令。", "Copy and save the connection token first if you plan to bind this address later.")}</p>
+          )}
+        </ConfirmDialog>
       )}
 
       {wechatOpen && (

@@ -14,7 +14,7 @@ import { createTerminalHub, TerminalError } from "./terminals";
 import { createServiceRunner, createServiceStore, detectServices, ServiceError, type ProcessOps } from "./projectServices";
 import { slashCommands } from "../catalog/slashCommands";
 import { resolveClaudeDataDir } from "../catalog/claudeData";
-import { listFolder, sendFolderFile } from "./files";
+import { insideFolder, listFolder, sendFolderFile } from "./files";
 import { handleSshRequest, handleSshUpgrade } from "../ssh/routes";
 import type { SshManager } from "../ssh/manager";
 import type { SshStore } from "../ssh/store";
@@ -245,7 +245,7 @@ export interface PreviewLink {
   /** One file of a folder, or null when it is not there (anymore). */
   htmlFile?(root: string, relative: string): { path: string; size: number; modifiedAt: string; title?: string } | null;
   /** Where the preview listener answers for a target: an address of its own on this PC, or the tunnel's preview subdomain. */
-  origin(throughTunnel: boolean, target: number | { root: string; entry: string }): string | null;
+  origin(throughTunnel: boolean, target: number | { root: string; entry: string }, accountSlug?: string): string | null;
 }
 
 export function createApp(
@@ -629,6 +629,17 @@ export function createApp(
       if (remote && request.method === "POST" && url.pathname === "/api/remote/retry") {
         return sendJson(response, 200, remote.retryNow());
       }
+      const applicationMatch = url.pathname.match(/^\/api\/remote\/applications\/([^/]+)$/);
+      if (remote && request.method === "DELETE" && applicationMatch) {
+        try {
+          return sendJson(response, 200, await remote.deleteApplication(applicationMatch[1]));
+        } catch (error) {
+          if (error instanceof RemoteError) {
+            return sendJson(response, error.code === "application_not_found" ? 404 : 400, { error: error.code });
+          }
+          throw error;
+        }
+      }
       // The address with DNSMgr: apply for a subdomain, bind this PC with it, check now, and the
       // mini program code that binds a WeChat account. DNSMgr's own words come back as `message`.
       if (remote && request.method === "POST" && ["/api/remote/apply", "/api/remote/bind", "/api/remote/refresh", "/api/remote/bind-code"].includes(url.pathname)) {
@@ -889,13 +900,15 @@ export function createApp(
         const key = workspaceTerminalKey(real);
         let chosen;
         try {
-          chosen = request.method === "PUT" ? picks.set(key, real, body) : picks.get(key);
+          chosen = request.method === "PUT"
+            ? picks.set(key, real, member ? { files: body.files, ports: picks.get(key)?.ports ?? [] } : body)
+            : picks.get(key);
         } catch (error) {
           if (error instanceof PreviewPickError) return sendJson(response, 400, { error: error.code });
           throw error;
         }
         const files = (chosen?.files ?? []).map((file) => preview.htmlFile?.(root, file) ?? { path: file, missing: true as const });
-        return sendJson(response, 200, { root, key, picks: chosen, files });
+        return sendJson(response, 200, { root, key, picks: member && chosen ? { ...chosen, ports: [] } : chosen, files });
       }
       if (preview && request.method === "POST" && url.pathname === "/api/preview/open") {
         const body = await readJson<{ port?: unknown; tool?: unknown; id?: unknown; file?: unknown; path?: unknown }>(request, 8_192);
@@ -919,7 +932,9 @@ export function createApp(
             root = sessionFolder(tool, body.id);
             entry = String(body.file).replace(/\\/g, "/").replace(/^\/+/, "");
             const full = path.resolve(root, entry);
-            if (!full.startsWith(`${root}${path.sep}`) || !existsSync(full) || !statSync(full).isFile()) return sendJson(response, 404, { error: "no_file" });
+            const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+            const file = full.startsWith(prefix) && insideFolder(root, entry);
+            if (!file || !statSync(file, { throwIfNoEntry: false })?.isFile()) return sendJson(response, 404, { error: "no_file" });
           }
           target = { root, entry };
         } else {
@@ -930,10 +945,10 @@ export function createApp(
           target = port;
         }
         // Reached through the tunnel: the page must open on the tunnel's preview subdomain, not on this PC's localhost.
+        const account = accountOf(request);
         const publicOrigin = remote?.origin();
-        const host = headerList(request.headers["x-forwarded-host"])[0] ?? headerList(request.headers.host)[0] ?? "";
-        const throughTunnel = Boolean(publicOrigin && new URL(publicOrigin).host.toLowerCase() === host);
-        const origin = preview.origin(throughTunnel, target);
+        const throughTunnel = Boolean(account || (publicOrigin && new URL(publicOrigin).host.toLowerCase() === requestHost(request)));
+        const origin = preview.origin(throughTunnel, target, account?.slug);
         if (!origin) return sendJson(response, 409, { error: "preview_unavailable" });
         return sendJson(response, 200, { url: `${origin}${preview.issue(target)}` });
       }

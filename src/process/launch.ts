@@ -94,13 +94,19 @@ function packageBin(shim: string, ...segments: string[]): string {
  * The CLI this app declares in package.json. where.exe only searches PATH, so the copy under node_modules stays
  * invisible unless npm itself started the process and prepended node_modules/.bin.
  */
-export function projectCliPath(appRoot: string, name: string): string | null {
-  const segments = name === "claude"
-    ? ["node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"]
-    : name === "codex"
-      ? ["node_modules", "@openai", "codex", "bin", "codex.js"]
-      : null;
-  return segments ? path.join(appRoot, ...segments) : null;
+export function projectCliPaths(appRoot: string, name: string, arch = process.arch): string[] {
+  const modules = path.join(appRoot, "node_modules");
+  if (name === "codex") return [path.join(modules, "@openai", "codex", "bin", "codex.js")];
+  if (name !== "claude") return [];
+  const scope = path.join(modules, "@anthropic-ai");
+  const wrapper = path.join(scope, "claude-code");
+  const platform = `claude-code-win32-${arch}`;
+  // npm may nest the optional platform package. It can run even when the postinstall link was skipped.
+  return [
+    path.join(wrapper, "node_modules", "@anthropic-ai", platform, "claude.exe"),
+    path.join(scope, platform, "claude.exe"),
+    path.join(wrapper, "bin", "claude.exe"),
+  ];
 }
 
 /**

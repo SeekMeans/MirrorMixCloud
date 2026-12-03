@@ -31,13 +31,17 @@ npm start
 
 `npm start` 会先构建页面，再启动服务。终端出现 `MirrorMixCloud listening on http://127.0.0.1:3789` 后，用浏览器打开该地址。
 
-开发模式（服务端热更新）：
+开发模式：
 
 ```powershell
 npm run dev
 ```
 
-改了前端后，请在项目根目录执行 `npm run build`（Vite 输出到根目录 `dist/`，由服务端提供），或再跑一次 `npm start`。
+修改 `client/` 中的文件时，Vite 会在浏览器中热更新。修改 `src/` 中的文件时，开发服务会自动重启。文件监听独立于控制台输入，按回车不会重启。
+
+生产模式下，用 `npm run build` 将前端重新构建到 `dist/`，或重新运行 `npm start`。
+
+MirrorMixCloud 优先使用项目依赖里的 Claude Code，并关闭它的后台自动更新。需要升级时，手动更新项目的 npm 依赖。
 
 换端口：
 

@@ -232,6 +232,8 @@ export interface RemoteApplication {
   hasToken?: boolean;
   /** Approved, but binding it to this PC was refused. */
   bindError?: string;
+  /** The user's address record is managed separately from this PC's applications. */
+  forUser?: boolean;
 }
 
 /** The mini program code for 绑定微信: `image` is base64 (empty when DNSMgr could not make one). */
@@ -503,6 +505,8 @@ export const api = {
   remoteToken: (slug?: string) => request<{ token: string }>(`/api/remote/token${slug ? `?slug=${encodeURIComponent(slug)}` : ""}`),
   retryRemote: () => request<RemoteView>("/api/remote/retry", { method: "POST" }),
   applyRemote: (subdomain: string) => request<RemoteView>("/api/remote/apply", { method: "POST", body: JSON.stringify({ subdomain }) }),
+  deleteRemoteApplication: (subdomain: string) =>
+    request<RemoteView>(`/api/remote/applications/${encodeURIComponent(subdomain)}`, { method: "DELETE" }),
   bindRemote: (subdomain: string, token: string) => request<RemoteView>("/api/remote/bind", { method: "POST", body: JSON.stringify({ subdomain, token }) }),
   refreshRemote: () => request<RemoteView>("/api/remote/refresh", { method: "POST" }),
   remoteBindCode: () => request<RemoteBindCode>("/api/remote/bind-code", { method: "POST" }),

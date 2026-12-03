@@ -24,7 +24,7 @@ import { createCursorChat, resolveCursorAgent, startCursorRun } from "../process
 import { createDeepseekApp } from "../process/deepseekApp";
 import { deepseekExeFrom, readDeepseekKey, resolveDeepseek, startDeepseekRun, type DeepseekBins } from "../process/deepseekAgent";
 import { createWorkstationLock } from "../process/workstationLock";
-import { projectCliPath, resolveBins, terminalEnv } from "../process/launch";
+import { projectCliPaths, resolveBins, terminalEnv } from "../process/launch";
 import { createSupervisor } from "../process/supervisor";
 import { createTunnel, loadRemoteServer } from "../remote/tunnel";
 import { dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataDir";
@@ -145,6 +145,7 @@ function deepseekBins(): DeepseekBins | null {
 }
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const projectClaudeBins = projectCliPaths(appRoot, "claude");
 
 function where(name: string): string[] {
   let onPath: string[] = [];
@@ -153,12 +154,19 @@ function where(name: string): string[] {
     onPath = execFileSync("where.exe", [name], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
       .split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   } catch { /* nothing on PATH; the project dependency below may still be there */ }
-  const local = projectCliPath(appRoot, name);
-  return local && existsSync(local) ? [...onPath, local] : onPath;
+  const local = projectCliPaths(appRoot, name).filter(existsSync);
+  return name === "claude" ? [...local, ...onPath] : [...onPath, ...local];
 }
 // Desktop mode neither requires CLI installs nor reads their authentication.
-const bins = desktopOnly ? { claudeExe: "", nodeExe: "", codexJs: "" } : resolveBins(where, process.execPath, file =>
+const installedBins = desktopOnly ? { claudeExe: "", nodeExe: "", codexJs: "" } : resolveBins(where, process.execPath, file =>
   execFileSync(file, ["--help"], { encoding: "utf8", windowsHide: true, timeout: 10_000 }), existsSync);
+const bins = {
+  ...installedBins,
+  get claudeExe() {
+    if (desktopOnly) return "";
+    return projectClaudeBins.find(existsSync) ?? (existsSync(installedBins.claudeExe) ? installedBins.claudeExe : "");
+  },
+};
 if (!desktopOnly) {
   if (!bins.claudeExe) console.warn("[setup] Claude Code 命令行没找到（在项目目录运行 npm install）。桌面版和其他功能照常可用。");
   if (!bins.codexJs && !("codexExe" in bins && bins.codexExe)) console.warn("[setup] Codex 命令行没找到（在项目目录运行 npm install）。桌面版和其他功能照常可用。");
@@ -351,7 +359,9 @@ const server = createApp(supervisor, settings, {
   ports: () => listeningPorts([port, previewPort]),
   htmlFiles: (root) => htmlFilesIn(root),
   htmlFile: (root, relative) => htmlFileAt(root, relative),
-  origin: (throughTunnel, target) => (throughTunnel ? remote.previewOrigin() : localPreviewOrigin(previewPort, target)),
+  // Use the preview proxy belonging to the signed-in account's address.
+  origin: (throughTunnel, target, accountSlug) =>
+    throughTunnel ? remote.previewOrigin(accountSlug) : localPreviewOrigin(previewPort, target),
 }, pages, undefined, undefined, createCommandTasks(path.join(dataHome)), undefined, sshPlugin,
   createWorkflowEngine({
     dir: path.join(dataHome),
@@ -364,7 +374,7 @@ if (dev) {
   const { default: react } = await import("@vitejs/plugin-react");
   const clientDir = path.resolve("client");
   const vite = await createServer({
-    // Not vite.config.ts: loading it from here would make the server watcher restart on Vite's temporary copy.
+    // The development middleware is configured here. vite.config.ts configures the build and tests.
     configFile: false,
     root: clientDir,
     plugins: [react()],

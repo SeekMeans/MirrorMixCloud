@@ -31,13 +31,17 @@ npm start
 
 `npm start` builds the client, then starts the server. When you see `MirrorMixCloud listening on http://127.0.0.1:3789`, open that address in a browser.
 
-Development (server hot-reload):
+Development:
 
 ```powershell
 npm run dev
 ```
 
-After client UI changes, run `npm run build` from the project root (Vite `outDir` is `dist/`, which the server serves), or use `npm start` again.
+Vite applies changes in `client/` in the browser. Changes in `src/` automatically restart the development server. The watcher runs with stdin closed, so pressing Enter does not restart it.
+
+For the production server, use `npm run build` to rebuild the client into `dist/`, or run `npm start` again.
+
+MirrorMixCloud prefers the project's Claude Code dependency and disables its background updater. Update the dependency manually through npm.
 
 Change the port:
 

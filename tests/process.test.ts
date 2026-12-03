@@ -4,7 +4,7 @@ import { appendDesktopStream } from "../src/process/desktopComposer";
 import { claudeChildEnv, isDesktopClaudeCommand } from "../src/process/hostAuth";
 import { isOccupied } from "../src/process/occupancy";
 import { desktopAppPids } from "../src/settings/toolSettings";
-import { launchSpec, projectCliPath, resolveBins, terminalEnv } from "../src/process/launch";
+import { launchSpec, projectCliPaths, resolveBins, terminalEnv } from "../src/process/launch";
 import { CodexDaemonElevationError, codexQueueSpec, queueCodexMessage } from "../src/process/codexQueue";
 import { EventEmitter } from "node:events";
 
@@ -119,6 +119,10 @@ describe("claudeChildEnv", () => {
     expect(env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
     expect(env.OTHER).toBeUndefined();
   });
+
+  it("disables Claude's background updater for MirrorMixCloud launches", () => {
+    expect(claudeChildEnv({ DISABLE_AUTOUPDATER: "0" }, {}, {}).DISABLE_AUTOUPDATER).toBe("1");
+  });
 });
 
 describe("claudeInboxFrames", () => {
@@ -201,9 +205,16 @@ describe("resolveBins", () => {
       nodeExe: "C:\\node.exe",
       codexJs: "E:\\app\\node_modules\\@openai\\codex\\bin\\codex.js",
     });
-    expect(projectCliPath("E:\\app", "claude")).toBe("E:\\app\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe");
-    expect(projectCliPath("E:\\app", "codex")).toBe("E:\\app\\node_modules\\@openai\\codex\\bin\\codex.js");
-    expect(projectCliPath("E:\\app", "cursor")).toBeNull();
+    expect(projectCliPaths("E:\\app", "claude", "x64")).toEqual([
+      "E:\\app\\node_modules\\@anthropic-ai\\claude-code\\node_modules\\@anthropic-ai\\claude-code-win32-x64\\claude.exe",
+      "E:\\app\\node_modules\\@anthropic-ai\\claude-code-win32-x64\\claude.exe",
+      "E:\\app\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+    ]);
+    const installed = "E:\\app\\node_modules\\@anthropic-ai\\claude-code-win32-arm64\\claude.exe";
+    const actual = resolveBins((tool) => projectCliPaths("E:\\app", tool, "arm64"), "node.exe", undefined, (file) => file === installed);
+    expect(actual.claudeExe).toBe(installed);
+    expect(projectCliPaths("E:\\app", "codex")).toEqual(["E:\\app\\node_modules\\@openai\\codex\\bin\\codex.js"]);
+    expect(projectCliPaths("E:\\app", "cursor")).toEqual([]);
   });
   it("leaves a CLI that is not installed empty instead of stopping the start", () => {
     expect(resolveBins(() => null, "C:\\node.exe")).toEqual({ claudeExe: "", nodeExe: "C:\\node.exe", codexJs: "" });

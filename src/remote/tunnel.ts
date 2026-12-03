@@ -336,6 +336,8 @@ export function frpcConfig(config: RemoteConfig & Omit<RemoteServer, "api">, loc
 export function readFrpcLine(line: string): { state: RemoteState; message: string } | null {
   const text = line.trim();
   if (!text) return null;
+  // A request can arrive before the local HTTP listener starts, even though frps registered the proxy.
+  if (/connect to local service\s+\[/i.test(text)) return null;
   if (/start proxy success/i.test(text)) return { state: "connected", message: "" };
   if (/not granted/i.test(text)) {
     return { state: "error", message: "这个子域名没有分配给这台电脑的连接口令，正在向服务器重新取口令。" };
@@ -420,7 +422,7 @@ export interface Tunnel {
   /** The public address this PC answers under while the tunnel is on, so the page served there is let in. */
   origin(): string | null;
   /** Where local pages are shown through the tunnel, while it is on. */
-  previewOrigin(): string | null;
+  previewOrigin(slug?: string): string | null;
   /** The saved connection token in plain text, or null when none is saved or it cannot be read.
    * With a subdomain: the token kept in that application record. */
   token(slug?: string): string | null;
@@ -433,6 +435,8 @@ export interface Tunnel {
    * `forUser`: the address is a 用户管理 user's, connected next to this PC's own once approved, never bound in its place.
    */
   apply(subdomain: string, options?: { forUser?: boolean }): Promise<RemoteView>;
+  /** Removes a local PC application record. The PC's binding is stored separately. */
+  deleteApplication(subdomain: string): Promise<RemoteView>;
   /** The users whose approved addresses are connected too, each by an frpc of its own, while remote access is on. */
   setUsers?(slugs: string[]): void;
   /** Each user's address, by slug. */
@@ -515,13 +519,12 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   let generation = 0;
   let forgetRunFile: (() => void) | null = null;
 
-  const save = () => {
+  const save = (snapshot = stored) => {
     if (!existsSync(deps.dir)) mkdirSync(deps.dir, { recursive: true });
-    const all = stored.applications;
-    const users = (all ?? []).filter((item) => item.forUser);
-    const pc = all && { applications: all.filter((item) => !item.forUser) };
-    writeFileSync(file, `${JSON.stringify({ ...stored, ...pc }, null, 2)}\n`);
+    const pc = snapshot.applications && { applications: snapshot.applications.filter((item) => !item.forUser) };
+    const users = (snapshot.applications ?? []).filter((item) => item.forUser);
     if (users.length || existsSync(userFile)) writeFileSync(userFile, `${JSON.stringify({ version: 1, applications: users }, null, 2)}\n`);
+    writeFileSync(file, `${JSON.stringify({ ...snapshot, ...pc }, null, 2)}\n`);
   };
 
   const setStatus = (state: RemoteState, message = "") => {
@@ -562,7 +565,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   const missing = (): string => {
     if (stored.tokenDead) return stored.tokenDead;
     if (!stored.sealedToken || !stored.subdomain) {
-      if ((stored.applications ?? []).some((record) => record.status === "pending")) return "申请还在审核，通过后会自动绑定并连上。";
+      if ((stored.applications ?? []).some((record) => !record.forUser && record.status === "pending")) return "申请还在审核，通过后会自动绑定并连上。";
       return "还没有绑定地址。用域名标识和连接口令绑定。";
     }
     return "";
@@ -924,6 +927,19 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       return view();
     });
 
+  const deleteApplication = (subdomain: string): Promise<RemoteView> =>
+    serial(async () => {
+      const slug = cleanSlug(subdomain);
+      const record = records().find((item) => item.slug === slug && !item.forUser);
+      if (!record) throw new RemoteError("application_not_found");
+      const next = { ...stored, applications: records().filter((item) => item !== record) };
+      save(next);
+      stored = next;
+      if (stored.enabled && !bound()) setStatus("error", missing());
+      schedulePoll();
+      return view();
+    });
+
   const bind = (subdomain: string, tokenInput: string): Promise<RemoteView> =>
     serial(async () => {
       const mine = epoch;
@@ -1071,6 +1087,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     proc: FrpcProcess | null;
     token: string;
     state: RemoteState;
+    previewReady: boolean;
     message: string;
     retry: NodeJS.Timeout | null;
     attempts: number;
@@ -1107,7 +1124,8 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     if (!existsSync(deps.dir)) mkdirSync(deps.dir, { recursive: true });
     const mine = ++run.generation;
     const runFile = path.join(deps.dir, `frpc-run-${process.pid}-u${++userRunCount}.toml`);
-    writeFileSync(runFile, frpcConfig({ enabled: true, subdomain: slug, ...frpsServer() }, deps.localPort, run.token), { mode: 0o600 });
+    const preview = deps.previewPort ? previewSubdomain(slug) : null;
+    writeFileSync(runFile, frpcConfig({ enabled: true, subdomain: slug, ...frpsServer() }, deps.localPort, run.token, deps.previewPort), { mode: 0o600 });
     let removed = false;
     const forget = () => {
       if (removed) return;
@@ -1118,6 +1136,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     const timer = setTimeout(forget, 15_000);
     run.forget = forget;
     run.state = "starting";
+    run.previewReady = false;
     run.message = "";
     const again = () => {
       if (run.retry || mine !== run.generation) return;
@@ -1141,17 +1160,22 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       forget();
       if (mine !== run.generation) return;
       const change = readFrpcLine(line);
+      if (preview && line.includes(`[mirrormix-${preview}]`)) {
+        if (change) run.previewReady = change.state === "connected";
+        return;
+      }
       if (!change) return;
       if (change.state === "connected") run.attempts = 0;
       if (change.state === "starting" && run.state === "connected") return;
       run.state = change.state;
       run.message = change.message;
-      if (change.state === "error") again();
+      // frpc already retries while it is alive. Starting a second copy here competes for the user's own proxy names.
     });
     run.proc.onExit(() => {
       forget();
       if (mine !== run.generation) return;
       run.proc = null;
+      run.previewReady = false;
       if (run.state !== "error") {
         run.state = "error";
         run.message = "frpc 退出了，正在重新连接。";
@@ -1173,7 +1197,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     for (const [slug, run] of userRuns) if (want.get(slug) !== run.token) stopUser(slug);
     for (const [slug, token] of want) {
       if (userRuns.has(slug)) continue;
-      const run: UserRun = { proc: null, token, state: "starting", message: "", retry: null, attempts: 0, generation: 0, forget: null };
+      const run: UserRun = { proc: null, token, state: "starting", previewReady: false, message: "", retry: null, attempts: 0, generation: 0, forget: null };
       userRuns.set(slug, run);
       launchUser(slug, run);
     }
@@ -1213,6 +1237,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     reset,
     retryNow,
     apply,
+    deleteApplication,
     bind,
     refresh,
     bindCode,
@@ -1221,8 +1246,9 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     setUsers,
     userAddresses,
     origin: () => (stored.enabled ? urlOf(stored) || null : null),
-    previewOrigin: () => {
-      const name = stored.enabled && deps.previewPort ? previewSubdomain(stored.subdomain) : null;
+    previewOrigin: (slug) => {
+      if (!stored.enabled || !deps.previewPort || (slug && !userRuns.get(slug)?.previewReady)) return null;
+      const name = previewSubdomain(slug ?? stored.subdomain);
       return name ? `https://${name}.${shared.domain}` : null;
     },
     hasAccessPassword: () => Boolean(stored.accessHash),

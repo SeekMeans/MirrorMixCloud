@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSupervisor } from "../src/process/supervisor";
 import { createTunnel, type ApiResponse, type FrpcProcess } from "../src/remote/tunnel";
 import { createApp, listenLocal } from "../src/server/app";
@@ -87,7 +87,7 @@ function fakeFrpc() {
   return { runs, spawn };
 }
 
-function setup(dir = mkdtempSync(path.join(tmpdir(), "aimiss-apply-")), dns = fakeDnsMgr()) {
+function setup(dir = mkdtempSync(path.join(tmpdir(), "aimiss-apply-")), dns = fakeDnsMgr(), previewPort?: number) {
   const frpc = path.join(dir, "frpc.exe");
   writeFileSync(frpc, "");
   const fake = fakeFrpc();
@@ -96,6 +96,7 @@ function setup(dir = mkdtempSync(path.join(tmpdir(), "aimiss-apply-")), dns = fa
   const tunnel = createTunnel({
     dir,
     localPort: 4789,
+    previewPort,
     server: { server: "seekmeans.cn", serverPort: 5000, domain: "mm.seekmeans.cn", api: "https://dns.test" },
     spawn: (_file, args) => {
       configs.push(readFileSync(args[1], "utf8"));
@@ -148,7 +149,42 @@ describe("applying for an address", () => {
     // The record's token comes through the eye button, never in the view.
     expect(tunnel.token("office")).toBe("tok-1");
     expect(JSON.stringify(ready)).not.toContain("tok-1");
+    const callsBeforeDelete = dns.calls.length;
+    const removed = await tunnel.deleteApplication("office");
+    expect(removed.applications).toEqual([]);
+    expect(removed.binding).toMatchObject({ bound: true, slug: "office" });
+    expect(tunnel.token()).toBe("tok-1");
+    expect(tunnel.token("office")).toBeNull();
+    expect(dns.calls).toHaveLength(callsBeforeDelete);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].killed).toBe(false);
     tunnel.dispose();
+    const reopened = setup(dir, dns).tunnel;
+    expect(reopened.view()).toMatchObject({ applications: [], binding: { bound: true, slug: "office" } });
+    reopened.dispose();
+  });
+
+  it("stops tracking a deleted pending application and preserves user address records", async () => {
+    const { tunnel, dns, dir } = setup();
+    try {
+      tunnel.update({ enabled: true, accessPassword: "secret1" });
+      await tunnel.apply("office");
+      await tunnel.apply("alice", { forUser: true });
+      const userFile = path.join(dir, "user-addresses.json");
+      const usersBefore = readFileSync(userFile, "utf8");
+      await expect(tunnel.deleteApplication("alice")).rejects.toMatchObject({ code: "application_not_found" });
+      const removed = await tunnel.deleteApplication("office");
+      expect(removed.applications.map((record) => record.slug)).toEqual(["alice"]);
+      expect(removed.status.message).toContain("还没有绑定地址");
+      expect(readFileSync(userFile, "utf8")).toBe(usersBefore);
+      dns.approve("office");
+      const start = dns.calls.length;
+      await tunnel.refresh();
+      expect(dns.calls.slice(start).map((call) => call.body.slug)).toEqual(["alice"]);
+      expect(tunnel.view().binding.bound).toBe(false);
+    } finally {
+      tunnel.dispose();
+    }
   });
 
   it("keeps the token in the record even when another computer is connected, so it can bind later", async () => {
@@ -328,6 +364,14 @@ describe("remote access endpoints", () => {
     expect(code.headers.get("cache-control")).toBe("no-store");
     expect(await code.json()).toMatchObject({ ticket: "Abcdefgh23456789" });
 
+    const remove = (slug: string, origin = base) =>
+      fetch(`${base}/api/remote/applications/${slug}`, { method: "DELETE", headers: { origin } });
+    expect((await remove("office", "https://evil.example")).status).toBe(403);
+    const deleted = await remove("office");
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toMatchObject({ applications: [], binding: { bound: true, slug: "office" } });
+    expect((await remove("office")).status).toBe(404);
+
     dns.setDown(true);
     expect((await post("/api/remote/refresh")).status).toBe(502);
     tunnel.dispose();
@@ -351,6 +395,36 @@ describe("switching on", () => {
 });
 
 describe("a 用户管理 user's address", () => {
+  it("publishes a preview proxy for the user without tying the main address to its status", async () => {
+    const { tunnel, dns, runs, configs } = setup(undefined, undefined, 4790);
+    try {
+      tunnel.setUsers?.(["alice"]);
+      tunnel.update({ enabled: true, accessPassword: "secret1" });
+      await tunnel.apply("alice", { forUser: true });
+      dns.approve("alice");
+      await tunnel.refresh();
+      expect(configs).toHaveLength(1);
+      expect(configs[0]).toContain('subdomain = "alice-preview"');
+      expect(configs[0]).toContain("localPort = 4790");
+      vi.useFakeTimers();
+      runs[0].say("[mirrormix-alice] start proxy error");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(runs).toHaveLength(1);
+      runs[0].say("[mirrormix-alice] start proxy success");
+      runs[0].say("[mirrormix-alice-preview] start proxy error");
+      expect(tunnel.userAddresses?.().alice.state).toBe("connected");
+      expect(tunnel.previewOrigin("alice")).toBeNull();
+      runs[0].say("[mirrormix-alice-preview] start proxy success");
+      runs[0].say("[mirrormix-alice] connect to local service [127.0.0.1:4789] error: dial tcp: connection refused");
+      runs[0].say("[mirrormix-alice-preview] connect to local service [127.0.0.1:4790] error: dial tcp: connection refused");
+      expect(tunnel.userAddresses?.().alice.state).toBe("connected");
+      expect(tunnel.previewOrigin("alice")).toBe("https://alice-preview.mm.seekmeans.cn");
+      expect(tunnel.previewOrigin("bob")).toBeNull();
+    } finally {
+      tunnel.dispose();
+      vi.useRealTimers();
+    }
+  });
   it("binds WeChat to the user's own address with that address's token, not this PC's", async () => {
     const { tunnel, dns } = setup();
     tunnel.setUsers?.(["alice"]);

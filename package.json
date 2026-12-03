@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "dev": "tsx watch --clear-screen=false src/server/main.ts --dev",
+    "dev": "tsx watch --clear-screen=false --include \"src/**/*\" src/server/main.ts --dev < NUL",
     "build": "vite build",
     "start": "vite build && tsx src/server/main.ts"
   },
@@ -36,5 +36,11 @@
     "typescript": "^5.7.2",
     "vite": "^6.0.3",
     "vitest": "^2.1.8"
+  },
+  "allowScripts": {
+    "@anthropic-ai/claude-code@2.1.332": true,
+    "esbuild@0.28.2": true,
+    "node-pty@1.1.0": true,
+    "ssh2@1.16.0": true
   }
 }

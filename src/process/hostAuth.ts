@@ -40,6 +40,8 @@ export function claudeChildEnv(
   for (const key of CLAUDE_HOST_KEYS) {
     if (!env[key] && host[key]) env[key] = host[key];
   }
+  // Claude's background updater can move the project's npm binary while other sessions are using it.
+  env.DISABLE_AUTOUPDATER = "1";
   return env;
 }
 

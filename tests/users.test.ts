@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,6 +10,8 @@ import { usesLegacySandbox } from "../src/users/codexGuard";
 import { createUsageStore, dayKey, OTHERS, type UsageStore } from "../src/users/usageStore";
 import type { TodayStats } from "../src/catalog/todayStats";
 import type { WorkspaceGroup } from "../src/shared/types";
+import { createPreviewPickStore } from "../src/settings/previewPicks";
+import { htmlFileAt, htmlFilesIn } from "../src/server/preview";
 
 const servers: Array<{ close: () => Promise<void> }> = [];
 afterEach(async () => {
@@ -165,7 +167,7 @@ function group(folder: string, ids: string[]): WorkspaceGroup {
 
 describe("a user at their own address", () => {
   async function setup() {
-    const dir = temp();
+    const dir = realpathSync.native(temp());
     const root = path.join(dir, "ws");
     const users = createUserStore(path.join(dir, "users.json"));
     users.setRoot(root);
@@ -205,7 +207,15 @@ describe("a user at their own address", () => {
       supervisor,
       undefined,
       { verify: async (password) => password === "owner-pw", ready: () => true },
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, path.join(dir, "uploads"),
+      undefined, undefined,
+      {
+        allowed: (port) => port === 5173, ports: async () => [],
+        htmlFiles: htmlFilesIn, htmlFile: htmlFileAt,
+        issue: () => "/__mirrormix/enter?ticket=test",
+        origin: (throughTunnel, _target, slug) => throughTunnel ? `https://${slug}-preview.mm.example.com` : "http://localhost:3790",
+      },
+      undefined, undefined, createPreviewPickStore(path.join(dir, "picks.json"), (port) => port === 5173),
+      undefined, path.join(dir, "uploads"),
       undefined, undefined, undefined, undefined,
       users,
       { report: () => ({ users: [], days: [] }) } as unknown as UsageStore,
@@ -223,6 +233,32 @@ describe("a user at their own address", () => {
     const match = /mirrormix=([^;]+)/.exec(response.headers.get("set-cookie") ?? "");
     return { status: response.status, cookie: match ? `mirrormix=${match[1]}` : "" };
   }
+
+  it("opens a member's project page on their own preview host and limits them to files", async () => {
+    const { base, root } = await setup();
+    writeFileSync(path.join(root, "alice", "web", "index.html"), "<title>Alice</title>");
+    const host = "alice.mm.example.com";
+    const { cookie } = await signIn(base, host, "alice-pw");
+    const headers = at(host, cookie);
+    const open = (target: Record<string, unknown>) =>
+      fetch(`${base}/api/preview/open`, { method: "POST", headers, body: JSON.stringify(target) });
+    const own = await open({ tool: "claude", id: "a1", file: "index.html" });
+    expect(own.status).toBe(200);
+    expect(await own.json()).toEqual({ url: "https://alice-preview.mm.example.com/__mirrormix/enter?ticket=test" });
+    expect((await open({ tool: "claude", id: "b1", file: "index.html" })).status).toBe(404);
+    expect((await open({ path: path.join(root, "alice", "web", "index.html") })).status).toBe(403);
+    expect((await open({ port: 5173 })).status).toBe(403);
+
+    const put = (headers: Record<string, string>, files: string[], ports: Array<{ port: number; name: string }>) =>
+      fetch(`${base}/api/preview/picks`, { method: "PUT", headers, body: JSON.stringify({ tool: "claude", id: "a1", files, ports }) });
+    const ownerHeaders = { "content-type": "application/json" };
+    const services = [{ port: 5173, name: "Owner service" }];
+    expect((await put(ownerHeaders, [], services)).status).toBe(200);
+    const edited = await put(headers, ["index.html"], [{ port: 5173, name: "Different name" }]);
+    expect(await edited.json()).toMatchObject({ picks: { files: ["index.html"], ports: [] } });
+    const owner = await fetch(`${base}/api/preview/picks?tool=claude&id=a1`);
+    expect(await owner.json()).toMatchObject({ picks: { files: ["index.html"], ports: services } });
+  });
 
   it("signs in with the user's own password and sees only their own folder", async () => {
     const { base, root } = await setup();

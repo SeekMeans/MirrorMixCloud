@@ -2736,6 +2736,19 @@ body.is-resizing-x iframe { pointer-events: none; }
 .remote-records li > .remote-message, .remote-record-token { grid-column: 1 / -1; }
 .remote-record-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; }
 .remote-record-main code { font-family: var(--mono); font-size: 13.5px; color: var(--ink); overflow-wrap: anywhere; }
+.remote-records .remote-application-record { position: relative; padding-inline-end: 48px; }
+.remote-application-record .remote-record-delete {
+  position: absolute;
+  inset-inline-end: 8px;
+  inset-block-end: 6px;
+  color: var(--cc-err);
+  opacity: 0;
+  pointer-events: none;
+}
+.remote-application-record:hover .remote-record-delete,
+.remote-application-record .remote-record-delete:focus-visible { opacity: 1; pointer-events: auto; }
+.remote-application-record:hover .remote-record-delete:disabled { opacity: 0.45; }
+.remote-record-delete:hover:not(:disabled) { color: var(--cc-err); }
 .remote-record-token { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--muted); font-size: 12.5px; }
 /* 页面里的确认框（代替浏览器自带的 confirm），叠在设置之上 */
 .confirm-backdrop { position: fixed; z-index: 90; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(15, 31, 38, 0.46); animation: confirm-fade 140ms ease-out; }
