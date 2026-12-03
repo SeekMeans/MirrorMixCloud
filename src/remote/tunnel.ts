@@ -24,6 +24,8 @@ export interface RemoteServer {
   serverPort: number;
   /** The domain the server answers under (frps subDomainHost). Each PC is <subdomain>.<domain> on port 443. */
   domain: string;
+  /** The HTTPS ingress routes per-target preview aliases to the existing preview tunnel. */
+  previewTargetHosts?: boolean;
   /** DNSMgr: where this PC applies for its address, learns when it is approved and fetches its connection token. */
   api: string;
 }
@@ -253,6 +255,10 @@ export function loadRemoteServer(file: string): { server: RemoteServer; problems
     if (DOMAIN.test(value)) server.domain = value;
     else problems.push(`remote.domain "${value}" is not a domain.`);
   }
+  if (remote.previewTargetHosts !== undefined) {
+    if (typeof remote.previewTargetHosts === "boolean") server.previewTargetHosts = remote.previewTargetHosts;
+    else problems.push("remote.previewTargetHosts must be true or false.");
+  }
   if (remote.api !== undefined) {
     const value = String(remote.api).trim().replace(/\/+$/, "");
     if (API.test(value)) server.api = value;
@@ -288,6 +294,12 @@ function tomlString(value: string): string {
 export function previewSubdomain(subdomain: string): string | null {
   const name = `${subdomain}-preview`;
   return subdomain && name.length <= 63 ? name : null;
+}
+
+export function remotePreviewSubdomain(slug: string, targetLabel: string): string | null {
+  if (!SUBDOMAIN.test(slug) || !/^(?:p\d{1,5}|f[a-f0-9]{12})$/.test(targetLabel)) return null;
+  const name = `${slug}-preview-${targetLabel}`;
+  return name.length <= 63 ? name : null;
 }
 
 /**
@@ -422,7 +434,7 @@ export interface Tunnel {
   /** The public address this PC answers under while the tunnel is on, so the page served there is let in. */
   origin(): string | null;
   /** Where local pages are shown through the tunnel, while it is on. */
-  previewOrigin(slug?: string): string | null;
+  previewOrigin(slug?: string, targetLabel?: string): string | null;
   /** The saved connection token in plain text, or null when none is saved or it cannot be read.
    * With a subdomain: the token kept in that application record. */
   token(slug?: string): string | null;
@@ -1246,9 +1258,12 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     setUsers,
     userAddresses,
     origin: () => (stored.enabled ? urlOf(stored) || null : null),
-    previewOrigin: (slug) => {
+    previewOrigin: (slug, targetLabel) => {
       if (!stored.enabled || !deps.previewPort || (slug && !userRuns.get(slug)?.previewReady)) return null;
-      const name = previewSubdomain(slug ?? stored.subdomain);
+      const account = slug ?? stored.subdomain;
+      const name = shared.previewTargetHosts && targetLabel
+        ? remotePreviewSubdomain(account, targetLabel)
+        : previewSubdomain(account);
       return name ? `https://${name}.${shared.domain}` : null;
     },
     hasAccessPassword: () => Boolean(stored.accessHash),
