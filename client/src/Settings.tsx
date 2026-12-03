@@ -18,6 +18,7 @@ import {
   SlidersIcon,
   Spinner,
   StoreIcon,
+  WeChatIcon,
 } from "./icons";
 import { RemotePanel } from "./Remote";
 import { MyWechatRow, MyWechatSetting } from "./MyWechat";
@@ -100,7 +101,7 @@ export function CardQuota({ quota }: { quota: ToolQuota | null | undefined }) {
   );
 }
 
-export type Section = "general" | "tools" | "remote" | "models" | "market";
+export type Section = "general" | "tools" | "remote" | "models" | "market" | "wechat";
 
 const HEADINGS = (): Record<Section, { title: string; lead: string }> => ({
   general: {
@@ -111,6 +112,7 @@ const HEADINGS = (): Record<Section, { title: string; lead: string }> => ({
   remote: { title: tr("外网访问", "Remote access"), lead: "" },
   models: { title: tr("模型管理", "Models"), lead: "" },
   market: { title: tr("插件市场", "Plugin market"), lead: tr("把需要的插件添加到“我的插件”，从左下角的菜单打开使用。", "Add the plugins you need to My plugins, then open them from the menu at the bottom left.") },
+  wechat: { title: tr("绑定微信", "Bind WeChat"), lead: "" },
 });
 
 /** On a phone, settings open as a menu; each entry is a page of its own. */
@@ -198,11 +200,13 @@ export function SettingsDialog({
   const [restoreError, setRestoreError] = useState("");
   /** The restore-defaults confirmation is open. */
   const [confirmRestore, setConfirmRestore] = useState(false);
+  const member = isMember();
   const [section, setSection] = useState<Section>(startAt && ["tools", "remote", "models", "market"].includes(startAt) ? startAt as Section : "general");
+  const activeSection = member ? "wechat" : section;
   const page = variant === "page";
 
   // A phone page opened from the menu is a history entry, so the back gesture returns to the menu.
-  const [sub, setSub] = useState<MenuPage | null>(page && startAt && MENU_PAGES.includes(startAt as MenuPage) ? (startAt as MenuPage) : null);
+  const [sub, setSub] = useState<MenuPage | null>(page && !member && startAt && MENU_PAGES.includes(startAt as MenuPage) ? (startAt as MenuPage) : null);
   const subEntry = useRef(false);
   const openSub = useCallback((next: MenuPage) => {
     setSub(next);
@@ -411,8 +415,6 @@ export function SettingsDialog({
         </div>
       </div>
     </div>
-    {/* A user binds WeChat to their own address here; the owner does it for this PC's under 外网访问. */}
-    {isMember() && <MyWechatSetting />}
     {/* It clears this PC's remote access: the owner's to do, not a user's. */}
     {!isMember() && <div className="setting is-inline-control">
       <div className="setting-label">
@@ -489,7 +491,7 @@ export function SettingsDialog({
       <section className="settings-page" aria-labelledby="settings-title">
         <header className="settings-head">
           <div>
-            <h2 id="settings-title">{isMember() ? tr("账号", "Account") : tr("设置", "Settings")}</h2>
+            <h2 id="settings-title">{tr("设置", "Settings")}</h2>
           </div>
         </header>
         <div className="settings-body">
@@ -647,16 +649,18 @@ export function SettingsDialog({
 
   const body = (
     <div className="settings-body">
-      {section === "tools" ? (
+      {activeSection === "wechat" ? (
+        <MyWechatSetting />
+      ) : activeSection === "tools" ? (
         <>
           {error && <p className="banner is-warning">{error}</p>}
           {tools}
         </>
-      ) : section === "remote" ? (
+      ) : activeSection === "remote" ? (
         remote
-      ) : section === "models" && WORKFLOWS_SHOWN ? (
+      ) : activeSection === "models" && WORKFLOWS_SHOWN ? (
         <ModelManager />
-      ) : section === "market" ? (
+      ) : activeSection === "market" ? (
         market
       ) : (
         appearance
@@ -667,8 +671,8 @@ export function SettingsDialog({
   const tab = (key: Section, Icon: () => ReactNode, label: string) => (
     <button
       type="button"
-      className={section === key ? "settings-tab active" : "settings-tab"}
-      aria-current={section === key ? "page" : undefined}
+      className={activeSection === key ? "settings-tab active" : "settings-tab"}
+      aria-current={activeSection === key ? "page" : undefined}
       onClick={() => setSection(key)}
     >
       <Icon />
@@ -690,17 +694,21 @@ export function SettingsDialog({
             <Mark />
             <span>MirrorMixCloud</span>
           </div>
-          {tab("tools", ComputerIcon, tr("AI 工具", "AI tools"))}
-          {tab("general", SlidersIcon, tr("通用设置", "General"))}
-          {!isMember() && tab("remote", GlobeIcon, tr("外网访问", "Remote access"))}
-          {WORKFLOWS_SHOWN && !isMember() && tab("models", ModelIcon, tr("模型管理", "Models"))}
+          {member ? tab("wechat", () => <WeChatIcon />, HEADINGS().wechat.title) : (
+            <>
+              {tab("tools", ComputerIcon, tr("AI 工具", "AI tools"))}
+              {tab("general", SlidersIcon, tr("通用设置", "General"))}
+              {tab("remote", GlobeIcon, tr("外网访问", "Remote access"))}
+              {WORKFLOWS_SHOWN && tab("models", ModelIcon, tr("模型管理", "Models"))}
+            </>
+          )}
         </nav>
 
         <div className="settings-main">
           <header className="settings-head">
             <div>
-              <h2 id="settings-title">{HEADINGS()[section].title}</h2>
-              {HEADINGS()[section].lead && <p>{HEADINGS()[section].lead}</p>}
+              <h2 id="settings-title">{HEADINGS()[activeSection].title}</h2>
+              {HEADINGS()[activeSection].lead && <p>{HEADINGS()[activeSection].lead}</p>}
             </div>
             <button type="button" className="icon-button" aria-label={tr("关闭设置", "Close settings")} ref={closeButton} onClick={onClose}>
               <CloseIcon />

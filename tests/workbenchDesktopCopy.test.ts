@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Sidebar, type SidebarProps } from "../client/src/Sidebar";
+import { setRole } from "../client/src/role";
 
 const read = (file: string) => readFileSync(path.join(process.cwd(), "client", "src", file), "utf8");
 
@@ -22,10 +23,34 @@ describe("desktop workbench copy", () => {
       onCreate() {}, onDelete() {}, onDismiss() {},
     };
     const desktop = renderToStaticMarkup(createElement(Sidebar, props));
+    expect(desktop).not.toContain('class="brand-workspace"');
+    const createEntry = desktop.indexOf('class="rail-create-button"');
+    expect(createEntry).toBeGreaterThan(-1);
+    expect(createEntry).toBeLessThan(desktop.indexOf('class="rail-list"'));
     expect(desktop).toContain('class="session" role="status"><span class="session-label">新会话');
     expect(desktop).not.toContain("session-delete");
+    for (const view of ["running", "pinned"] as const) {
+      const otherView = renderToStaticMarkup(createElement(Sidebar, { ...props, view }));
+      expect(otherView).toContain('class="brand-workspace"');
+      expect(otherView).not.toContain("rail-create-button");
+    }
+    const secondWorkspace = { path: "C:\\other", missing: false, sessions: [] };
+    const catalog = { ...props.catalog!, codex: [...props.catalog!.codex, secondWorkspace] };
+    const multiple = renderToStaticMarkup(createElement(Sidebar, { ...props, catalog, creatingPath: null }));
+    expect(multiple).toContain("rail-create-select");
     const phone = renderToStaticMarkup(createElement(Sidebar, { ...props, mobile: true }));
     expect(phone).toContain("swipe-delete");
+    expect(phone).not.toContain("rail-create-button");
+    try {
+      setRole("member", { slug: "ann", name: "Ann" });
+      const memberMobile = renderToStaticMarkup(createElement(Sidebar, { ...props, mobile: true }));
+      expect(memberMobile).toContain('class="create-fab"');
+      const memberDesktop = renderToStaticMarkup(createElement(Sidebar, props));
+      expect(memberDesktop).toContain('class="rail-create-button"');
+      expect(memberDesktop).not.toContain('class="create-fab"');
+    } finally {
+      setRole("local");
+    }
     const header = read("App.tsx").split('<header className="session-head">')[1]?.split("</header>")[0];
     expect(header).toContain('className="session-manage"');
     expect(header).toContain("setRowRename(");

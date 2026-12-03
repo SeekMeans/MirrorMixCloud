@@ -750,7 +750,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         tools={shownTools}
         offlineTools={offlineTools}
         onSettings={openSettings}
-        onHelp={() => mobile ? setScreen("help") : setHelpOpen(true)}
+        onHelp={isMember() ? undefined : () => mobile ? setScreen("help") : setHelpOpen(true)}
         onPlugins={
           // A user of 用户管理 gets none of this PC's plugins.
           isMember()
@@ -1077,7 +1077,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
 
       {mobile && screen === "admin" && <AdminDialog variant="page" onClose={leaveAdmin} />}
 
-      {mobile && screen === "help" && <HelpDialog variant="page" onClose={() => setScreen("list")} />}
+      {!isMember() && mobile && screen === "help" && <HelpDialog variant="page" onClose={() => setScreen("list")} />}
 
       {WORKFLOWS_SHOWN && mobile && screen === "workflows" && <Workflows variant="page" catalog={catalog} tools={shownTools} onOpenSession={chooseIn} />}
 
@@ -1170,7 +1170,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         />
       )}
 
-      {!mobile && helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+      {!isMember() && !mobile && helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
 
       {rowDelete && (
         <ConfirmDialog
@@ -1240,7 +1240,7 @@ const TABS = [
   { key: "home", label: () => tr("工作台", "Home"), Icon: () => <WorkbenchIcon /> },
   { key: "sessions", label: () => tr("会话", "Chats"), Icon: ChatsIcon },
   { key: "workflows", label: () => tr("工作流", "Workflows"), Icon: () => <FlowIcon size={22} /> },
-  { key: "settings", label: () => (isMember() ? tr("账号", "Account") : tr("设置", "Settings")), Icon: GearIcon },
+  { key: "settings", label: () => tr("设置", "Settings"), Icon: GearIcon },
 ] as const;
 
 /** Which tab the list screen belongs to, by what it is showing. */

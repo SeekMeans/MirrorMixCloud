@@ -11,8 +11,8 @@ import { createApp, listenLocal } from "../src/server/app";
  * DNSMgr's /api/site/* endpoints, in memory. Apply with a subdomain and a key the PC makes up; once approved the token
  * goes to whoever shows that key. Binding takes the subdomain and token and never changes the token.
  */
-function fakeDnsMgr() {
-  type App = { slug: string; key: string; status: string; message: string; token: string; wechat: boolean; nickname: string; boundAt?: number };
+function fakeDnsMgr(supportsWechatUnlink = true) {
+  type App = { slug: string; key: string; status: string; message: string; token: string; wechat: boolean; nickname: string; avatarUrl?: string; boundAt?: number };
   const apps: App[] = [];
   const connected = new Set<string>();
   const calls: Array<{ route: string; body: Record<string, unknown> }> = [];
@@ -26,6 +26,7 @@ function fakeDnsMgr() {
     tunnel: { user: app.slug, token: app.token, server: { host: "hk.example.com", port: 7000 } },
     bound: app.wechat,
     nickname: app.nickname,
+    avatar_url: app.avatarUrl ?? "",
     bound_at: app.boundAt ?? null,
   });
   const post = async (url: string, raw: unknown): Promise<ApiResponse> => {
@@ -58,6 +59,11 @@ function fakeDnsMgr() {
     }
     if (route === "/api/site/status") return reply(200, pcView(app));
     if (route === "/api/site/bind-code") return reply(200, { ticket: "Abcdefgh23456789", expires_in: 600, page: "pages/home/home", image: "iVBORw0KGgo=" });
+    if (route === "/api/site/unbind-wechat") {
+      if (!supportsWechatUnlink) return reply(401, { error: "login_required" });
+      Object.assign(app, { wechat: false, nickname: "", avatarUrl: undefined, boundAt: undefined });
+      return reply(200, { bound: false });
+    }
     return reply(404, { error: "not_found" });
   };
   const approve = (slug: string) => {
@@ -435,11 +441,33 @@ describe("a 用户管理 user's address", () => {
     expect((await tunnel.userBindCode!("alice")).ticket).toBe("Abcdefgh23456789");
     expect(dns.calls.at(-1)).toEqual({ route: "/api/site/bind-code", body: { slug: "alice", token: dns.tokenOf("alice") } });
     expect(await tunnel.userWechat!("alice")).toMatchObject({ bound: false });
-    for (const app of dns.apps) if (app.slug === "alice") Object.assign(app, { wechat: true, nickname: "小艾", boundAt: 1700000001 });
-    expect(await tunnel.userWechat!("alice")).toEqual({ bound: true, nickname: "小艾", boundAt: 1700000001 });
+    const avatarUrl = "https://avatar.example.com/alice.jpg";
+    for (const app of dns.apps) if (app.slug === "alice") Object.assign(app, { wechat: true, nickname: "小艾", avatarUrl, boundAt: 1700000001 });
+    expect(await tunnel.userWechat!("alice")).toEqual({ bound: true, nickname: "小艾", avatarUrl, boundAt: 1700000001 });
     // Another user's address is not hers to bind.
     await expect(tunnel.userBindCode!("bob")).rejects.toMatchObject({ code: "no_address" });
+    await tunnel.userWechatUnbind!("alice");
+    expect(dns.calls.slice(-2)).toEqual([
+      { route: "/api/site/unbind-wechat", body: { slug: "alice", token: dns.tokenOf("alice") } },
+      { route: "/api/site/status", body: { slug: "alice", token: dns.tokenOf("alice") } },
+    ]);
+    expect(await tunnel.userWechat!("alice")).toEqual({ bound: false, nickname: "" });
     tunnel.dispose();
+  });
+
+  it("keeps the binding when DNSMgr does not expose WeChat unlinking", async () => {
+    const { tunnel, dns } = setup(undefined, fakeDnsMgr(false));
+    try {
+      await tunnel.apply("alice", { forUser: true });
+      dns.approve("alice");
+      await tunnel.refresh();
+      const [alice] = dns.apps;
+      Object.assign(alice, { wechat: true, nickname: "小艾" });
+      await expect(tunnel.userWechatUnbind!("alice")).rejects.toMatchObject({ code: "wechat_unbind_unavailable" });
+      expect(await tunnel.userWechat!("alice")).toEqual({ bound: true, nickname: "小艾" });
+    } finally {
+      tunnel.dispose();
+    }
   });
 
   it("is kept apart from remote.json, so an older copy rewriting that file does not lose it", async () => {

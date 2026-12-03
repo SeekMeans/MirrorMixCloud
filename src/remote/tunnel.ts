@@ -4,6 +4,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import type { WechatBinding } from "../shared/types";
 
 /**
  * Reaching this desk from outside: MirrorMixCloud runs frpc, which keeps a tunnel open to the frps on your server.
@@ -442,7 +443,8 @@ export interface Tunnel {
   /** Each user's address, by slug. */
   userAddresses?(): Record<string, UserAddress>;
   /** 用户管理: the WeChat account bound to one user's own address, as DNSMgr says now. */
-  userWechat?(slug: string): Promise<{ bound: boolean; nickname: string; boundAt?: number }>;
+  userWechat?(slug: string): Promise<WechatBinding>;
+  userWechatUnbind?(slug: string): Promise<void>;
   /** 用户管理: a mini program code that binds a WeChat account to one user's own address when scanned. */
   userBindCode?(slug: string): Promise<BindCode>;
   /** Binds this PC to an approved address with its subdomain and connection token; DNSMgr refuses while another PC is connected to it. */
@@ -993,16 +995,38 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     return token;
   };
 
-  const userWechat = (slug: string): Promise<{ bound: boolean; nickname: string; boundAt?: number }> =>
+  const userWechat = (slug: string): Promise<WechatBinding> =>
     serial(async () => {
       const answer = await call("/api/site/status", { slug, token: userToken(slug) });
       if (answer.status === 401) throw new RemoteError("token", text(answer.body.message) || "你的地址的连接口令已经失效，请联系管理员。");
       if (answer.status !== 200) throw new RemoteError(text(answer.body.error) || "status_failed", text(answer.body.message));
+      if (answer.body.bound !== true) return { bound: false, nickname: "" };
+      const avatar = text(answer.body.avatar_url) || text(answer.body.avatar);
+      const url = avatar && URL.canParse(avatar, shared.api) ? new URL(avatar, shared.api) : null;
       return {
-        bound: answer.body.bound === true,
+        bound: true,
         nickname: text(answer.body.nickname),
+        ...(url && ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? { avatarUrl: url.href } : {}),
         ...(typeof answer.body.bound_at === "number" ? { boundAt: answer.body.bound_at } : {}),
       };
+    });
+
+  const userWechatUnbind = (slug: string): Promise<void> =>
+    serial(async () => {
+      const token = userToken(slug);
+      try {
+        const answer = await call("/api/site/unbind-wechat", { slug, token });
+        if (answer.status === 404 || answer.status === 405) throw new RemoteError("wechat_unbind_unavailable");
+        if (answer.status === 401) throw new RemoteError("token", text(answer.body.message));
+        if (answer.status !== 204 && (answer.status !== 200 || answer.body.error)) {
+          throw new RemoteError(text(answer.body.error) || "wechat_unbind_failed", text(answer.body.message));
+        }
+        const status = await call("/api/site/status", { slug, token });
+        if (status.status !== 200 || status.body.bound !== false) throw new RemoteError("wechat_unbind_failed");
+      } catch (error) {
+        if (error instanceof RemoteError && error.code === "api_outdated") throw new RemoteError("wechat_unbind_unavailable");
+        throw error;
+      }
     });
 
   // The same code this PC's own address gets, asked for with the user's address and token instead.
@@ -1242,6 +1266,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     refresh,
     bindCode,
     userWechat,
+    userWechatUnbind,
     userBindCode,
     setUsers,
     userAddresses,

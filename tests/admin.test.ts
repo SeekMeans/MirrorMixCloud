@@ -112,22 +112,43 @@ describe("管理员", () => {
   });
 });
 
-describe("设置 belongs to the computer's owner", () => {
-  it("is not in the left bar's menu for a user of 用户管理", () => {
+describe("设置", () => {
+  it("offers settings to members in the left bar menu and reserves help for admins", () => {
     const bar = source("Sidebar.tsx");
-    const guard = bar.indexOf("{/* 设置 is this PC's own");
-    const entry = bar.indexOf('<span>{tr("设置", "Settings")}</span>');
-    expect(guard).toBeGreaterThan(-1);
-    expect(entry).toBeGreaterThan(guard);
-    expect(bar.slice(guard, entry)).toContain("!isMember()");
+    const menu = bar.slice(bar.indexOf('className="foot-menu bar-menu"'));
+    const settingsEntry = menu.indexOf('<span>{tr("设置", "Settings")}</span>');
+    const helpGuard = menu.indexOf("!isMember() && props.onHelp");
+    const helpEntry = menu.indexOf('<span>{tr("帮助", "Help")}</span>');
+    expect(settingsEntry).toBeGreaterThan(-1);
+    expect(helpGuard).toBeGreaterThan(settingsEntry);
+    expect(helpEntry).toBeGreaterThan(helpGuard);
+    expect(menu.slice(0, settingsEntry)).not.toContain("!isMember()");
   });
 
-  it("is the account page on a phone for a user of 用户管理: no language, no AI tools", () => {
+  it("uses the same desktop dialog with only the WeChat section for members", () => {
+    try {
+      setRole("member", { slug: "ann", name: "Ann" });
+      const page = settings("dialog");
+      expect(page).toContain('class="settings" role="dialog"');
+      expect(page).toContain('class="settings-nav"');
+      expect(page).toContain('class="settings-main"');
+      expect(page).toContain('class="settings-tab active" aria-current="page"');
+      expect(page.match(/class="settings-tab/g)).toHaveLength(1);
+      expect(page).toContain('<h2 id="settings-title">绑定微信</h2>');
+      expect(page).toContain('class="quiet-button"');
+      expect(page).not.toContain("外网访问");
+      expect(page).not.toContain("AI 工具");
+    } finally {
+      setRole("local");
+    }
+  });
+
+  it("shows member settings and WeChat binding on phones", () => {
     try {
       setRole("member", { slug: "ann", name: "Ann" });
       const page = settings("page");
-      expect(page).toContain("账号");
-      expect(page).not.toContain(">设置<");
+      expect(page).toContain('<h2 id="settings-title">设置</h2>');
+      expect(page).toContain('<span class="pref-title">绑定微信</span>');
       // Both are this PC's own choice and the server refuses the save, so neither is offered.
       expect(page).not.toContain('<span class="pref-title">语言</span>');
       expect(page).not.toContain('<span class="pref-title">AI 工具</span>');

@@ -174,3 +174,10 @@ export interface LaunchRequest {
   args: string[];
   cwd: string;
 }
+
+export interface WechatBinding {
+  bound: boolean;
+  nickname: string;
+  avatarUrl?: string;
+  boundAt?: number;
+}

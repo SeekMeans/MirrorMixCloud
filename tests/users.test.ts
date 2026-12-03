@@ -12,6 +12,7 @@ import type { TodayStats } from "../src/catalog/todayStats";
 import type { WorkspaceGroup } from "../src/shared/types";
 import { createPreviewPickStore } from "../src/settings/previewPicks";
 import { htmlFileAt, htmlFilesIn } from "../src/server/preview";
+import type { Tunnel } from "../src/remote/tunnel";
 
 const servers: Array<{ close: () => Promise<void> }> = [];
 afterEach(async () => {
@@ -166,7 +167,7 @@ function group(folder: string, ids: string[]): WorkspaceGroup {
 }
 
 describe("a user at their own address", () => {
-  async function setup() {
+  async function setup(remote?: Tunnel) {
     const dir = realpathSync.native(temp());
     const root = path.join(dir, "ws");
     const users = createUserStore(path.join(dir, "users.json"));
@@ -207,7 +208,7 @@ describe("a user at their own address", () => {
       supervisor,
       undefined,
       { verify: async (password) => password === "owner-pw", ready: () => true },
-      undefined, undefined,
+      undefined, remote,
       {
         allowed: (port) => port === 5173, ports: async () => [],
         htmlFiles: htmlFilesIn, htmlFile: htmlFileAt,
@@ -233,6 +234,40 @@ describe("a user at their own address", () => {
     const match = /mirrormix=([^;]+)/.exec(response.headers.get("set-cookie") ?? "");
     return { status: response.status, cookie: match ? `mirrormix=${match[1]}` : "" };
   }
+
+  it("scopes WeChat status, scan codes and unlinking to the signed-in member", async () => {
+    const unbound: string[] = [];
+    const remote = {
+      origin: () => null,
+      userWechat: async (slug: string) => ({ bound: true, nickname: slug }),
+      userBindCode: async (slug: string) => ({ image: "", ticket: slug, expiresIn: 600 }),
+      userWechatUnbind: async (slug: string) => { unbound.push(slug); },
+    } satisfies Pick<Tunnel, "origin" | "userWechat" | "userBindCode" | "userWechatUnbind">;
+    const { base } = await setup(remote as Tunnel);
+    const host = "alice.mm.example.com";
+    const settings = `${base}/api/me/wechat`;
+    expect((await fetch(settings, { headers: at(host) })).status).toBe(401);
+
+    const login = await signIn(base, host, "alice-pw");
+    expect(login.status).toBe(200);
+    const { cookie } = login;
+    const headers = at(host, cookie);
+    const status = await fetch(settings, { headers });
+    expect(await status.json()).toEqual({ bound: true, nickname: "alice" });
+    expect(status.headers.get("cache-control")).toBe("no-store");
+
+    const code = await fetch(`${settings}/code`, { method: "POST", headers, body: JSON.stringify({ slug: "bob" }) });
+    expect(code.status).toBe(200);
+    expect(code.headers.get("cache-control")).toBe("no-store");
+    expect(await code.json()).toMatchObject({ ticket: "alice", expiresIn: 600 });
+
+    expect((await fetch(settings, { method: "DELETE", headers: at(host) })).status).toBe(401);
+    expect((await fetch(settings, { method: "DELETE", headers: at("bob.mm.example.com", cookie) })).status).toBe(401);
+    const unlink = await fetch(`${settings}?slug=bob`, { method: "DELETE", headers });
+    expect(unlink.status).toBe(200);
+    expect(await unlink.json()).toEqual({ bound: false, nickname: "" });
+    expect(unbound).toEqual(["alice"]);
+  });
 
   it("opens a member's project page on their own preview host and limits them to files", async () => {
     const { base, root } = await setup();

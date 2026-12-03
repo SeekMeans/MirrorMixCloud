@@ -400,14 +400,12 @@ h1, h2, p { margin: 0; }
 .rail-loading { display: grid; gap: 16px; padding: 14px 8px; }
 
 .workspace { margin-top: 14px; }
-/* 用户管理 users start sessions from one text entry below the list, since their own folder has no heading to hold a +.
-   With nothing listed yet it sits in the middle of the empty list instead. */
-.member-create { display: flex; justify-content: center; margin-top: 14px; }
-.member-create.is-empty { min-height: 60%; align-items: center; margin-top: 0; }
-.member-create-button {
+.rail-tools-head { display: flex; align-items: center; gap: 8px; }
+.rail-create-button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 36px;
   padding: 6px 10px;
   border: 0;
   border-radius: 6px;
@@ -417,8 +415,8 @@ h1, h2, p { margin: 0; }
   font-size: 14px;
   cursor: pointer;
 }
-.member-create-button:hover:not(:disabled) { background: color-mix(in srgb, var(--signal) 10%, transparent); }
-.member-create-button:disabled { opacity: 0.6; cursor: default; }
+.rail-create-button:hover:not(:disabled) { background: color-mix(in srgb, var(--signal) 10%, transparent); }
+.rail-create-button:disabled { opacity: 0.6; cursor: default; }
 /* On a phone: a round + floating at the bottom right, above the tab bar. */
 .create-fab {
   position: fixed;
@@ -4557,6 +4555,24 @@ button.pref-row:active { background: var(--rail); }
 .pref-title { flex: 1; min-width: 0; }
 .pref-value { flex: none; color: var(--faint); font-size: 14px; font-variant-numeric: tabular-nums; }
 .pref-caret { flex: none; display: grid; color: var(--faint); }
+.wechat-setting { justify-content: space-between; }
+.wechat-setting > .link-button { flex: none; min-height: 44px; min-width: 44px; }
+.wechat-profile { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.wechat-avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--rail);
+  color: var(--muted);
+}
+.wechat-avatar > * { grid-area: 1 / 1; }
+.wechat-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.wechat-profile-text { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.wechat-profile-text small { color: var(--muted); }
 
 /* The AI tools row shows the tools themselves; one whose app is closed is faded. */
 .pref-marks { flex: none; display: inline-flex; align-items: center; gap: 10px; }
@@ -5109,6 +5125,8 @@ button.pref-row:active { background: var(--rail); }
 .mm-select:focus-visible, .mm-select.is-open { outline: 0; border-color: var(--signal); box-shadow: 0 0 0 3px var(--signal-soft); }
 .mm-select:disabled { opacity: 0.55; cursor: default; }
 .mm-select.is-empty .mm-select-label { color: var(--faint); }
+.mm-select.rail-create-select { background: transparent; }
+.mm-select.rail-create-select .mm-select-label { color: var(--signal); }
 .mm-select.is-rich { height: auto; min-height: 50px; padding: 7px 10px 7px 8px; border-radius: 10px; }
 .mm-select-text { flex: 1; min-width: 0; display: grid; line-height: 1.35; }
 .mm-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -755,10 +755,14 @@ export function createApp(
         response.setHeader("Cache-Control", "no-store");
         try {
           if (request.method === "GET" && url.pathname === "/api/me/wechat") return sendJson(response, 200, await remote.userWechat(member.slug));
+          if (request.method === "DELETE" && url.pathname === "/api/me/wechat" && remote.userWechatUnbind) {
+            await remote.userWechatUnbind(member.slug);
+            return sendJson(response, 200, { bound: false, nickname: "" });
+          }
           if (request.method === "POST" && url.pathname === "/api/me/wechat/code") return sendJson(response, 200, await remote.userBindCode(member.slug));
         } catch (error) {
           if (error instanceof RemoteError) {
-            const status = error.code === "api_unreachable" ? 502 : error.code === "no_address" ? 409 : 400;
+            const status = error.code === "wechat_unbind_unavailable" ? 501 : error.code === "api_unreachable" ? 502 : error.code === "no_address" ? 409 : 400;
             return sendJson(response, status, { error: error.code, message: error.message === error.code ? "" : error.message });
           }
           throw error;

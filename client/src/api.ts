@@ -1,3 +1,5 @@
+import type { WechatBinding } from "../../src/shared/types";
+
 export type ToolId = "claude" | "codex" | "cursor" | "deepseek";
 
 export const ALL_TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek"];
@@ -520,7 +522,8 @@ export const api = {
     request<SessionWindow>("/api/sessions/open", { method: "POST", body: JSON.stringify({ tool, id }) }),
   /** `name` names the session on this page; `folder` (users only) puts it in that folder inside their own folder. */
   /** 用户管理: the WeChat account bound to the signed-in user's own address. */
-  myWechat: () => request<{ bound: boolean; nickname: string; boundAt?: number }>("/api/me/wechat"),
+  myWechat: () => request<WechatBinding>("/api/me/wechat"),
+  unbindMyWechat: () => request<WechatBinding>("/api/me/wechat", { method: "DELETE" }),
   /** 用户管理: a mini program code that binds a WeChat account to the signed-in user's own address. */
   myWechatCode: () => request<RemoteBindCode>("/api/me/wechat/code", { method: "POST" }),
   /** The folders directly inside a 用户管理 user's own folder, to start a new session in. Empty for anyone else. */

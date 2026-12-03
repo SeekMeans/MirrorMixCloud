@@ -34,6 +34,7 @@ import {
   Spinner,
 } from "./icons";
 import { ToolIcon } from "./ToolIcon";
+import { Select } from "./Select";
 import { SwipeDelete } from "./SwipeDelete";
 import { tr, useLanguage } from "./i18n";
 import {
@@ -516,14 +517,19 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             : group,
         )
         // A user of 用户管理 always sees their own folder, empty or not, to start a session in it.
-        .filter((group) => tool === "codex" || isMember() || group.sessions.length > 0),
-    [groups, tool],
+        .filter((group) => tool === "codex" || isMember() || group.path === creatingPath || group.sessions.length > 0),
+    [groups, tool, creatingPath],
   );
   // A user with nothing to list yet: only their own (headerless) folder, empty, and nothing pinned.
   const memberEmpty =
     isMember() &&
     pinnedRows.length === 0 &&
     shown.every((group) => group.memberPath === "" && group.sessions.length === 0);
+  const canStartCreate = !offline && !blocked && catalog !== null && props.canCreate !== false;
+  const memberHome = groups.find((group) => group.memberPath === "") ?? { path: "", memberPath: "", missing: false, sessions: [] };
+  const createTargets = !props.mobile && canStartCreate
+    ? isMember() ? [memberHome] : groups.filter((group) => group.path && !group.label && !group.missing)
+    : [];
 
   function toggleCollapsed(path: string) {
     setCollapsed((current) => {
@@ -537,6 +543,11 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
       }
       return next;
     });
+  }
+
+  function createIn(group: WorkspaceGroup) {
+    if (collapsed.has(group.path)) toggleCollapsed(group.path);
+    props.onCreate(group);
   }
 
   /** 工作台 on a phone: the cards, whatever is waiting on the person first. */
@@ -868,33 +879,32 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                   <ComputerIcon />
                   <span className="host-name">{deskName(props.host) || tr("本机", "This computer")}</span>
                 </div>
-                {/* 设置 is this PC's own: a user of 用户管理 has nothing to change there. */}
-                {!isMember() && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="foot-button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      props.onSettings();
-                    }}
-                  >
-                    <GearIcon />
-                    <span>{tr("设置", "Settings")}</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   role="menuitem"
                   className="foot-button"
                   onClick={() => {
                     setMenuOpen(false);
-                    props.onHelp?.();
+                    props.onSettings();
                   }}
                 >
-                  <HelpIcon />
-                  <span>{tr("帮助", "Help")}</span>
+                  <GearIcon />
+                  <span>{tr("设置", "Settings")}</span>
                 </button>
+                {!isMember() && props.onHelp && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="foot-button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      props.onHelp?.();
+                    }}
+                  >
+                    <HelpIcon />
+                    <span>{tr("帮助", "Help")}</span>
+                  </button>
+                )}
                 {props.onLogout && (
                   <button
                     type="button"
@@ -921,10 +931,51 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             <h1 className="visually-hidden">
               {running ? tr("工作台", "Home") : pinnedView ? tr("钉住", "Pinned") : tr("会话", "Chats")}
             </h1>
-          ) : (
+          ) : running || pinnedView ? (
             <div className="brand">
               <Mark />
               <span className="brand-workspace" title={workspaceName(props.host)}>{workspaceName(props.host)}</span>
+              <button
+                type="button"
+                className="icon-button rail-dismiss"
+                aria-label={tr("收起会话列表", "Collapse the list")}
+                onClick={props.onDismiss}
+              >
+                <CloseIcon />
+              </button>
+            </div>
+          ) : (
+            <div className="rail-tools-head">
+              {canStartCreate && (createTargets.length > 1 ? (
+                <Select
+                  key={tool}
+                  className="rail-create-select"
+                  value=""
+                  placeholder={tr("新建会话", "New conversation")}
+                  ariaLabel={tr("新建会话，选择工作区", "New conversation, choose a workspace")}
+                  searchHint={tr("搜索工作区", "Search workspaces")}
+                  disabled={creatingPath !== null}
+                  options={createTargets.map((group) => ({ value: group.path, label: groupName(group), hint: group.path }))}
+                  onChange={(path) => {
+                    const group = createTargets.find((item) => item.path === path);
+                    if (group) createIn(group);
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="rail-create-button"
+                  disabled={creatingPath !== null || createTargets.length === 0}
+                  title={createTargets.length === 0 ? tr("没有可用的工作区", "No available workspaces") : undefined}
+                  onClick={() => {
+                    const group = createTargets[0];
+                    if (group) createIn(group);
+                  }}
+                >
+                  {creatingPath !== null ? <Spinner /> : <PlusIcon />}
+                  {tr("新建会话", "New conversation")}
+                </button>
+              ))}
               <button
                 type="button"
                 className="icon-button rail-dismiss"
@@ -1208,10 +1259,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                       aria-label={tr(`在 ${name} 里新建会话`, `New conversation in ${name}`)}
                       title={tr("在这个工作区新建会话", "New conversation in this workspace")}
                       disabled={creatingPath !== null}
-                      onClick={() => {
-                        if (closed) toggleCollapsed(group.path);
-                        props.onCreate(group);
-                      }}
+                      onClick={() => createIn(group)}
                     >
                       {creating ? <Spinner /> : <PlusIcon />}
                     </button>
@@ -1255,38 +1303,21 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             );
           })}
 
-          {/* A user starts a session from here with a name and a folder; their own folder has no heading to hold a +.
-              Below the list, so it never pushes the sessions down; alone in the middle while there is nothing else. */}
-          {!offline && !blocked && catalog && isMember() && props.canCreate !== false && (() => {
-            const start = () =>
-              props.onCreate(groups.find((group) => group.memberPath === "") ?? { path: "", memberPath: "", missing: false, sessions: [] });
-            // On a phone it floats at the bottom right, over the list and just above the tab bar, where a thumb is.
-            if (props.mobile) {
-              return (
-                <>
-                  {memberEmpty && <p className="member-create-hint">{tr("还没有会话。点右下角的 + 新建一个。", "No conversations yet. Tap + at the bottom right to start one.")}</p>}
-                  <button
-                    type="button"
-                    className="create-fab"
-                    aria-label={tr("新建会话", "New conversation")}
-                    title={tr("新建会话", "New conversation")}
-                    disabled={creatingPath !== null}
-                    onClick={start}
-                  >
-                    {creatingPath !== null ? <Spinner /> : <PlusIcon />}
-                  </button>
-                </>
-              );
-            }
-            return (
-              <div className={memberEmpty ? "member-create is-empty" : "member-create"}>
-                <button type="button" className="member-create-button" disabled={creatingPath !== null} onClick={start}>
-                  {creatingPath !== null ? <Spinner /> : <PlusIcon />}
-                  {tr("新建会话", "New conversation")}
-                </button>
-              </div>
-            );
-          })()}
+          {props.mobile && canStartCreate && isMember() && (
+            <>
+              {memberEmpty && <p className="member-create-hint">{tr("还没有会话。点右下角的 + 新建一个。", "No conversations yet. Tap + at the bottom right to start one.")}</p>}
+              <button
+                type="button"
+                className="create-fab"
+                aria-label={tr("新建会话", "New conversation")}
+                title={tr("新建会话", "New conversation")}
+                disabled={creatingPath !== null}
+                onClick={() => props.onCreate(memberHome)}
+              >
+                {creatingPath !== null ? <Spinner /> : <PlusIcon />}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </aside>
