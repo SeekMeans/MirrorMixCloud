@@ -90,6 +90,13 @@ export interface SettingsStore {
   /** The plugins added from the plugin market, in the order they were added. */
   plugins(): string[];
   setPlugins(value: unknown): string[];
+  /**
+   * A 用户管理 user's own pins. They are kept apart from the owner's, so a member pinning a session neither sees
+   * nor overwrites what the owner pinned on this PC.
+   */
+  memberPins(slug: string): string[];
+  /** Saves `{ pinned }` for that user; anything else in the change is refused. */
+  setMemberPins(slug: string, value: unknown): string[];
 }
 
 /** What the plugin market offers. Anything else in a saved list is dropped. */
@@ -132,7 +139,34 @@ export function createSettingsStore(file: string, listProcesses: () => ProcessIn
       return [...DEFAULT_PLUGINS];
     }
   };
+  const memberPinFile = path.join(path.dirname(file), "member-pins.json");
+  const allMemberPins = (): Record<string, string[]> => {
+    try {
+      const data = JSON.parse(readFileSync(memberPinFile, "utf8")) as unknown;
+      if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+      const out: Record<string, string[]> = {};
+      for (const [slug, pins] of Object.entries(data)) {
+        const cleaned = cleanPinned(pins);
+        if (cleaned) out[slug] = cleaned;
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  };
   return {
+    memberPins: (slug) => allMemberPins()[slug] ?? [],
+    setMemberPins(slug, value) {
+      const input = (value ?? {}) as Record<string, unknown>;
+      const pinned = cleanPinned(input.pinned);
+      // A member may pin and unpin, nothing more: which tools show and the language belong to the owner.
+      if (!pinned || Object.keys(input).some((key) => key !== "pinned")) throw new Error("bad_request");
+      const all = allMemberPins();
+      all[slug] = pinned;
+      if (!existsSync(path.dirname(memberPinFile))) mkdirSync(path.dirname(memberPinFile), { recursive: true });
+      writeFileSync(memberPinFile, `${JSON.stringify(all, null, 2)}\n`);
+      return pinned;
+    },
     plugins,
     setPlugins(value) {
       const installed = cleanPlugins((value as { installed?: unknown } | null)?.installed);

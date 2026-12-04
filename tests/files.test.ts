@@ -57,6 +57,18 @@ describe("the file browser's view of a workspace", () => {
     expect(listFolder(work, "README.md")).toBeNull();
   });
 
+  it("hides dot-prefixed directories at every level and lists dotfiles", () => {
+    const { work } = workspace();
+    mkdirSync(path.join(work, ".git"));
+    mkdirSync(path.join(work, "src", ".cache"));
+    writeFileSync(path.join(work, ".gitignore"), "");
+
+    const rootEntries = listFolder(work, "")?.entries;
+    expect(rootEntries).not.toContainEqual(expect.objectContaining({ name: ".git" }));
+    expect(rootEntries).toContainEqual(expect.objectContaining({ name: ".gitignore", dir: false }));
+    expect(listFolder(work, "src")?.entries.map((entry) => entry.name)).toEqual(["deep", "main.ts"]);
+  });
+
   it("leaves out a link that points outside", () => {
     const { root, work } = workspace();
     try {

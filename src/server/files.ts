@@ -59,20 +59,26 @@ export function listFolder(root: string, relative: string): { dir: string; entri
     return null;
   }
   const entries: FolderEntry[] = [];
+  let truncated = false;
   for (const entry of names) {
-    if (entries.length >= MAX_ENTRIES) break;
     const full = path.join(folder, entry.name);
     try {
       // A link is shown as what it points to; one that leads out of the folder is left out.
       const stat = statSync(full);
+      const dir = stat.isDirectory();
+      if (dir && entry.name.startsWith(".")) continue;
       if (entry.isSymbolicLink() && !insideFolder(root, relativeTo(root, full))) continue;
-      entries.push({ name: entry.name, dir: stat.isDirectory(), size: stat.isDirectory() ? 0 : stat.size, mtime: stat.mtimeMs });
+      if (entries.length >= MAX_ENTRIES) {
+        truncated = true;
+        break;
+      }
+      entries.push({ name: entry.name, dir, size: dir ? 0 : stat.size, mtime: stat.mtimeMs });
     } catch {
       /* gone, or not readable: not listed */
     }
   }
   entries.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, "zh-CN", { numeric: true, sensitivity: "base" }) : a.dir ? -1 : 1));
-  return { dir: relativeTo(root, folder), entries, truncated: names.length > entries.length && entries.length >= MAX_ENTRIES };
+  return { dir: relativeTo(root, folder), entries, truncated };
 }
 
 /**

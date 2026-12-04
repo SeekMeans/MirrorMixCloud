@@ -345,6 +345,16 @@ export function frpcConfig(config: RemoteConfig & Omit<RemoteServer, "api">, loc
   ].join("\n");
 }
 
+/**
+ * The frpc line is about the proxy called `name`. frpc logs a proxy as frps names it, and frps puts the frp user in
+ * front when the client logs in as one (`user = "alice"` → `[alice.mirrormix-alice-preview] start proxy success`),
+ * so a user's tunnel never printed the bare name and its preview stayed "not ready" for good.
+ */
+export function aboutProxy(line: string, name: string): boolean {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\[(?:[^\\]\\s.]+\\.)?${escaped}\\]`).test(line);
+}
+
 /** Turns one line of frpc output into a change of state, when it says something that matters. */
 export function readFrpcLine(line: string): { state: RemoteState; message: string } | null {
   const text = line.trim();
@@ -1196,7 +1206,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       forget();
       if (mine !== run.generation) return;
       const change = readFrpcLine(line);
-      if (preview && line.includes(`[mirrormix-${preview}]`)) {
+      if (preview && aboutProxy(line, `mirrormix-${preview}`)) {
         if (change) run.previewReady = change.state === "connected";
         return;
       }

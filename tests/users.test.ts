@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Supervisor } from "../src/process/supervisor";
 import { createApp, listenLocal, memberRefused } from "../src/server/app";
+import { createSettingsStore } from "../src/settings/toolSettings";
 import { claudePath, createUserStore, guardRules } from "../src/users/userStore";
 import { usesLegacySandbox } from "../src/users/codexGuard";
 import { createUsageStore, dayKey, OTHERS, type UsageStore } from "../src/users/usageStore";
@@ -150,7 +151,9 @@ describe("memberRefused", () => {
     expect(memberRefused("GET", "/api/users")).toBe(403);
     expect(memberRefused("GET", "/api/cmd/list")).toBe(403);
     expect(memberRefused("GET", "/api/remote")).toBe(403);
-    expect(memberRefused("PUT", "/api/settings")).toBe(403);
+    expect(memberRefused("PUT", "/api/settings")).toBe(0);
+    expect(memberRefused("POST", "/api/settings")).toBe(403);
+    expect(memberRefused("PUT", "/api/plugins")).toBe(403);
     expect(memberRefused("GET", "/api/settings")).toBe(0);
     expect(memberRefused("GET", "/api/catalog")).toBe(0);
     expect(memberRefused("GET", "/api/stats/today")).toBe(0);
@@ -167,7 +170,7 @@ function group(folder: string, ids: string[]): WorkspaceGroup {
 }
 
 describe("a user at their own address", () => {
-  async function setup(remote?: Tunnel) {
+  async function setup(remote?: Tunnel, withSettings = false) {
     const dir = realpathSync.native(temp());
     const root = path.join(dir, "ws");
     const users = createUserStore(path.join(dir, "users.json"));
@@ -204,9 +207,10 @@ describe("a user at their own address", () => {
         return counts;
       },
     } as unknown as Supervisor;
+    const settings = withSettings ? createSettingsStore(path.join(dir, "settings.json"), () => []) : undefined;
     const server = createApp(
       supervisor,
-      undefined,
+      settings,
       { verify: async (password) => password === "owner-pw", ready: () => true },
       undefined, remote,
       {
@@ -224,7 +228,7 @@ describe("a user at their own address", () => {
     await listenLocal(server, 0);
     servers.push({ close: () => new Promise((resolve) => server.close(() => resolve())) });
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    return { base, root, created, users };
+    return { base, root, created, users, settings };
   }
 
   const at = (host: string, cookie = "") => ({ "x-forwarded-host": host, ...(cookie ? { cookie } : {}), "content-type": "application/json" });
@@ -267,6 +271,30 @@ describe("a user at their own address", () => {
     expect(unlink.status).toBe(200);
     expect(await unlink.json()).toEqual({ bound: false, nickname: "" });
     expect(unbound).toEqual(["alice"]);
+  });
+
+  it("keeps a member's pins their own, and lets them change nothing else in settings", async () => {
+    const { base, settings } = await setup(undefined, true);
+    settings!.write({ pinned: ["claude:o1"] });
+    const host = "alice.mm.example.com";
+    const { cookie } = await signIn(base, host, "alice-pw");
+    const headers = at(host, cookie);
+    const save = (body: unknown) => fetch(`${base}/api/settings`, { method: "PUT", headers, body: JSON.stringify(body) });
+
+    expect(await (await fetch(`${base}/api/settings`, { headers })).json()).toMatchObject({ pinned: [] });
+    const pinned = await save({ pinned: ["claude:a1"] });
+    expect(pinned.status).toBe(200);
+    expect(await pinned.json()).toMatchObject({ pinned: ["claude:a1"] });
+    expect(await (await fetch(`${base}/api/settings`, { headers })).json()).toMatchObject({ pinned: ["claude:a1"] });
+    // The owner's pins are untouched, and the owner does not see the member's.
+    expect(settings!.read().pinned).toEqual(["claude:o1"]);
+    expect(settings!.memberPins("alice")).toEqual(["claude:a1"]);
+    expect(settings!.memberPins("bob")).toEqual([]);
+
+    expect((await save({ tools: ["claude"] })).status).toBe(403);
+    expect((await save({ pinned: ["claude:a1"], language: "en" })).status).toBe(403);
+    expect((await save({ pinned: "no" })).status).toBe(400);
+    expect(settings!.read().tools).toEqual(["claude", "codex", "cursor", "deepseek"]);
   });
 
   it("opens a member's project page on their own preview host and limits them to files", async () => {

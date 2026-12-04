@@ -110,12 +110,14 @@ describe("session API", () => {
       await supervisor.send("claude", "sess-1", "first");
       await supervisor.send("claude", "sess-1", "second");
       await supervisor.send("claude", "sess-1", "third");
-      expect(ptys[0].writes).toEqual(["first\r"]);
+      // Claude Code takes each message as a bracketed paste and then Enter on its own (see typeIntoClaude).
+      const typed = (...texts: string[]) => texts.flatMap((text) => [`\u001b[200~${text}\u001b[201~`, "\r"]);
+      await expect.poll(() => ptys[0].writes.slice()).toEqual(typed("first"));
       finish("first");
-      await expect.poll(() => ptys[0].writes.slice()).toEqual(["first\r", "second\r"]);
-      expect(ptys[0].writes).toEqual(["first\r", "second\r"]);
+      await expect.poll(() => ptys[0].writes.slice()).toEqual(typed("first", "second"));
+      expect(ptys[0].writes).toEqual(typed("first", "second"));
       finish("second");
-      await expect.poll(() => ptys[0].writes.slice()).toEqual(["first\r", "second\r", "third\r"]);
+      await expect.poll(() => ptys[0].writes.slice()).toEqual(typed("first", "second", "third"));
     } finally {
       supervisor.dispose();
     }
@@ -143,7 +145,7 @@ describe("session API", () => {
       body: JSON.stringify({ tool: "claude", id: "sess-1", text: "继续看" }),
     });
     expect(sent.status).toBe(200);
-    expect(ptys[0]?.writes).toEqual(["继续看\r"]);
+    expect(ptys[0]?.writes).toEqual(["\u001b[200~继续看\u001b[201~", "\r"]);
 
     ptys[0]?.emit("\r\n❯ 1. Yes\r\n");
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -154,7 +156,7 @@ describe("session API", () => {
     });
     expect(blocked.status).toBe(409);
     expect(await blocked.json()).toEqual({ error: "not_idle" });
-    expect(ptys[0]?.writes).toEqual(["继续看\r"]);
+    expect(ptys[0]?.writes).toEqual(["\u001b[200~继续看\u001b[201~", "\r"]);
 
     const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/terminal?tool=claude&id=sess-1`);
     const received = new Promise<string>((resolve) => {

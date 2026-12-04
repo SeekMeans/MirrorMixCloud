@@ -87,7 +87,7 @@ describe("creating a session from the page", () => {
     expect(after.sendEnabled).toBe(true);
 
     await supervisor.send("claude", view.id, "你好");
-    expect(written.at(-1)).toBe("你好\r");
+    expect(written.slice(-2)).toEqual(["\u001b[200~你好\u001b[201~", "\r"]);
     supervisor.dispose();
   });
 });
@@ -186,7 +186,7 @@ describe("creating a Claude session through the desktop app", () => {
     const draft = await supervisor.create("claude", cwd);
     await supervisor.send("claude", draft.id, "命令行里新建");
     expect(launched[0]).toEqual(expect.arrayContaining(["--session-id", draft.id]));
-    expect(written).toEqual(["命令行里新建\r"]);
+    expect(written).toEqual(["\u001b[200~命令行里新建\u001b[201~", "\r"]);
     expect(supervisor.getSession("claude", draft.id)).toMatchObject({ id: draft.id, attached: "process" });
     supervisor.dispose();
   });

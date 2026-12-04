@@ -170,7 +170,9 @@ export function memberRefused(method: string, pathname: string): 0 | 403 | 404 {
     /^\/api\/settings\/reset$/,
   ];
   if (ownerOnly.some((rule) => rule.test(pathname))) return 403;
-  if ((pathname === "/api/settings" || pathname === "/api/plugins") && method !== "GET") return 403;
+  // PUT /api/settings stays open: the route saves only a member's own pins there (see settings.setMemberPins).
+  if (pathname === "/api/settings" && method !== "GET" && method !== "PUT") return 403;
+  if (pathname === "/api/plugins" && method !== "GET") return 403;
   return 0;
 }
 
@@ -691,15 +693,29 @@ export function createApp(
       }
       if (settings && url.pathname === "/api/settings") {
         if (request.method === "PUT") {
+          let change: unknown;
           try {
-            settings.write(await readJson<unknown>(request));
+            change = await readJson<unknown>(request);
           } catch (error) {
             if (error instanceof ApiError) throw error;
             return sendJson(response, 400, { error: "bad_request" });
           }
+          // A member saves only their own pins; changing the tools or the language would change this PC's settings.
+          if (member && Object.keys((change ?? {}) as object).some((key) => key !== "pinned")) {
+            return sendJson(response, 403, { error: "forbidden" });
+          }
+          try {
+            if (member) settings.setMemberPins(member.slug, change);
+            else settings.write(change);
+          } catch {
+            return sendJson(response, 400, { error: "bad_request" });
+          }
         }
         if (request.method === "GET" || request.method === "PUT") {
-          return sendJson(response, 200, { ...settings.read(), status: settings.status(), host: os.hostname(), capabilities: supervisor.capabilities() });
+          const own = settings.read();
+          // A member sees their own pins, never the owner's.
+          const shown = member ? { ...own, pinned: settings.memberPins(member.slug) } : own;
+          return sendJson(response, 200, { ...shown, status: settings.status(), host: os.hostname(), capabilities: supervisor.capabilities() });
         }
       }
       if (request.method === "GET" && url.pathname === "/api/catalog") {

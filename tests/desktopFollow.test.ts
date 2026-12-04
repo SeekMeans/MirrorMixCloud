@@ -230,7 +230,7 @@ describe("a session the Claude desktop app lists", () => {
     expect(supervisor.open("claude", "sess-1")).toMatchObject({ attached: "process", takenOver: true });
     // Later messages go straight to that process, not back to the window.
     await supervisor.send("claude", "sess-1", "第二句");
-    expect(written).toEqual(["第二句\r"]);
+    await expect.poll(() => written.slice()).toEqual(["\u001b[200~第二句\u001b[201~", "\r"]);
     expect(windowCalls).toBe(1);
     supervisor.dispose();
   });
@@ -272,7 +272,7 @@ describe("a session the Claude desktop app lists", () => {
     supervisor.open("claude", "sess-2");
     await supervisor.send("claude", "sess-2", "从手机发的");
     expect(launched).toEqual([["--resume", "sess-2"]]);
-    expect(written).toEqual(["从手机发的\r"]);
+    expect(written).toEqual(["\u001b[200~从手机发的\u001b[201~", "\r"]);
     expect(supervisor.open("claude", "sess-2")).toMatchObject({ takenOver: true });
     supervisor.dispose();
   });

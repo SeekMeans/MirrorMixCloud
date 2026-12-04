@@ -18,9 +18,17 @@ export function terminalEnv(base: NodeJS.ProcessEnv): Record<string, string> {
   return env;
 }
 
-/** Terminal output with its colour, cursor and window-title sequences removed. */
+/**
+ * Terminal output with its colour, cursor and window-title sequences removed. Claude Code's screen also switches
+ * character sets (ESC ( B, ESC ( 0) and saves the cursor (ESC 7); left in, they show up in the page as stray "(B0".
+ */
 function plainOutput(output: string): string {
-  return output.replace(/\u001b\][^\u0007]*\u0007/g, "").replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
+  return output
+    .replace(/\u001b\][^\u0007]*\u0007/g, "")
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b[()*+][0-9A-Za-z]/g, "")
+    .replace(/\u001b[78=>DEHMc]/g, "")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
 }
 
 /**

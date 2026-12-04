@@ -1,4 +1,4 @@
-import { currentOwner, currentUser, deskName, isMember } from "./role";
+import { deskName, isMember } from "./role";
 import {
   memo,
   useEffect,
@@ -34,6 +34,7 @@ import {
   Spinner,
 } from "./icons";
 import { ToolIcon } from "./ToolIcon";
+import { byOwner, groupName, pinnedFolders, workspaceName } from "./sidebarGroups";
 import { Select } from "./Select";
 import { SwipeDelete } from "./SwipeDelete";
 import { tr, useLanguage } from "./i18n";
@@ -74,16 +75,6 @@ function PinnedQuota({ quota }: { quota: ToolQuota }) {
           : `${quotaWords(window_)} ${percent}%`}
     </span>
   );
-}
-
-/**
- * A workspace's name on the page. A 用户管理 user's own catalog names each folder by where it sits inside their
- * folder: that folder is named after the user (their user id), which the page never shows them.
- */
-function groupName(group: { path: string; label?: string; projectName?: string; memberPath?: string }): string {
-  if (group.label) return group.label;
-  if (group.memberPath !== undefined) return group.memberPath || tr("我的文件夹", "My folder");
-  return group.projectName ?? splitPath(group.path).name;
 }
 
 /** Sessions shown per workspace before the rest are folded away. Keeps the list short when a folder has hundreds. */
@@ -259,95 +250,8 @@ const SessionCard = memo(function SessionCard({
   );
 });
 
-/**
- * Whose desk this is, over the list: a user of 用户管理 sees their own name, everyone else this computer's. The
- * product's own name is not what the person needs there; whose sessions these are, is.
- */
-export function workspaceName(host: string): string {
-  // Signed in at an address of their own: their own name. On this PC: the user it is named after, else its own name.
-  const person = currentUser() ?? currentOwner();
-  const who = (person ? person.name || person.slug : host).trim();
-  return who ? `${who}'s WorkSpace` : tr("工作区", "WorkSpace");
-}
-
 /** What the list shows: the sessions still replying in every tool, the ones pinned here, or one tool's workspaces. */
 export type RailView = "running" | "pinned" | "tool";
-
-interface OwnerGroup<T> {
-  /** The 用户管理 user's identifier, or "" for what is in no user's folder. */
-  key: string;
-  name: string;
-  items: T[];
-}
-
-/** One pinned folder: its sessions, whatever tool each belongs to. */
-export interface PinnedFolder {
-  path: string;
-  label?: string;
-  owner?: { slug: string; name: string };
-  rows: Array<{ tool: ToolId; session: SessionSummary }>;
-}
-
-/**
- * The pinned sessions, grouped by the folder each works in. Sessions of different tools in one folder share it,
- * and a pin whose session is gone is skipped. Folders are ordered by the session that moved last — the one the
- * person most likely wants — and so are the sessions inside each one; the order they were pinned in does not
- * decide anything.
- */
-export function pinnedFolders(catalog: Catalog | null, tools: ToolId[], pinned: string[]): PinnedFolder[] {
-  if (!catalog) return [];
-  const byKey = new Map<string, { session: SessionSummary; path: string; label?: string; owner?: { slug: string; name: string } }>();
-  for (const item of tools) {
-    for (const group of catalog[item] ?? []) {
-      for (const session of group.sessions) {
-        const key = `${item}:${session.id}`;
-        if (!byKey.has(key))
-          byKey.set(key, {
-            session,
-            path: group.path,
-            label: group.label ?? (group.memberPath !== undefined ? groupName(group) : group.projectName),
-            owner: group.owner,
-          });
-      }
-    }
-  }
-  const folders = new Map<string, PinnedFolder>();
-  for (const key of pinned) {
-    const found = byKey.get(key);
-    if (!found) continue;
-    const folderKey = found.path.replace(/[\\/]+$/, "").toLowerCase();
-    let folder = folders.get(folderKey);
-    if (!folder) {
-      folder = { path: found.path, label: found.label, owner: found.owner, rows: [] };
-      folders.set(folderKey, folder);
-    }
-    folder.rows.push({ tool: key.slice(0, key.indexOf(":")) as ToolId, session: found.session });
-  }
-  // The times are ISO strings, so comparing them as text is comparing the moments.
-  const newest = (folder: PinnedFolder) => folder.rows.reduce((latest, row) => (row.session.updatedAt > latest ? row.session.updatedAt : latest), "");
-  const list = [...folders.values()];
-  for (const folder of list) folder.rows.sort((left, right) => (left.session.updatedAt < right.session.updatedAt ? 1 : -1));
-  return list.sort((left, right) => (newest(left) < newest(right) ? 1 : -1));
-}
-
-/**
- * Splits rows by the user whose folder they work in. What belongs to nobody — this PC's own projects — comes
- * first; the users follow by name. Used by 工作台 and 钉住, which otherwise mix every user together.
- */
-export function byOwner<T>(items: T[], ownerOf: (item: T) => { slug: string; name: string } | undefined): OwnerGroup<T>[] {
-  const groups = new Map<string, OwnerGroup<T>>();
-  for (const item of items) {
-    const owner = ownerOf(item);
-    const key = owner?.slug ?? "";
-    let group = groups.get(key);
-    if (!group) {
-      group = { key, name: owner ? owner.name || owner.slug : tr("本机", "This computer"), items: [] };
-      groups.set(key, group);
-    }
-    group.items.push(item);
-  }
-  return [...groups.values()].sort((left, right) => (left.key === "" ? -1 : right.key === "" ? 1 : left.name.localeCompare(right.name)));
-}
 
 export interface SidebarProps {
   /** Laid out as a phone's list screen: full width, no drawer, the machine menu lives in the Settings tab. */

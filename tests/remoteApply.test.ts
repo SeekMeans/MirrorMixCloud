@@ -431,6 +431,24 @@ describe("a 用户管理 user's address", () => {
       vi.useRealTimers();
     }
   });
+  it("sees the preview proxy start when frpc names it with the frp user in front, as frpc 0.61 does", async () => {
+    const { tunnel, dns, runs } = setup(undefined, undefined, 4790);
+    try {
+      tunnel.setUsers?.(["alice"]);
+      tunnel.update({ enabled: true, accessPassword: "secret1" });
+      await tunnel.apply("alice", { forUser: true });
+      dns.approve("alice");
+      await tunnel.refresh();
+      runs[0].say("2026-12-04 10:42:32.120 [I] [client/control.go:168] [0a1b2c3d4e5f6a7b] [alice.mirrormix-alice] start proxy success");
+      expect(tunnel.previewOrigin("alice")).toBeNull();
+      runs[0].say("2026-12-04 10:42:32.121 [I] [client/control.go:168] [0a1b2c3d4e5f6a7b] [alice.mirrormix-alice-preview] start proxy success");
+      expect(tunnel.previewOrigin("alice")).toBe("https://alice-preview.mm.seekmeans.cn");
+      runs[0].say("[W] [alice.mirrormix-alice-preview] start error: proxy [alice.mirrormix-alice-preview] already exists");
+      expect(tunnel.previewOrigin("alice")).toBeNull();
+    } finally {
+      tunnel.dispose();
+    }
+  });
   it("binds WeChat to the user's own address with that address's token, not this PC's", async () => {
     const { tunnel, dns } = setup();
     tunnel.setUsers?.(["alice"]);

@@ -3,11 +3,11 @@ import { ownedCatalog } from "../src/server/app";
 import type { Catalog } from "../src/catalog/readCatalog";
 import type { WorkspaceGroup } from "../src/shared/types";
 
-let byOwner: typeof import("../client/src/Sidebar").byOwner;
+let byOwner: typeof import("../client/src/sidebarGroups").byOwner;
 
 beforeAll(async () => {
   Object.assign(globalThis, { self: globalThis });
-  ({ byOwner } = await import("../client/src/Sidebar"));
+  ({ byOwner } = await import("../client/src/sidebarGroups"));
 });
 
 const group = (path: string, extra: Partial<WorkspaceGroup> = {}): WorkspaceGroup => ({ path, missing: false, sessions: [], ...extra });
@@ -70,14 +70,14 @@ describe("工作台 / 钉住 grouped by user", () => {
 
 describe("列表顶上的名字", () => {
   it("is this computer's, as whose desk it is", async () => {
-    const { workspaceName } = await import("../client/src/Sidebar");
+    const { workspaceName } = await import("../client/src/sidebarGroups");
     expect(workspaceName("chengsongsong")).toBe("chengsongsong's WorkSpace");
     // Nothing to name it by yet (the server has not answered): no stray apostrophe.
     expect(workspaceName("")).toBe("工作区");
   });
 
   it("is the display name of whoever signed in at their own address, admin included", async () => {
-    const { workspaceName } = await import("../client/src/Sidebar");
+    const { workspaceName } = await import("../client/src/sidebarGroups");
     const { setRole } = await import("../client/src/role");
     try {
       setRole("member", { slug: "yufan", name: "余帆" });
@@ -92,7 +92,7 @@ describe("列表顶上的名字", () => {
   });
 
   it("on this PC is the display name of the user it is named after", async () => {
-    const { workspaceName } = await import("../client/src/Sidebar");
+    const { workspaceName } = await import("../client/src/sidebarGroups");
     const { setRole } = await import("../client/src/role");
     try {
       setRole("local", null, { slug: "chengsongsong", name: "成松松" });
@@ -129,10 +129,10 @@ describe("钉住：文件夹按最后更新时间排", () => {
     cursor: [],
     deepseek: [],
     quotas: {},
-  } as unknown as Parameters<typeof import("../client/src/Sidebar").pinnedFolders>[0];
+  } as unknown as Parameters<typeof import("../client/src/sidebarGroups").pinnedFolders>[0];
 
   it("puts the folder whose session moved last first, and its newest session on top", async () => {
-    const { pinnedFolders } = await import("../client/src/Sidebar");
+    const { pinnedFolders } = await import("../client/src/sidebarGroups");
     // Pinned in this order: site first, then the older shop session, then the newer one.
     const folders = pinnedFolders(catalog, ["claude", "codex"], ["claude:site-1", "claude:shop-1", "codex:shop-2"]);
     expect(folders.map((folder) => folder.path)).toEqual(["E:/shop", "E:/site"]);
@@ -142,7 +142,7 @@ describe("钉住：文件夹按最后更新时间排", () => {
   });
 
   it("skips a pin whose session is gone, and has nothing to show without a catalog", async () => {
-    const { pinnedFolders } = await import("../client/src/Sidebar");
+    const { pinnedFolders } = await import("../client/src/sidebarGroups");
     const folders = pinnedFolders(catalog, ["claude", "codex"], ["claude:went-away", "claude:site-1"]);
     expect(folders.map((folder) => folder.path)).toEqual(["E:/site"]);
     expect(pinnedFolders(null, ["claude"], ["claude:site-1"])).toEqual([]);
