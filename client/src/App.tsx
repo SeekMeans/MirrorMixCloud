@@ -1036,6 +1036,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               <Composer
               key={`${target.tool}:${target.id}`}
               sessionKey={`${target.tool}:${target.id}`}
+              uploadTo={{ tool: target.tool, id: target.id }}
               enabled={state?.phase === "ready" && (target.tool === "codex"
                 || Boolean(!state.opening && (meta?.sendEnabled ||
                   (target.tool === "claude" && meta?.status === "running" && !meta.inputPrompt && turnOpen(state)))))}

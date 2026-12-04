@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TranscriptMessage } from "./api";
 import { CloseIcon, DownIcon, FileIcon, ImageIcon, PlusIcon, SendIcon, Spinner } from "./icons";
-import { api, type SlashCommand } from "./api";
+import { api, type SlashCommand, type ToolId } from "./api";
+import { requestOpenFile } from "./openFile";
 
 const SOURCE_LABEL = (): Record<SlashCommand["source"], string> => ({
   builtin: tr("内置", "Built-in"),
@@ -46,7 +47,8 @@ const MessageRow = memo(function MessageRow({ message }: { message: TranscriptMe
       </article>
     );
   }
-  const long = message.text.length > LONG_USER_TEXT;
+  const { words, files } = splitAttachments(message.text);
+  const long = words.length > LONG_USER_TEXT;
   const queued = message.id.startsWith("queued-");
   const pending = message.id === "pending-user" || queued;
   return (
@@ -54,16 +56,58 @@ const MessageRow = memo(function MessageRow({ message }: { message: TranscriptMe
       <span className="cc-prompt" aria-hidden="true">{marks.prompt}</span>
       <div className="user-copy">
         {pending && <span className="queue-mark">{queued ? tr("排队", "Queued") : tr("等待送达", "Sending")}</span>}
-        {long && !expanded ? `${message.text.slice(0, LONG_USER_TEXT)}…` : message.text}
+        {long && !expanded ? `${words.slice(0, LONG_USER_TEXT)}…` : words}
         {long && (
           <button type="button" className="link-button unfold" onClick={() => setExpanded((open) => !open)}>
-            {expanded ? tr("收起", "Show less") : tr(`展开全文（${message.text.length} 字）`, `Show all (${message.text.length} characters)`)}
+            {expanded ? tr("收起", "Show less") : tr(`展开全文（${words.length} 字）`, `Show all (${words.length} characters)`)}
           </button>
+        )}
+        {files.length > 0 && (
+          <ul className="message-attachments" aria-label={tr("附件", "Attachments")}>
+            {files.map((file) => (
+              <li key={file.path}>
+                <button
+                  type="button"
+                  className="message-attachment"
+                  title={tr(`在资源管理器里查看或下载 ${file.path}`, `View or download ${file.path} in files`)}
+                  onClick={() => requestOpenFile(file.path)}
+                >
+                  <span className="attachment-icon">{file.image ? <ImageIcon /> : <FileIcon />}</span>
+                  <span className="attachment-name">{attachmentName(file.path)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
         )}
       </div>
     </article>
   );
 });
+
+const ATTACHMENT_LINE = /^\[(图片|Image|文件|File)\] (.+)$/;
+const ATTACHMENT_HEADS = new Set(["附件：", "Attachments:", "请查看附件：", "Please look at the attachments:"]);
+
+/**
+ * A sent message as `withAttachments` wrote it, taken apart again: the words, and the files listed under its 附件
+ * heading (in either language, whichever the page was in when it was sent). Text without that ending is all words.
+ */
+export function splitAttachments(text: string): { words: string; files: Array<{ path: string; image: boolean }> } {
+  const lines = text.replace(/\r\n/g, "\n").replace(/\s+$/, "").split("\n");
+  let start = lines.length;
+  while (start > 0 && ATTACHMENT_LINE.test(lines[start - 1])) start -= 1;
+  if (start === lines.length || start === 0 || !ATTACHMENT_HEADS.has(lines[start - 1].trim())) return { words: text, files: [] };
+  const files = lines.slice(start).map((line) => {
+    const [, kind, path] = ATTACHMENT_LINE.exec(line)!;
+    return { path: path.trim(), image: kind === "图片" || kind === "Image" };
+  });
+  return { words: lines.slice(0, start - 1).join("\n").trim(), files };
+}
+
+/** The name the file was added under: its last path part, without the random prefix the server gave it. */
+function attachmentName(path: string): string {
+  const base = path.split(/[\\/]/).pop() ?? path;
+  return base.replace(/^[0-9a-f]{8}-/, "");
+}
 
 /** What a tool call counts as in the one-line summary of a run of calls. */
 const KINDS: Array<{ match: RegExp; one: string; many: string }> = [
@@ -366,6 +410,7 @@ function pastedName(file: File): string {
 /** Mount with `key={session key}` so each session keeps its own unsent text. */
 export function Composer({
   sessionKey,
+  uploadTo,
   enabled,
   canEditDraft = enabled,
   placeholder,
@@ -382,6 +427,8 @@ export function Composer({
   respondingPlaceholder,
 }: {
   sessionKey: string;
+  /** The session whose project folder keeps the files added here (its `attachments` folder). */
+  uploadTo?: { tool: ToolId; id: string };
   /** A reply is under way: a stop button shows beside send. */
   busy?: boolean;
   stopping?: boolean;
@@ -494,7 +541,7 @@ export function Composer({
       const image = file.type.startsWith("image/");
       setAttachments((current) => [...current, { key, name, image, preview: image ? URL.createObjectURL(file) : undefined, status: "uploading" }]);
       api
-        .upload(file, name)
+        .upload(file, name, uploadTo)
         .then((saved) =>
           setAttachments((current) =>
             current.map((item) => (item.key === key ? { ...item, status: "done", path: saved.path, image: item.image || saved.image } : item)),

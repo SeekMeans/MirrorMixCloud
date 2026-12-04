@@ -456,9 +456,13 @@ export interface Upload {
   image: boolean;
 }
 
-/** Sends the file itself as the body; its name goes in a header so any name survives. */
-async function upload(file: Blob, name: string): Promise<Upload> {
-  const response = await authenticatedFetch("/api/uploads", {
+/**
+ * Sends the file itself as the body; its name goes in a header so any name survives. With a session it is kept in that
+ * project's `attachments` folder, where the file browser shows it.
+ */
+async function upload(file: Blob, name: string, session?: { tool: ToolId; id: string }): Promise<Upload> {
+  const query = session ? `?tool=${session.tool}&id=${encodeURIComponent(session.id)}` : "";
+  const response = await authenticatedFetch(`/api/uploads${query}`, {
     method: "POST",
     headers: { "content-type": "application/octet-stream", "x-file-name": encodeURIComponent(name) },
     body: file,

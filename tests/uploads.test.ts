@@ -4,14 +4,14 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { withAttachments } from "../client/src/Conversation";
+import { splitAttachments, withAttachments } from "../client/src/Conversation";
 import { MAX_UPLOAD_BYTES, safeFileName, saveUpload, UploadError } from "../src/server/uploads";
 
 /** Runs saveUpload behind a real HTTP request, the way the page sends a file. */
-async function post(root: string, name: string, body: Buffer | string): Promise<{ status: number; json: any }> {
+async function post(root: string, name: string, body: Buffer | string, dated = true): Promise<{ status: number; json: any }> {
   const server = http.createServer(async (request, response) => {
     try {
-      const saved = await saveUpload(root, name, request);
+      const saved = await saveUpload(root, name, request, new Date(), { dated });
       response.writeHead(200).end(JSON.stringify(saved));
     } catch (error) {
       const status = error instanceof UploadError ? error.status : 500;
@@ -47,6 +47,14 @@ describe("files and pictures added to a message", () => {
     expect(readFileSync(json.path)).toEqual(Buffer.from([137, 80, 78, 71]));
   });
 
+  it("puts a project's attachment straight into its attachments folder", async () => {
+    const root = path.join(mkdtempSync(path.join(tmpdir(), "aimiss-project-")), "attachments");
+    const { status, json } = await post(root, "需求.docx", "doc", false);
+    expect(status).toBe(200);
+    expect(path.dirname(json.path)).toBe(root);
+    expect(path.basename(json.path)).toMatch(/^[0-9a-f]{8}-需求\.docx$/);
+  });
+
   it("refuses an empty file and one over the limit, and keeps neither", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "aimiss-uploads-"));
     expect((await post(root, "empty.txt", "")).json).toEqual({ error: "empty_file" });
@@ -62,5 +70,15 @@ describe("files and pictures added to a message", () => {
     );
     expect(withAttachments("  ", [{ path: "C:\\up\\a.png", image: true }])).toBe("请查看附件：\n[图片] C:\\up\\a.png");
     expect(withAttachments("只有字", [])).toBe("只有字");
+  });
+
+  it("takes a sent message apart again into its words and the files it lists", () => {
+    const files = [{ path: "D:\\proj\\attachments\\1a2b3c4d-a.png", image: true }, { path: "D:\\proj\\attachments\\log.txt", image: false }];
+    expect(splitAttachments(withAttachments("第一行\n第二行", files))).toEqual({ words: "第一行\n第二行", files });
+    expect(splitAttachments(withAttachments("", files))).toEqual({ words: "", files });
+    expect(splitAttachments("Look\n\nAttachments:\n[Image] C:\\x.png")).toEqual({ words: "Look", files: [{ path: "C:\\x.png", image: true }] });
+    // Lines that only look like attachments, without the heading above them, stay words.
+    expect(splitAttachments("说明：\n[文件] C:\\x.txt")).toEqual({ words: "说明：\n[文件] C:\\x.txt", files: [] });
+    expect(splitAttachments("普通消息")).toEqual({ words: "普通消息", files: [] });
   });
 });

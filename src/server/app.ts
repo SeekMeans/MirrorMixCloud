@@ -22,7 +22,7 @@ import { CommandError, createCommandStore, type CommandStore } from "../settings
 import { TaskError, type CommandTasks } from "../tasks/commandTasks";
 import { workspaceTerminalKey, type TerminalProject } from "../shared/terminalScope";
 import { createPreviewPickStore, PreviewPickError, type PreviewPickStore } from "../settings/previewPicks";
-import { saveUpload, UploadError } from "./uploads";
+import { ATTACHMENTS_FOLDER, saveUpload, UploadError } from "./uploads";
 import { WorkflowError, type WorkflowEngine } from "../workflow/engine";
 import { ModelError, type ModelStore } from "../models/modelStore";
 import { readScript, SCRIPT_KINDS, scriptPrompt, type ScriptKind } from "../models/scriptWriter";
@@ -748,6 +748,15 @@ export function createApp(
           return sendJson(response, 400, { error: "bad_request" });
         }
         try {
+          // Added to a session's message: the file goes into that project's own attachments folder, so the AI reads
+          // it beside the code and the person finds it again in the file browser (to look at or download).
+          const tool = asTool(url.searchParams.get("tool"));
+          const id = url.searchParams.get("id");
+          if (tool && id) {
+            scopeSession(member, tool, id);
+            const target = path.join(sessionFolder(tool, id), ATTACHMENTS_FOLDER);
+            return sendJson(response, 200, await saveUpload(target, name || "file", request, new Date(), { dated: false }));
+          }
           // A user's files go into their own folder, where their sessions may read them.
           const folder = member && users ? users.folder(member.slug) : null;
           if (member && !folder) return sendJson(response, 409, { error: "no_root" });

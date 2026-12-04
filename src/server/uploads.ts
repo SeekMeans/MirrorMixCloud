@@ -13,6 +13,9 @@ import { Transform } from "node:stream";
 
 export const MAX_UPLOAD_BYTES = 30 * 1024 * 1024;
 
+/** The folder inside a session's project where the files added to its messages are kept. */
+export const ATTACHMENTS_FOLDER = "attachments";
+
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]);
 
 /** A name safe on Windows: no folders, no reserved characters, not empty, not too long. */
@@ -42,13 +45,22 @@ export class UploadError extends Error {
   }
 }
 
-/** Saves the request body under `<root>/<yyyy-mm-dd>/<random>-<name>`. A body over the limit is refused and removed. */
-export async function saveUpload(root: string, rawName: string, body: http.IncomingMessage, now = new Date()): Promise<SavedUpload> {
+/**
+ * Saves the request body under `<root>/<yyyy-mm-dd>/<random>-<name>`, or straight under `<root>` when `dated` is off
+ * (a project's own attachments folder, which the person browses by name). A body over the limit is refused and removed.
+ */
+export async function saveUpload(
+  root: string,
+  rawName: string,
+  body: http.IncomingMessage,
+  now = new Date(),
+  { dated = true }: { dated?: boolean } = {},
+): Promise<SavedUpload> {
   const declared = Number(body.headers["content-length"] ?? NaN);
   if (Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES) throw new UploadError(413, "too_large");
   const name = safeFileName(rawName);
   const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const folder = path.join(root, day);
+  const folder = dated ? path.join(root, day) : root;
   mkdirSync(folder, { recursive: true });
   const file = path.join(folder, `${randomBytes(4).toString("hex")}-${name}`);
   let size = 0;
