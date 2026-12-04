@@ -285,6 +285,18 @@ const TAKEOVER_QUIET_MS = 1_200;
 const DESKTOP_BIND_MS = 120_000;
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Types a message into Claude Code and submits it. Written as one burst, a long message reaches Claude Code as a
+ * paste, and the Enter at its end becomes part of the pasted text instead of sending it: the words sit in the box
+ * and no turn starts. So the text goes in as a bracketed paste, and Enter follows on its own once it has been read.
+ */
+async function typeIntoClaude(terminal: { write(data: string): void }, text: string, stillOpen: () => boolean) {
+  terminal.write(`\u001b[200~${text}\u001b[201~`);
+  await pause(200);
+  if (!stillOpen()) throw new ApiError(409, "not_idle");
+  terminal.write("\r");
+}
 /** A follow-up just handed to Cursor can take a moment to show up in its queue. */
 const QUEUE_HOLD_MS = 2_000;
 
@@ -1581,7 +1593,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           runtime.codexPtySending = false;
         }
       } else {
-        runtime.pty.write(`${text}\r`);
+        const terminal = runtime.pty;
+        await typeIntoClaude(terminal, text, () => runtime.pty === terminal);
       }
     } else {
       throw new ApiError(409, "not_idle");
@@ -1689,7 +1702,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       if (Date.now() - started > TAKEOVER_READY_MS) throw new ApiError(504, "create_failed");
       await pause(150);
     }
-    runtime.pty.write(`${text}\r`);
+    const terminal = runtime.pty;
+    await typeIntoClaude(terminal, text, () => runtime.pty === terminal);
   };
 
   /**
@@ -1744,7 +1758,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       if (runtime.pty !== terminal || asksForCodexUpdate(runtime.mirror.lines())) throw new ApiError(502, failure);
       terminal.write("\r");
     } else {
-      runtime.pty.write(`${text}\r`);
+      const terminal = runtime.pty;
+      await typeIntoClaude(terminal, text, () => runtime.pty === terminal);
     }
   };
 
