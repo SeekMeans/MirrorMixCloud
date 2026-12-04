@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { clearCursorCache, closeCursorDatabase, queueQueries, readCursorBubbles, readCursorQueue } from "../src/catalog/cursor";
 import { readCatalog, readSession } from "../src/catalog/readCatalog";
 import { resolveCursorAgent } from "../src/process/cursorAgent";
@@ -671,6 +671,9 @@ describe("cursor send", () => {
       1_600_000_000_000,
       JSON.stringify({ name: "连发", lastUpdatedAt: 1_600_000_000_000, workspaceIdentifier: { uri: { fsPath: workspace } } }),
     );
+    db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)").run(
+      `composerData:${id}`, JSON.stringify({ queueItems: [] }),
+    );
     db.close();
     clearCursorCache();
 
@@ -700,12 +703,24 @@ describe("cursor send", () => {
       supervisor.open("cursor", id);
       await supervisor.send("cursor", id, "第一条");
       await supervisor.send("cursor", id, "第二条");
+      await supervisor.send("cursor", id, "第三条");
       expect(prompts).toEqual(["第一条"]);
       expect(supervisor.getSession("cursor", id).messages.map((message) => message.text)).toEqual(
-        expect.arrayContaining(["第一条", "第二条"]),
+        expect.arrayContaining(["第一条", "第二条", "第三条"]),
       );
+      // A real composer can report an empty queue long after the optimistic echo would expire.
+      const beforeRefresh = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(beforeRefresh + 5_000);
+      try {
+        expect(supervisor.getSession("cursor", id).messages.filter((message) => message.id.startsWith("queued-"))
+          .map((message) => message.text)).toEqual(["第二条", "第三条"]);
+      } finally {
+        clock.mockRestore();
+      }
       exits[0]?.(0);
       await expect.poll(() => prompts.slice()).toEqual(["第一条", "第二条"]);
+      exits[1]?.(0);
+      await expect.poll(() => prompts.slice()).toEqual(["第一条", "第二条", "第三条"]);
     } finally {
       supervisor.dispose();
     }

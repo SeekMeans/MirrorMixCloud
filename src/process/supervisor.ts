@@ -113,6 +113,7 @@ export interface SessionView {
   workspacePath: string;
   status: SessionStatus;
   sendEnabled: boolean;
+  queueError?: string;
   attached: "process" | "claude" | "desktop";
   /** The desktop app could not take a message, so MirrorMixCloud resumed the session in its own Claude Code. */
   takenOver?: boolean;
@@ -169,6 +170,12 @@ interface Runtime {
   codexStartupPrompt?: string;
   /** Follow-ups sent while a round is still running. `seen` is how many times that text was already in the transcript. */
   queued?: QueuedItem[];
+  /** Follow-ups owned by MirrorMixCloud's Cursor CLI, independent of the desktop composer queue. */
+  cursorCliQueue?: string[];
+  webFollowUps?: Array<{ text: string; replaceDraft?: boolean }>;
+  webFollowUpTimer?: ReturnType<typeof setInterval>;
+  sendingWebFollowUp?: boolean;
+  webFollowUpError?: string;
   /** The session the process was asked to resume, kept so it can be started again. */
   resume?: string;
   /** Set once the process has been restarted with a compatibility option, so it is not restarted twice. */
@@ -551,8 +558,13 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     const cliReplying = Boolean(runtime.takenOver && runtime.stop);
     // Follow-ups sit after the message in flight and before the round clock — never below “responding”.
     const body = appendDesktopStream(messages, live);
-    const withFollowUps = queued.length
-      ? [...body, ...queued.map((item, index) => ({ id: `queued-${index}`, role: "user" as const, text: item.text }))]
+    const followUps = [
+      ...queued.map((item) => item.text),
+      ...(runtime.cursorCliQueue ?? []),
+      ...(runtime.webFollowUps ?? []).map((item) => item.text),
+    ];
+    const withFollowUps = followUps.length
+      ? [...body, ...followUps.map((text, index) => ({ id: `queued-${index}`, role: "user" as const, text }))]
       : body;
     const shown = withRound(
       withFollowUps,
@@ -576,6 +588,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       workspacePath: runtime.cwd,
       status: runtime.status,
       sendEnabled,
+      ...(runtime.webFollowUpError ? { queueError: runtime.webFollowUpError } : {}),
       ...(!screenReady && runtime.status === "running" ? { inputPrompt: runtime.mirror.prompt() } : {}),
       ...(runtime.exitNote && runtime.status !== "running" ? { exitNote: runtime.exitNote } : {}),
       attached: runtime.inbox && !runtime.pty ? (runtime.tool === "codex" ? "desktop" : "claude") : "process",
@@ -1093,9 +1106,57 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     return viewOf(runtime);
   };
 
-  const send = async (tool: ToolId, id: string, text: string, sendOptions: { replaceDraft?: boolean } = {}) => {
+  const watchWebFollowUps = (runtime: Runtime) => {
+    if (runtime.webFollowUpTimer) return;
+    const { tool, id } = runtime;
+    const timer = setInterval(() => {
+      const next = runtime.webFollowUps?.[0];
+      if (!next || runtime.status !== "running" || runtimeFor(tool, id) !== runtime || runtime.webFollowUpError) {
+        clearInterval(timer);
+        timers.delete(timer);
+        runtime.webFollowUpTimer = undefined;
+        return;
+      }
+      if (runtime.sendingWebFollowUp || runtime.codexPtySending || runtime.codexSending) return;
+      const view = viewOf(runtime);
+      if (view.messages.some((message) => message.role === "turn" && !message.endedAt)) return;
+      const codexLock = tool === "codex" && view.prompt?.id === "codex-session-lock";
+      if (!view.sendEnabled && !codexLock) return;
+      runtime.sendingWebFollowUp = true;
+      void send(tool, id, next.text, { replaceDraft: next.replaceDraft }, true).then(
+        () => { runtime.webFollowUps?.shift(); },
+        (error: unknown) => {
+          const code = error instanceof ApiError ? error.code : "failed";
+          if (code !== "not_idle") runtime.webFollowUpError = code;
+        },
+      ).finally(() => {
+        runtime.sendingWebFollowUp = false;
+        emit(tool, id);
+      });
+    }, pollMs);
+    timer.unref();
+    timers.add(timer);
+    runtime.webFollowUpTimer = timer;
+  };
+
+  const send = async (tool: ToolId, id: string, text: string, sendOptions: { replaceDraft?: boolean } = {}, fromQueue = false) => {
     if (!text.trim() || text.length > MAX_TEXT) throw new ApiError(400, "bad_request");
     let runtime = runtimeFor(tool, id);
+    if (runtime?.status === "running" && (tool === "claude" || tool === "codex")) {
+      const turnActive = viewOf(runtime).messages.some((message) => message.role === "turn" && !message.endedAt);
+      const replying = runtime.sendingWebFollowUp || runtime.codexPtySending || runtime.codexSending || turnActive;
+      if (!fromQueue && (replying || runtime.webFollowUps?.length)) {
+        if (tool === "claude" && runtime.pty && !runtime.mirror.allowsInput()) throw new ApiError(409, "not_idle");
+        (runtime.webFollowUps ??= []).push({ text, replaceDraft: sendOptions.replaceDraft });
+        runtime.webFollowUpError = undefined;
+        watchWebFollowUps(runtime);
+        emit(tool, id);
+        return;
+      }
+      if (fromQueue && turnActive) {
+        throw new ApiError(409, "not_idle");
+      }
+    }
     if (runtime?.codexPtySending) throw new ApiError(409, "not_idle");
     // A session taken over here keeps its own process; going back to the window would drop it.
     const inbox = runtime?.pty && !runtime.takenOver ? externalInbox(tool, id) ?? (desktopRow(tool, id) ? VIA_WINDOW : null) : null;
@@ -1128,7 +1189,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
             const locked = viewOf(runtime);
             runtime.echo = text;
             runtime.echoSeen = locked.messages.filter(
-              (message) => message.role === "user" && message.id !== "pending-user" && sameWords(message.text) === sameWords(text),
+              (message) => message.role === "user" && message.id !== "pending-user" && !message.id.startsWith("queued-") &&
+                sameWords(message.text) === sameWords(text),
             ).length;
             runtime.echoAt = new Date().toISOString();
             runtime.pendingTurn = true;
@@ -1152,7 +1214,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       }
       runtime.echo = text;
       runtime.echoSeen = current.messages.filter(
-        (message) => message.role === "user" && message.id !== "pending-user" && sameWords(message.text) === sameWords(text),
+        (message) => message.role === "user" && message.id !== "pending-user" && !message.id.startsWith("queued-") &&
+          sameWords(message.text) === sameWords(text),
       ).length;
       runtime.echoAt = new Date().toISOString();
       runtime.pendingTurn = true;
@@ -1208,17 +1271,20 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         target.echo = undefined;
         target.pendingTurn = false;
         emit(tool, id);
-        const next = target.queued?.[0];
-        if (!next || !options.startCursor) return;
-        target.queued = target.queued!.slice(1);
-        if (!target.queued.length) target.queued = undefined;
-        target.echo = next.text;
-        target.echoSeen = next.seen;
+        const next = target.cursorCliQueue?.shift();
+        if (next === undefined) return;
+        const stored = target.filePath ? readSession("cursor", target.filePath, options.roots.cursorStateDb) : null;
+        target.echo = next;
+        target.echoSeen = stored?.messages.filter((message) => message.role === "user" && sameWords(message.text) === sameWords(next)).length ?? 0;
         target.echoAt = new Date().toISOString();
         target.pendingTurn = true;
         emit(tool, id);
-        void startCursorReply(target, next.text).catch((error) => {
+        void startCursorReply(target, next).catch((error) => {
+          target.cursorCliQueue = [next, ...(target.cursorCliQueue ?? [])];
+          target.echo = undefined;
+          target.pendingTurn = false;
           console.warn(`[cursor agent] queued reply failed: ${error instanceof Error ? error.message : "failed"}`);
+          emit(tool, id);
         });
       });
       target.stop = run.kill;
@@ -1330,8 +1396,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       if (!options.submitCursor) {
         // A second send while the agent is still running used to kill that run and wipe the new echo; queue instead.
         if (runtime.takenOver && runtime.stop) {
-          const seen = viewOf(runtime).messages.filter((message) => message.role === "user" && message.text === text).length;
-          runtime.queued = [...(runtime.queued ?? []), { text, seen, at: Date.now() }];
+          (runtime.cursorCliQueue ??= []).push(text);
           emit(tool, id);
           return;
         }

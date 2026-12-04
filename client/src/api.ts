@@ -155,6 +155,7 @@ export interface SessionView {
   workspacePath: string;
   status: SessionStatus;
   sendEnabled: boolean;
+  queueError?: string;
   attached: "process" | "claude" | "desktop";
   /** The desktop app could not take a message, so MirrorMixCloud resumed the session in its own Claude Code. */
   takenOver?: boolean;
