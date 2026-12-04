@@ -80,5 +80,9 @@ describe("files and pictures added to a message", () => {
     // Lines that only look like attachments, without the heading above them, stay words.
     expect(splitAttachments("说明：\n[文件] C:\\x.txt")).toEqual({ words: "说明：\n[文件] C:\\x.txt", files: [] });
     expect(splitAttachments("普通消息")).toEqual({ words: "普通消息", files: [] });
+    // As Claude Code stores a message typed in as several lines.
+    const stored = '\n\n<pasted_content id="136e">\n分析一下\n\n附件：\n[文件] D:\\test\\attachments\\fb072548-输入.xlsx\n</pasted_content id="136e">\n';
+    expect(splitAttachments(stored)).toEqual({ words: "分析一下", files: [{ path: "D:\\test\\attachments\\fb072548-输入.xlsx", image: false }] });
+    expect(splitAttachments('<pasted_content id="1">\n第一行\n第二行\n</pasted_content id="1">')).toEqual({ words: "第一行\n第二行", files: [] });
   });
 });

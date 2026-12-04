@@ -69,7 +69,7 @@ const MessageRow = memo(function MessageRow({ message }: { message: TranscriptMe
                 <button
                   type="button"
                   className="message-attachment"
-                  title={tr(`在资源管理器里查看或下载 ${file.path}`, `View or download ${file.path} in files`)}
+                  title={tr(`查看或下载 ${attachmentName(file.path)}`, `View or download ${attachmentName(file.path)}`)}
                   onClick={() => requestOpenFile(file.path)}
                 >
                   <span className="attachment-icon">{file.image ? <ImageIcon /> : <FileIcon />}</span>
@@ -85,6 +85,7 @@ const MessageRow = memo(function MessageRow({ message }: { message: TranscriptMe
 });
 
 const ATTACHMENT_LINE = /^\[(图片|Image|文件|File)\] (.+)$/;
+const PASTED_BLOCK = /^<pasted_content id="[^"]*">\r?\n?([\s\S]*?)\r?\n?<\/pasted_content id="[^"]*">$/;
 const ATTACHMENT_HEADS = new Set(["附件：", "Attachments:", "请查看附件：", "Please look at the attachments:"]);
 
 /**
@@ -92,10 +93,14 @@ const ATTACHMENT_HEADS = new Set(["附件：", "Attachments:", "请查看附件�
  * heading (in either language, whichever the page was in when it was sent). Text without that ending is all words.
  */
 export function splitAttachments(text: string): { words: string; files: Array<{ path: string; image: boolean }> } {
-  const lines = text.replace(/\r\n/g, "\n").replace(/\s+$/, "").split("\n");
+  // Claude Code keeps a message typed in as several lines wrapped in one <pasted_content> block; the bubble shows
+  // what was written inside it.
+  const wrapped = PASTED_BLOCK.exec(text.trim());
+  const inner = wrapped ? wrapped[1] : text;
+  const lines = inner.replace(/\r\n/g, "\n").replace(/\s+$/, "").split("\n");
   let start = lines.length;
   while (start > 0 && ATTACHMENT_LINE.test(lines[start - 1])) start -= 1;
-  if (start === lines.length || start === 0 || !ATTACHMENT_HEADS.has(lines[start - 1].trim())) return { words: text, files: [] };
+  if (start === lines.length || start === 0 || !ATTACHMENT_HEADS.has(lines[start - 1].trim())) return { words: wrapped ? inner.trim() : text, files: [] };
   const files = lines.slice(start).map((line) => {
     const [, kind, path] = ATTACHMENT_LINE.exec(line)!;
     return { path: path.trim(), image: kind === "图片" || kind === "Image" };
