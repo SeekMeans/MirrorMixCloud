@@ -238,7 +238,7 @@ export interface PageServer {
 export interface PreviewLink {
   allowed(port: number): boolean;
   /** The path on the preview address that lets one browser in, e.g. "/__mirrormix/enter?ticket=…". */
-  issue(target: number | { root: string; entry: string }): string;
+  issue(target: number | { root: string; entry: string }, origin?: string): string;
   ports(): Promise<Array<{ port: number; name: string }>>;
   /** The HTML files in a folder, newest first. */
   htmlFiles(root: string): Array<{ path: string; size: number; modifiedAt: string }>;
@@ -954,7 +954,7 @@ export function createApp(
         const throughTunnel = Boolean(account || (publicOrigin && new URL(publicOrigin).host.toLowerCase() === requestHost(request)));
         const origin = preview.origin(throughTunnel, target, account?.slug);
         if (!origin) return sendJson(response, 409, { error: "preview_unavailable" });
-        return sendJson(response, 200, { url: `${origin}${preview.issue(target)}` });
+        return sendJson(response, 200, { url: `${origin}${preview.issue(target, origin)}` });
       }
       if (url.pathname === "/api/cmd/list" || url.pathname === "/api/cmd/new" || url.pathname === "/api/cmd/close") {
         if (!terminals) return sendJson(response, 404, { error: "not_found" });

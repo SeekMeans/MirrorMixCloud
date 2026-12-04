@@ -989,6 +989,9 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               )}
               {state?.openError && <p className="banner is-warning">{errorText(state.openError)}</p>}
               {meta?.readOnlyReason && <p className="banner">{errorText(meta.readOnlyReason)}</p>}
+              {meta?.queueError && (
+                <p className="banner is-warning">{tr("队列发送暂停。", "Queued delivery paused.")} {errorText(meta.queueError)}</p>
+              )}
               {meta?.inputPrompt && meta.tool !== "codex" && !meta.prompt && (
                 <div className="banner is-warning">
                   <p>{tr("会话终端暂时无法接收消息。打开终端查看当前状态。", "The session terminal cannot accept messages right now. Open it to check its status.")}</p>
@@ -1034,8 +1037,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               key={`${target.tool}:${target.id}`}
               sessionKey={`${target.tool}:${target.id}`}
               enabled={state?.phase === "ready" && (target.tool === "codex"
-                ? !turnOpen(state)
-                : Boolean(meta?.sendEnabled && !state.opening))}
+                || Boolean(!state.opening && (meta?.sendEnabled ||
+                  (target.tool === "claude" && meta?.status === "running" && !meta.inputPrompt && turnOpen(state)))))}
               canEditDraft={target.tool === "codex" ? state?.phase === "ready" : undefined}
               placeholder={composerHint(state)}
               mobile={mobile}

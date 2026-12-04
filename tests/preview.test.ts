@@ -5,13 +5,70 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createPreview, fileInFolder, htmlFilesIn, localPreviewOrigin, localRedirect, readListening } from "../src/server/preview";
-import { frpcConfig, previewSubdomain } from "../src/remote/tunnel";
+import { frpcConfig, previewSubdomain, remotePreviewSubdomain } from "../src/remote/tunnel";
 
 function listen(server: http.Server): Promise<number> {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as AddressInfo).port)));
 }
 
 describe("preview relay", () => {
+  it("keeps two remote ports and two file folders separate on the same relay", async () => {
+    const first = http.createServer((_request, response) => response.end("first port"));
+    const second = http.createServer((_request, response) => response.end("second port"));
+    const firstPort = await listen(first);
+    const secondPort = await listen(second);
+    const a = mkdtempSync(path.join(tmpdir(), "aimiss-preview-a-"));
+    const b = mkdtempSync(path.join(tmpdir(), "aimiss-preview-b-"));
+    writeFileSync(path.join(a, "index.html"), "first folder");
+    writeFileSync(path.join(a, "other.html"), "same folder");
+    writeFileSync(path.join(b, "index.md"), "# Second folder");
+    const preview = createPreview({ port: 0, blocked: [] });
+    const port = await listen(preview.server);
+    const base = `http://127.0.0.1:${port}`;
+    const request = (host: string, pathname: string, cookie = "", route = "alice-preview.mm.example.com") => new Promise<Response>((resolve, reject) => {
+      http.get(base + pathname, {
+        headers: { host: route, "x-mirrormix-preview-host": host, "x-forwarded-proto": "https", cookie },
+      }, (response) => {
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => { body += chunk; });
+        response.on("end", () => resolve(new Response(body, {
+          status: response.statusCode,
+          headers: { "set-cookie": response.headers["set-cookie"]?.[0] ?? "" },
+        })));
+        response.on("error", reject);
+      }).on("error", reject);
+    });
+    const open = async (host: string, target: Parameters<typeof preview.issue>[0]) => {
+      const result = await request(host, preview.issue(target, `https://${host}`));
+      expect(result.status).toBe(302);
+      return result.headers.get("set-cookie")!.split(";")[0];
+    };
+    const p1 = `alice-preview-p${firstPort}.mm.example.com`;
+    const p2 = `alice-preview-p${secondPort}.mm.example.com`;
+    const f1 = "alice-preview-f000000000001.mm.example.com";
+    const f2 = "alice-preview-f000000000002.mm.example.com";
+    try {
+      const c1 = await open(p1, firstPort);
+      const c2 = await open(p2, secondPort);
+      const c3 = await open(f1, { root: a, entry: "index.html" });
+      const c4 = await open(f2, { root: b, entry: "index.md" });
+      expect(await (await request(p1, "/", c1)).text()).toBe("first port");
+      expect(await (await request(p2, "/", c2)).text()).toBe("second port");
+      expect(await (await request(f1, "/index.html", c3)).text()).toBe("first folder");
+      expect(await (await request(f1, "/other.html", c3)).text()).toBe("same folder");
+      expect(await (await request(f2, "/index.md", c4)).text()).toContain("<h1>Second folder</h1>");
+      expect((await request(p2, "/", c1)).status).toBe(401);
+      expect((await request(p1, "/", c1, "bob-preview.mm.example.com")).status).toBe(401);
+      const ticket = preview.issue(firstPort, `https://${p1}`);
+      expect((await request(p2, ticket)).status).toBe(403);
+      expect((await request(p1, ticket)).status).toBe(302);
+    } finally {
+      first.close();
+      second.close();
+      preview.server.close();
+    }
+  });
   it("lets a browser in once with a ticket, then relays to the local page as a local visit", async () => {
     const seen: Array<{ host?: string; cookie?: string; url?: string }> = [];
     const page = http.createServer((request, response) => {
@@ -109,6 +166,12 @@ describe("preview addresses on this PC", () => {
 });
 
 describe("preview through the tunnel", () => {
+  it("keeps account and target in one DNS label", () => {
+    expect(remotePreviewSubdomain("alice", "p5173")).toBe("alice-preview-p5173");
+    expect(remotePreviewSubdomain("bob", "p5173")).toBe("bob-preview-p5173");
+    expect(remotePreviewSubdomain("alice", "f0123456789ab")).toBe("alice-preview-f0123456789ab");
+    expect(remotePreviewSubdomain("a".repeat(42), "f0123456789ab")).toBeNull();
+  });
   it("publishes the preview listener on <subdomain>-preview", () => {
     const config = { enabled: true, subdomain: "home", server: "seekmeans.cn", serverPort: 5000, domain: "mm.seekmeans.cn" };
     const text = frpcConfig(config, 4789, "t", 4790);

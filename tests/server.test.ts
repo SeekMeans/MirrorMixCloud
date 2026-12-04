@@ -98,6 +98,29 @@ async function start(server: ReturnType<typeof createApp>) {
 }
 
 describe("session API", () => {
+  it("sends Claude follow-ups in order after each reply ends, even without a live page", async () => {
+    const { ptys, supervisor, project, cwd } = fixture();
+    const append = (record: object) => appendFileSync(path.join(project, "sess-1.jsonl"), "\n" + JSON.stringify(record));
+    const finish = (text: string) => {
+      append({ type: "user", cwd, message: { role: "user", content: text } });
+      append({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } });
+    };
+    try {
+      supervisor.open("claude", "sess-1");
+      await supervisor.send("claude", "sess-1", "first");
+      await supervisor.send("claude", "sess-1", "second");
+      await supervisor.send("claude", "sess-1", "third");
+      expect(ptys[0].writes).toEqual(["first\r"]);
+      finish("first");
+      await expect.poll(() => ptys[0].writes.slice()).toEqual(["first\r", "second\r"]);
+      expect(ptys[0].writes).toEqual(["first\r", "second\r"]);
+      finish("second");
+      await expect.poll(() => ptys[0].writes.slice()).toEqual(["first\r", "second\r", "third\r"]);
+    } finally {
+      supervisor.dispose();
+    }
+  });
+
   it("opens a session, sends while it is running, and streams the terminal", async () => {
     const { server, ptys, supervisor } = fixture();
     const address = await start(server);

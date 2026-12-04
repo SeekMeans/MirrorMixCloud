@@ -41,7 +41,7 @@ import { createModelStore } from "../models/modelStore";
 import { createUserStore, insideFolder } from "../users/userStore";
 import { createUsageStore } from "../users/usageStore";
 import { readCodexConfig, usesLegacySandbox } from "../users/codexGuard";
-import { createPreview, htmlFileAt, htmlFilesIn, listeningPorts, localPreviewOrigin } from "./preview";
+import { createPreview, htmlFileAt, htmlFilesIn, listeningPorts, localPreviewOrigin, previewTargetLabel } from "./preview";
 
 const PROCESS_QUERY = [
   "-NoProfile",
@@ -361,7 +361,7 @@ const server = createApp(supervisor, settings, {
   htmlFile: (root, relative) => htmlFileAt(root, relative),
   // Use the preview proxy belonging to the signed-in account's address.
   origin: (throughTunnel, target, accountSlug) =>
-    throughTunnel ? remote.previewOrigin(accountSlug) : localPreviewOrigin(previewPort, target),
+    throughTunnel ? remote.previewOrigin(accountSlug, previewTargetLabel(target)) : localPreviewOrigin(previewPort, target),
 }, pages, undefined, undefined, createCommandTasks(path.join(dataHome)), undefined, sshPlugin,
   createWorkflowEngine({
     dir: path.join(dataHome),

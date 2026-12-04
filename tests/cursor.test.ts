@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { clearCursorCache, closeCursorDatabase, queueQueries, readCursorBubbles, readCursorQueue } from "../src/catalog/cursor";
 import { readCatalog, readSession } from "../src/catalog/readCatalog";
 import { resolveCursorAgent } from "../src/process/cursorAgent";
@@ -349,10 +349,13 @@ describe("cursor catalog", () => {
     const dbPath = path.join(root, "state.vscdb");
     const projects = path.join(root, "projects", "aime", "agent-transcripts", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
     mkdirSync(projects, { recursive: true });
+    const transcriptFile = path.join(projects, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl");
+    const transcriptUpdatedAt = new Date("2026-12-03T12:20:20.000Z");
     writeFileSync(
-      path.join(projects, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl"),
+      transcriptFile,
       JSON.stringify({ role: "user", message: { content: [{ type: "text", text: "你好" }] } }),
     );
+    utimesSync(transcriptFile, transcriptUpdatedAt, transcriptUpdatedAt);
     const require = createRequire(import.meta.url);
     const { DatabaseSync } = require(["node", "sqlite"].join(":")) as {
       DatabaseSync: new (location: string) => {
@@ -377,12 +380,16 @@ describe("cursor catalog", () => {
         workspaceIdentifier: { uri: { fsPath: workspace } },
         ...extra,
       });
-    insert.run("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 1_700_000_000_000, 0, 0, header("正在写", 1_700_000_000_000, { unfinishedRunAt: 1_700_000_000_000, hasUnreadMessages: true }));
+    insert.run("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 1_700_000_000_000, 0, 0, header("正在写", 1_700_000_000_000, { unfinishedRunAt: Date.now(), hasUnreadMessages: true }));
     insert.run("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 1_600_000_000_000, 0, 0, header("写完了", 1_600_000_000_000, { hasUnreadMessages: true }));
     insert.run("ffffffff-ffff-4fff-8fff-ffffffffffff", 1_650_000_000_000, 0, 0, header("停了", 1_650_000_000_000, { unfinishedRunAt: 1_650_000_000_000, hasUnreadMessages: true }));
     insert.run("cccccccc-cccc-4ccc-8ccc-cccccccccccc", 1_500_000_000_000, 1, 0, header("归档", 1_500_000_000_000, {}));
     insert.run("dddddddd-dddd-4ddd-8ddd-dddddddddddd", 1_500_000_000_000, 0, 1, header("子任务", 1_500_000_000_000, {}));
     const bubble = db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)");
+    bubble.run(
+      "bubbleId:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:11111111-1111-4111-8111-111111111111",
+      JSON.stringify({ type: 1, text: "Older database question", createdAt: "2025-11-01T00:00:00.000Z" }),
+    );
     const id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     bubble.run(
       `bubbleId:${id}:11111111-1111-4111-8111-111111111111`,
@@ -422,6 +429,11 @@ describe("cursor catalog", () => {
       },
     ]);
     const opened = readSession("cursor", "cursor:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", dbPath);
+    expect(catalog.cursor[0].sessions[0].updatedAt).toBe(transcriptUpdatedAt.toISOString());
+    const live = readSession("cursor", transcriptFile, dbPath);
+    expect(live?.updatedAt).toBe(transcriptUpdatedAt.toISOString());
+    expect(live?.messages.filter((message) => message.role === "user")).toHaveLength(1);
+    expect(live?.messages.some((message) => message.text === "Older database question")).toBe(false);
     expect(opened?.messages.map((message) => message.role)).toEqual(["user", "assistant", "turn"]);
     expect(opened?.messages[0]).toMatchObject({ text: "你好" });
     expect(opened?.messages[1]).toMatchObject({ text: "你好，我在。" });
@@ -659,6 +671,9 @@ describe("cursor send", () => {
       1_600_000_000_000,
       JSON.stringify({ name: "连发", lastUpdatedAt: 1_600_000_000_000, workspaceIdentifier: { uri: { fsPath: workspace } } }),
     );
+    db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)").run(
+      `composerData:${id}`, JSON.stringify({ queueItems: [] }),
+    );
     db.close();
     clearCursorCache();
 
@@ -688,12 +703,24 @@ describe("cursor send", () => {
       supervisor.open("cursor", id);
       await supervisor.send("cursor", id, "第一条");
       await supervisor.send("cursor", id, "第二条");
+      await supervisor.send("cursor", id, "第三条");
       expect(prompts).toEqual(["第一条"]);
       expect(supervisor.getSession("cursor", id).messages.map((message) => message.text)).toEqual(
-        expect.arrayContaining(["第一条", "第二条"]),
+        expect.arrayContaining(["第一条", "第二条", "第三条"]),
       );
+      // A real composer can report an empty queue long after the optimistic echo would expire.
+      const beforeRefresh = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(beforeRefresh + 5_000);
+      try {
+        expect(supervisor.getSession("cursor", id).messages.filter((message) => message.id.startsWith("queued-"))
+          .map((message) => message.text)).toEqual(["第二条", "第三条"]);
+      } finally {
+        clock.mockRestore();
+      }
       exits[0]?.(0);
       await expect.poll(() => prompts.slice()).toEqual(["第一条", "第二条"]);
+      exits[1]?.(0);
+      await expect.poll(() => prompts.slice()).toEqual(["第一条", "第二条", "第三条"]);
     } finally {
       supervisor.dispose();
     }

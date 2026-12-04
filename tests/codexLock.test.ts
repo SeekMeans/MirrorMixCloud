@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -41,8 +41,33 @@ function codexFixture(locked: boolean, replyToEnter = "") {
     },
     spawn: () => pty,
   });
-  return { supervisor, writes, queued, writeScreen: (data: string) => output(data) };
+  const event = (payload: Record<string, unknown>) => appendFileSync(path.join(sessions, "thread.jsonl"),
+    "\n" + JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(), payload }));
+  return { supervisor, writes, queued, event, writeScreen: (data: string) => output(data) };
 }
+
+it("holds Codex follow-ups until each reply ends and sends them in order without a live page", async () => {
+  const { supervisor, writes, queued, event } = codexFixture(true);
+  try {
+    event({ type: "task_started" });
+    supervisor.open("codex", sessionId);
+    await supervisor.send("codex", sessionId, "second");
+    await supervisor.send("codex", sessionId, "third");
+    expect(writes).toEqual([]);
+    expect(queued).toEqual([]);
+    expect(supervisor.getSession("codex", sessionId).messages.filter((message) => message.id.startsWith("queued-"))
+      .map((message) => message.text)).toEqual(["second", "third"]);
+    event({ type: "task_complete" });
+    await expect.poll(() => queued.slice()).toEqual(["second"]);
+    event({ type: "task_started" });
+    event({ type: "user_message", message: "second" });
+    expect(queued).toEqual(["second"]);
+    event({ type: "task_complete" });
+    await expect.poll(() => queued.slice()).toEqual(["second", "third"]);
+  } finally {
+    supervisor.dispose();
+  }
+});
 
 it("retries a Codex session lock on send, then delivers once the terminal is writable", async () => {
   const { supervisor, writes, writeScreen } = codexFixture(false);

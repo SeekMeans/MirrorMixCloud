@@ -15,6 +15,7 @@ export interface SessionMeta {
   workspacePath: string;
   status: SessionStatus;
   sendEnabled: boolean;
+  queueError?: string;
   attached: "process" | "claude" | "desktop";
   /** The desktop app could not take a message, so MirrorMixCloud resumed the session in its own Claude Code. */
   takenOver?: boolean;
@@ -72,6 +73,7 @@ function metaOf(frame: SessionWindow): SessionMeta {
     workspacePath: frame.workspacePath,
     status: frame.status,
     sendEnabled: frame.sendEnabled,
+    queueError: frame.queueError,
     attached: frame.attached,
     takenOver: frame.takenOver,
     question: frame.question,

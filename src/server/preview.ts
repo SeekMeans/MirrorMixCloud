@@ -39,11 +39,22 @@ const ENTER = "/__mirrormix/enter";
  * loopback. The same target always gets the same host, so a page keeps its own storage when it is opened again.
  */
 export function localPreviewOrigin(previewPort: number, target: number | PreviewTarget): string {
-  const label =
-    typeof target === "number" || "port" in target
-      ? `p${typeof target === "number" ? target : target.port}`
-      : `f${createHash("sha1").update(path.resolve(target.root).toLowerCase()).digest("hex").slice(0, 12)}`;
-  return `http://${label}.localhost:${previewPort}`;
+  return `http://${previewTargetLabel(target)}.localhost:${previewPort}`;
+}
+
+export function previewTargetLabel(target: number | PreviewTarget): string {
+  if (typeof target === "number") return `p${target}`;
+  if ("port" in target) return `p${target.port}`;
+  return `f${createHash("sha1").update(path.resolve(target.root).toLowerCase()).digest("hex").slice(0, 12)}`;
+}
+
+function previewRequestHost(request: http.IncomingMessage): string {
+  const host = request.headers.host?.toLowerCase() ?? "";
+  const forwarded = request.headers["x-mirrormix-preview-host"];
+  if (typeof forwarded !== "string") return host;
+  const original = forwarded.toLowerCase();
+  const alias = /^([a-z0-9-]+-preview)-(?:p\d{1,5}|f[a-f0-9]{12})(\.[a-z0-9.-]+)$/.exec(original);
+  return alias && host === alias[1] + alias[2] ? original : host;
 }
 
 export function previewPortAllowed(port: number, blocked: number[]): boolean {
@@ -120,8 +131,8 @@ function page(response: http.ServerResponse, status: number, title: string, text
 }
 
 export function createPreview(deps: PreviewDeps) {
-  const tickets = new Map<string, { target: PreviewTarget; at: number }>();
-  const passes = new Map<string, { target: PreviewTarget; at: number }>();
+  const tickets = new Map<string, { target: PreviewTarget; at: number; host?: string }>();
+  const passes = new Map<string, { target: PreviewTarget; at: number; host?: string }>();
 
   const sweep = () => {
     const now = Date.now();
@@ -130,22 +141,23 @@ export function createPreview(deps: PreviewDeps) {
   };
 
   /** A ticket for one browser to start viewing a port or a folder. Used once, good for a minute. */
-  const issue = (target: number | PreviewTarget): string => {
+  const issue = (target: number | PreviewTarget, origin?: string): string => {
     sweep();
     const ticket = randomBytes(24).toString("base64url");
-    tickets.set(ticket, { target: typeof target === "number" ? { port: target } : target, at: Date.now() });
+    tickets.set(ticket, { target: typeof target === "number" ? { port: target } : target, at: Date.now(), host: origin ? new URL(origin).host : undefined });
     return `${ENTER}?ticket=${ticket}`;
   };
 
   const passOf = (request: http.IncomingMessage) => {
     const key = readCookie(request.headers.cookie, COOKIE);
     const pass = key ? passes.get(key) : undefined;
-    if (!pass || Date.now() - pass.at > PASS_MS) return null;
+    if (!pass || Date.now() - pass.at > PASS_MS || (pass.host && pass.host !== previewRequestHost(request))) return null;
     return pass;
   };
 
   const upstreamHeaders = (request: http.IncomingMessage, port: number) => {
     const headers: http.OutgoingHttpHeaders = { ...request.headers };
+    delete headers["x-mirrormix-preview-host"];
     // Dev servers refuse hosts they do not know (Vite's allowedHosts); to them this is a local visit.
     headers.host = `localhost:${port}`;
     if (headers.origin) headers.origin = `http://localhost:${port}`;
@@ -162,10 +174,12 @@ export function createPreview(deps: PreviewDeps) {
       sweep();
       const ticket = url.searchParams.get("ticket") ?? "";
       const found = tickets.get(ticket);
+      if (!found || (found.host && found.host !== previewRequestHost(request))) {
+        return page(response, 403, "预览链接已失效", "请从 MirrorMixCloud 重新打开预览，并使用它生成的地址。");
+      }
       tickets.delete(ticket);
-      if (!found) return page(response, 403, "预览链接已失效", "这个链接只能用一次，并且一分钟内有效。回到 MirrorMixCloud，再点一次浏览器图标。");
       const key = randomBytes(24).toString("base64url");
-      passes.set(key, { target: found.target, at: Date.now() });
+      passes.set(key, { ...found, at: Date.now() });
       response.writeHead(302, {
         location: "root" in found.target ? `/${found.target.entry.split("/").map(encodeURIComponent).join("/")}` : "/",
         "cache-control": "no-store",
