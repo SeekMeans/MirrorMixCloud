@@ -859,6 +859,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                   ariaLabel={tr("新建会话，选择工作区", "New conversation, choose a workspace")}
                   searchHint={tr("搜索工作区", "Search workspaces")}
                   disabled={creatingPath !== null}
+                  icon={creatingPath !== null ? <Spinner /> : <PlusIcon />}
                   options={createTargets.map((group) => ({ value: group.path, label: groupName(group), hint: group.path }))}
                   onChange={(path) => {
                     const group = createTargets.find((item) => item.path === path);

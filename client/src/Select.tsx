@@ -41,6 +41,7 @@ export function Select({
   className = "",
   disabled = false,
   sheet = true,
+  icon,
 }: {
   value: string;
   options: SelectOption[];
@@ -56,6 +57,8 @@ export function Select({
   disabled?: boolean;
   /** On a phone the list comes up from the bottom. Off: it opens by the field, as on a computer (inside a dialog). */
   sheet?: boolean;
+  /** Shown before the placeholder while nothing is chosen, as on a button that starts something (新建会话's +). */
+  icon?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -252,7 +255,7 @@ export function Select({
           }
         }}
       >
-        {chosen?.icon && <span className="mm-select-icon">{chosen.icon}</span>}
+        {(chosen ? chosen.icon : icon) && <span className="mm-select-icon">{chosen ? chosen.icon : icon}</span>}
         <span className="mm-select-text">
           <span className="mm-select-label">{chosen?.label ?? placeholder}</span>
           {rich && chosen?.hint && <span className="mm-select-hint">{chosen.hint}</span>}

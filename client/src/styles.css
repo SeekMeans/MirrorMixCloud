@@ -400,23 +400,42 @@ h1, h2, p { margin: 0; }
 .rail-loading { display: grid; gap: 16px; padding: 14px 8px; }
 
 .workspace { margin-top: 14px; }
+/* 新建会话 spans the full width at the top of a tool's list, as a filled button, whether it starts in the only
+   workspace or opens the list of them. Where the close button shows, it takes its own room on the right. */
 .rail-tools-head { display: flex; align-items: center; gap: 8px; }
-.rail-create-button {
+.rail-tools-head .rail-dismiss { flex: none; margin: 0; }
+/* The first workspace sits close under 新建会话 instead of a full workspace gap below it. */
+.rail-list > .workspace:first-child { margin-top: 0; }
+.rail-create-button,
+.mm-select.rail-create-select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  height: 36px;
   min-height: 36px;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--signal);
+  padding: 0 18px;
+  border: 1px solid var(--signal);
+  border-radius: 8px;
+  background: var(--signal);
+  color: var(--signal-ink);
   font: inherit;
   font-size: 14px;
+  font-weight: 600;
   cursor: pointer;
 }
-.rail-create-button:hover:not(:disabled) { background: color-mix(in srgb, var(--signal) 10%, transparent); }
+.rail-create-button:hover:not(:disabled),
+.mm-select.rail-create-select:hover:not(:disabled) { border-color: var(--signal); filter: brightness(1.06); }
 .rail-create-button:disabled { opacity: 0.6; cursor: default; }
+.mm-select.rail-create-select .mm-select-text { flex: none; }
+.mm-select.rail-create-select.is-empty .mm-select-label,
+.mm-select.rail-create-select .mm-select-label,
+.mm-select.rail-create-select .mm-select-caret,
+.mm-select.rail-create-select.is-open .mm-select-caret { color: inherit; }
+.mm-select.rail-create-select .mm-select-icon { display: inline-flex; color: inherit; }
 /* On a phone: a round + floating at the bottom right, above the tab bar. */
 .create-fab {
   position: fixed;
@@ -5125,8 +5144,6 @@ button.pref-row:active { background: var(--rail); }
 .mm-select:focus-visible, .mm-select.is-open { outline: 0; border-color: var(--signal); box-shadow: 0 0 0 3px var(--signal-soft); }
 .mm-select:disabled { opacity: 0.55; cursor: default; }
 .mm-select.is-empty .mm-select-label { color: var(--faint); }
-.mm-select.rail-create-select { background: transparent; }
-.mm-select.rail-create-select .mm-select-label { color: var(--signal); }
 .mm-select.is-rich { height: auto; min-height: 50px; padding: 7px 10px 7px 8px; border-radius: 10px; }
 .mm-select-text { flex: 1; min-width: 0; display: grid; line-height: 1.35; }
 .mm-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
