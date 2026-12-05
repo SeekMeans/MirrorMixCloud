@@ -119,7 +119,9 @@ export function readCodexSqliteSession(reference: string): ParsedSession | null 
   const desktop = codexDesktopState(path.join(path.dirname(file), "sessions"));
   const thread = desktop?.threads.get(id);
   if (thread?.historyMode !== "paginated" || desktop?.archived.has(id) || desktop?.subagents.has(id) || desktop?.cliOnly.has(id)) return null;
-  const stamp = `${signature(file)}\n${JSON.stringify(thread)}`;
+  let dbIdle = false;
+  try { dbIdle = Date.now() - statSync(file).mtimeMs > ABANDONED_IDLE_MS; } catch {}
+  const stamp = `${signature(file)}\n${JSON.stringify(thread)}\n${dbIdle ? "abandoned" : "active"}`;
   const hit = contentCache.get(reference);
   if (hit) {
     contentCache.delete(reference);
