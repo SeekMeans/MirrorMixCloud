@@ -363,8 +363,9 @@ export function claudeUsageQuota(name: string): ToolQuota | null {
 }
 
 /**
- * The 5-hour window as Claude Code's status line last reported it (scripts/claude-statusline.mjs writes it).
- * Null when there is no such file or its window has already reset: what came after is not known.
+ * The 5-hour and seven-day windows as Claude Code's status line last reported them (scripts/claude-statusline.mjs
+ * writes them on every redraw of any `claude` in a terminal, MirrorMixCloud's own sessions included). This is
+ * the CLI's own figure from the API, so it is the only Claude source the page uses. Null when there is no file.
  */
 export function readStatusLineQuota(file: string, now = Date.now()): ToolQuota | null {
   let saved: { fiveHour?: { usedPercent?: unknown; resetsAt?: unknown } | null; sevenDay?: { usedPercent?: unknown; resetsAt?: unknown } | null };
@@ -373,19 +374,25 @@ export function readStatusLineQuota(file: string, now = Date.now()): ToolQuota |
   } catch {
     return null;
   }
-  const window = saved?.fiveHour;
-  if (!window || typeof window.usedPercent !== "number") return null;
-  const resetsAt = typeof window.resetsAt === "number" ? window.resetsAt : null;
-  if (resetsAt == null || resetsAt <= now) return null;
-  const quota = describeFiveHour({ usedPercent: window.usedPercent, exhausted: window.usedPercent >= 100, resetsAt }, now);
   // The same file carries the seven-day window; it is the plan's wider limit, shown under the 5-hour one.
   const week = saved?.sevenDay;
   const weekly =
     week && typeof week.usedPercent === "number"
       ? describeWeekly({ usedPercent: week.usedPercent, exhausted: week.usedPercent >= 100, resetsAt: typeof week.resetsAt === "number" ? week.resetsAt : null }, now)
       : null;
-  const named = { ...quota, title: `Claude ${quota.title}` };
-  return weekly ? { ...named, weekly: { ...weekly, title: `Claude ${weekly.title}` } } : named;
+  const named = (quota: ToolQuota): ToolQuota => {
+    const titled = { ...quota, title: `Claude ${quota.title}` };
+    return weekly ? { ...titled, weekly: { ...weekly, title: `Claude ${weekly.title}` } } : titled;
+  };
+  const window = saved?.fiveHour;
+  if (!window || typeof window.usedPercent !== "number") return weekly ? named(FIVE_HOUR) : null;
+  const resetsAt = typeof window.resetsAt === "number" ? window.resetsAt : null;
+  // Every CLI reply rewrites the file, so a window that ended with nothing newer means nothing has been used since
+  // it reset — the same reading Codex's quota makes. The week it was written with may still be running.
+  if (resetsAt != null && resetsAt <= now) {
+    return named({ label: "5小时 0%", title: "5小时限额已重置，还没有用", level: "ok", percent: 0 });
+  }
+  return named(describeFiveHour({ usedPercent: window.usedPercent, exhausted: window.usedPercent >= 100, resetsAt }, now));
 }
 
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];

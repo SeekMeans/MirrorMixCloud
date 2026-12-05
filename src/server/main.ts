@@ -28,9 +28,8 @@ import { projectCliPaths, resolveBins, terminalEnv } from "../process/launch";
 import { createSupervisor } from "../process/supervisor";
 import { createTunnel, loadRemoteServer } from "../remote/tunnel";
 import { dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataDir";
-import { createSettingsStore, detectTools } from "../settings/toolSettings";
-import { claudeUsageQuota, readStatusLineQuota } from "../catalog/quotas";
-import { desktopUsageQuota } from "../catalog/claudeDesktopUsage";
+import { createSettingsStore } from "../settings/toolSettings";
+import { readStatusLineQuota } from "../catalog/quotas";
 import { codexDesktopSession } from "../catalog/codexDesktop";
 import { resolveClaudeDataDir } from "../catalog/claudeData";
 import { createApp, listenLocal, type PageServer } from "./app";
@@ -204,22 +203,12 @@ const supervisor = createSupervisor({
   // Nor is a session the Claude desktop app is running followed through that app's own Claude Code (its inbox
   // pipe): by the owner's decision (2026-11-29) the phone and the page talk to a session only through the CLI
   // MirrorMixCloud resumes itself. A session the app still holds open shows as 未接入 until it is closed there.
-  // The status line or the desktop panel's five-hour window first. Without a current five-hour reading, the app's
-  // own meter (usually the weekly limit, labelled 本周) still shows, rather than no quota at all.
-  claudeUsage: () => {
-    const fromStatusLine = readStatusLineQuota(path.join(dataHome, "claude-usage.json"));
-    if (!detectTools(listProcesses()).claude.running) return fromStatusLine;
-    const usage = desktop.usage();
-    // The app's usage button names its fullest window and is read live; when that is the 5-hour one it is newer
-    // than a panel reading taken at the last lock.
-    const meter = claudeUsageQuota(usage.meter);
-    const liveFiveHour = meter?.label.startsWith("5小时") ? meter : null;
-    const chosen = fromStatusLine ?? liveFiveHour ?? desktopUsageQuota(usage) ?? meter;
-    // The button names one window at a time. When that is the weekly one, keep it under the 5-hour figure
-    // instead of losing it, the way the status line's seven-day window is kept (see readStatusLineQuota).
-    const weeklyMeter = meter?.label.startsWith("本周") ? meter : null;
-    return chosen && weeklyMeter && chosen !== weeklyMeter && !chosen.weekly ? { ...chosen, weekly: weeklyMeter } : chosen;
-  },
+  // Claude's 5-hour and weekly limits come only from the CLI: Claude Code hands its status line command the
+  // account's rate_limits, and scripts/claude-statusline.mjs (set as statusLine in ~/.claude/settings.json) keeps
+  // the latest in claude-usage.json. By the owner's decision (2026-12-05) the desktop app's usage button and panel
+  // are no longer read: the button named only one window, the panel was read only at a screen lock and went
+  // stale for days, and walking the app's window every minute cost more than it told.
+  claudeUsage: () => readStatusLineQuota(path.join(dataHome, "claude-usage.json")),
   cursorUsage: () => cursorUsageQuota(cursorUsage?.current() ?? null),
   disposeExtra: () => {
     cursorUsage?.dispose();
