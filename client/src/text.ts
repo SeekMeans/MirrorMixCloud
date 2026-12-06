@@ -78,6 +78,7 @@ const ERRORS: Record<string, [string, string]> = {
   not_running: ["这条会话现在没有正在进行的回复。", "This conversation has no reply in progress."],
   stop_unsupported: ["这类会话不能从网页终止回复，请在它自己的界面里停止。", "This kind of conversation cannot be stopped from the page. Stop it in its own app."],
   desktop_missing: ["没找到这条会话的桌面端窗口，请确认客户端开着。", "The desktop window for this conversation was not found. Check that the app is open."],
+  prompt_open: ["终端在问你一个问题，现在没有回复可停止。请先在上方的卡片里选择。", "The terminal is asking you something and nothing is running to stop. Choose on the card above first."],
   stop_failed: ["没能终止回复，请在桌面端里点停止。", "Could not stop the reply. Click Stop in the desktop app."],
   desktop_draft: ["桌面端输入框里已有草稿，请先发送或清空草稿，再从这里发送。", "The desktop app's input box has a draft. Send or clear it first, then send from here."],
   desktop_create_required: ["请先在对应桌面端创建会话，列表更新后即可在这里接着聊。", "Create the conversation in the desktop app first; once the list updates you can carry on here."],

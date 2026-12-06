@@ -16,6 +16,17 @@ export function screenAllowsInput(lines: string[]): boolean {
   return !lines.slice(prompt + 1).some((line) => NUMBERED_CHOICE.test(line));
 }
 
+/**
+ * Claude Code is in the middle of a round: its spinner line ("✻ Actioning… (5m · esc to interrupt)") or the status
+ * row's "· esc to interrupt" sits just above the input box. Only the bottom rows are looked at, so the same words
+ * quoted in the conversation higher up the screen do not count.
+ */
+export function screenBusy(lines: string[]): boolean {
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1]?.trim()) end -= 1;
+  return lines.slice(Math.max(0, end - 10), end).some((line) => /(?:…|\.\.\.)[^\n]*esc to interrupt|^\s*·\s*esc to interrupt/i.test(line));
+}
+
 /** Claude Code started without a sign-in: its login menu, or a reply refused for want of one. */
 const LOGIN = /Select login method|Anthropic Console account|Claude account with subscription|Please run \/login|Invalid API key|Not logged in/i;
 

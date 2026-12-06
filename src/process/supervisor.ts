@@ -11,7 +11,8 @@ import type { LaunchRequest, ParsedSession, ScheduleJob, SessionStatus, ToolBins
 import { readScreenPrompt, screenAnswerKeys } from "../transcript/screenPrompt";
 import { settleBeforeProcess } from "../transcript/claude";
 import { createScreenMirror, type ScreenMirror } from "../transcript/mirror";
-import { asksForCodexUpdate, asksForLogin, asksForTrust, trustKeys } from "../transcript/screen";
+import { asksForCodexUpdate, asksForLogin, asksForTrust, screenBusy, trustKeys } from "../transcript/screen";
+import { AUTO_COMPACT_CHECK_MS, AUTO_COMPACT_NOTE, autoCompactDue, inputBoxEmpty, isAutoCompactCommand } from "./autoCompact";
 import { isOccupied, type ProcessInfo } from "./occupancy";
 import { desktopAppPids } from "../settings/toolSettings";
 import type { DeepseekRun, DeepseekRunResult } from "./deepseekAgent";
@@ -148,6 +149,13 @@ interface Runtime {
   pty?: PtyLike;
   /** When the process now in `pty` started: a round the transcript left open before then is over. */
   ptyStartedAt?: number;
+  /**
+   * Since when Claude Code's screen has shown its spinner without the transcript having an open round: a request
+   * the API is slow to answer (a long context after its cache expired) writes nothing for many minutes.
+   */
+  cliBusySince?: string;
+  /** The last reply after which MirrorMixCloud compacted this session on its own (see autoCompact.ts). */
+  autoCompactFor?: string;
   filePath?: string;
   buffer: string;
   mirror: ScreenMirror;
@@ -516,9 +524,30 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     }
     const stored = currentRound(runtime, runtime.filePath ? readSession(runtime.tool, runtime.filePath, options.roots.cursorStateDb) : null) ?? undefined;
     if (stored?.title) runtime.title = stored.title;
+    // A compaction MirrorMixCloud ran while the person was away is not shown: neither the command nor its round.
+    const storedMessages = stored?.messages ?? [];
+    const lastUser = [...storedMessages].reverse().find((message) => message.role === "user");
+    const compactingQuietly = isAutoCompactCommand(lastUser?.text);
+    let afterAutoCompact = false;
+    const shownStored = storedMessages.filter((message) => {
+      if (message.role === "user" && isAutoCompactCommand(message.text)) {
+        afterAutoCompact = true;
+        return false;
+      }
+      const roundOfIt = afterAutoCompact && message.role === "turn";
+      afterAutoCompact = false;
+      return !roundOfIt;
+    });
     // The running round's marker is put back at the very end once everything else is in place.
-    const messages = (stored?.messages ?? []).filter((message) => message.role !== "turn" || message.endedAt);
-    const running = stored?.messages.find((message) => message.role === "turn" && !message.endedAt);
+    const messages = shownStored.filter((message) => message.role !== "turn" || message.endedAt);
+    const running = compactingQuietly ? undefined : storedMessages.find((message) => message.role === "turn" && !message.endedAt);
+    // The transcript can look settled while Claude Code still waits on the API: after ten quiet minutes a round is
+    // taken as abandoned (settleAbandoned), yet a 700k-token context resumed after its cache expired can take longer
+    // than that to answer. The spinner on screen says otherwise, so the round stays open and messages sent meanwhile
+    // wait in MirrorMixCloud's queue instead of being typed into the busy terminal and then taken for lost.
+    const cliBusy = runtime.tool === "claude" && Boolean(runtime.pty) && runtime.status === "running" && screenBusy(runtime.mirror.lines());
+    if (!cliBusy) runtime.cliBusySince = undefined;
+    else runtime.cliBusySince ??= new Date().toISOString();
     if (runtime.echo) {
       // The tool may store the message with its spacing tidied, so compare the words, not the exact bytes.
       const sent = sameWords(runtime.echo);
@@ -538,6 +567,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       const sentAt = runtime.echoAt ? Date.parse(runtime.echoAt) : 0;
       const lost =
         echoed < 0 &&
+        !cliBusy &&
         stored?.turnComplete === true &&
         sentAt > 0 &&
         Date.now() - sentAt > ECHO_GRACE_MS &&
@@ -582,10 +612,12 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       withFollowUps,
       // withRound prefers `running` over a pending turn; while our CLI owns the reply, force the pending marker.
       cliReplying ? undefined : running,
-      cliReplying || (runtime.pendingTurn && !runtime.codexSending) ? (runtime.echoAt ?? new Date().toISOString()) : undefined,
+      cliReplying || (runtime.pendingTurn && !runtime.codexSending)
+        ? (runtime.echoAt ?? new Date().toISOString())
+        : cliBusy && !running && !compactingQuietly ? runtime.cliBusySince : undefined,
     );
     const withQueue = shown;
-    const turnComplete = (stored?.turnComplete ?? runtime.status !== "running") && !runtime.pendingTurn && !live.trim();
+    const turnComplete = (stored?.turnComplete ?? runtime.status !== "running") && !runtime.pendingTurn && !live.trim() && !cliBusy;
     const trusting = Boolean(runtime.pty) && asksForTrust(runtime.mirror.lines());
     const screenReady = runtime.inbox || runtime.headless ? true : runtime.mirror.allowsInput() && !trusting;
     // A running round still accepts a follow-up. The client queues it instead of starting a second reply.
@@ -1854,6 +1886,12 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     }
     // MirrorMixCloud's own Claude Code or Codex terminal: Esc stops the reply in both.
     if (runtime.pty) {
+      // Esc also answers a question on screen, with whatever that question makes its default: Claude Code's
+      // "Resume this conversation?" takes Esc as Resume. With nothing running there is nothing to stop, so the
+      // question is left for the person to answer on its card instead of being answered for them.
+      if (tool === "claude" && readScreenPrompt(runtime.mirror.lines()) && !screenBusy(runtime.mirror.lines())) {
+        throw new ApiError(409, "prompt_open");
+      }
       runtime.pty.write("\u001b");
       if (tool === "codex") {
         runtime.echo = undefined;
@@ -2110,6 +2148,37 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     return Object.fromEntries([...owners].map(([owner, sessions]) => [owner, countToday(sessions, now)]));
   };
   const dayStats = (at: number) => dayStatsBy(at, () => "all").all ?? countToday({}, Math.min(Date.now(), startOfToday(at) + 24 * 3_600_000 - 1));
+
+  /**
+   * Long Claude sessions MirrorMixCloud runs are compacted shortly before their prompt cache expires, while nobody
+   * is using them, so the next message does not resend the whole context (see autoCompact.ts).
+   */
+  const compactIdle = () => {
+    const now = Date.now();
+    for (const runtime of runtimes.values()) {
+      if (runtime.tool !== "claude" || !runtime.pty || runtime.status !== "running" || runtime.inbox || !runtime.filePath) continue;
+      const stored = currentRound(runtime, readSession("claude", runtime.filePath));
+      if (!stored) continue;
+      const lines = runtime.mirror.lines();
+      const idleScreen = runtime.mirror.allowsInput() && !screenBusy(lines) && !readScreenPrompt(lines) && !asksForTrust(lines) && inputBoxEmpty(lines);
+      const quiet = !runtime.echo && !runtime.pendingTurn && !runtime.webFollowUps?.length && !runtime.queued?.length &&
+        !runtime.binding && !runtime.sendingWebFollowUp;
+      const state = { contextTokens: stored.contextTokens, lastReplyAt: stored.lastReplyAt, turnComplete: stored.turnComplete, idleScreen, quiet, doneFor: runtime.autoCompactFor };
+      if (!autoCompactDue(state, now)) continue;
+      runtime.autoCompactFor = stored.lastReplyAt;
+      const terminal = runtime.pty;
+      terminal.write(`/compact ${AUTO_COMPACT_NOTE}`);
+      // Enter on its own, once the line is in: typed with the text, it can be taken as part of a paste.
+      const enter = setTimeout(() => {
+        timers.delete(enter);
+        if (runtime.pty === terminal) terminal.write("\r");
+      }, 500);
+      timers.add(enter);
+    }
+  };
+  const compactTimer = setInterval(compactIdle, AUTO_COMPACT_CHECK_MS);
+  compactTimer.unref();
+  timers.add(compactTimer);
 
   return {
     remove,

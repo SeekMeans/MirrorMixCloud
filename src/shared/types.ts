@@ -107,6 +107,10 @@ export interface ParsedSession {
    * its one-shot command line only continues sessions without one.
    */
   agentPreset?: string;
+  /** Claude Code: the context the last reply was given, in tokens; 0 once the session has been compacted since. */
+  contextTokens?: number;
+  /** Claude Code: when the last reply was written. Long quiet sessions are compacted before their cache expires. */
+  lastReplyAt?: string;
 }
 
 export interface SessionSummary {

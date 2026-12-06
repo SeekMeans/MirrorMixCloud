@@ -217,6 +217,9 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
   let interruptedAt: number | undefined;
   /** The latest record of the conversation itself (not bookkeeping such as costs or titles). */
   let lastActivity = "";
+  /** The context the last reply was given (input, cache reads and writes), and when that reply came. */
+  let contextTokens: number | undefined;
+  let lastReplyAt = "";
   let sawHuman = false;
   let index = 0;
   let stream = "";
@@ -264,7 +267,11 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
     // Sub-agent records belong to their own transcript; only the call that started them shows here.
     const sidechain = record.isSidechain === true;
     // When the context fills up, Claude Code writes its own long summary as a user message. Nobody typed it.
-    if (record.isCompactSummary === true) continue;
+    if (record.isCompactSummary === true) {
+      // The context it replaces is gone; the next reply says how big the new one is.
+      contextTokens = 0;
+      continue;
+    }
     const message = record.message as { id?: string; role?: string; content?: unknown; usage?: { output_tokens?: number } } | undefined;
     if (record.type === "user" && message?.role === "user" && !sidechain) {
       const extracted = userText(message.content);
@@ -327,6 +334,12 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
     if (record.type === "assistant" && !sidechain) {
       stream = "";
       if (timestamp) lastActivity = timestamp;
+      const usage = (message as { usage?: Record<string, unknown> } | undefined)?.usage;
+      if (usage && typeof usage.input_tokens === "number") {
+        const count = (key: string) => (typeof usage[key] === "number" ? (usage[key] as number) : 0);
+        contextTokens = count("input_tokens") + count("cache_read_input_tokens") + count("cache_creation_input_tokens");
+        if (timestamp) lastReplyAt = timestamp;
+      }
       // Error notices Claude Code writes itself carry "<synthetic>" in place of a model.
       const used = (message as { model?: unknown } | undefined)?.model;
       if (typeof used === "string" && used && !used.startsWith("<")) model = used;
@@ -421,5 +434,7 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
     ...(openActivityAt ? { openActivityAt } : {}),
     ...(stallAfter ? { stallAfter } : {}),
     ...(model ? { model } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(lastReplyAt ? { lastReplyAt } : {}),
   };
 }
