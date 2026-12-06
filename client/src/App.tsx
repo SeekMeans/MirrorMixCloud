@@ -590,6 +590,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     if (!meta) return false;
     try {
       await api.send(meta.tool, meta.id, text, replaceDraft);
+      // The message shows through the live feed; if that feed has gone quiet, this brings it back.
+      session.checkLive();
       setNotice("");
       return true;
     } catch (error) {
@@ -619,6 +621,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     if (!meta) return false;
     try {
       await api.sendNow(meta.tool, meta.id, text);
+      session.checkLive();
       setNotice("");
       return true;
     } catch (error) {

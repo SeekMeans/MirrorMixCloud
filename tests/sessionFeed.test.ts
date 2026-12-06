@@ -14,7 +14,7 @@ const snapshot: SessionWindow = {
   id: "thread", tool: "codex", title: "chat", workspacePath: "C:\\work", status: "running", sendEnabled: true,
   attached: "process", messages: [], total: 0, offset: 0,
 };
-let stop: (() => void) | undefined;
+let stop: ((() => void) & { check?: () => void }) | undefined;
 beforeEach(() => {
   vi.useFakeTimers();
   Socket.instances = [];
@@ -81,5 +81,54 @@ describe("session transport", () => {
     await vi.advanceTimersByTimeAsync(10000);
     expect(frame).not.toHaveBeenCalled();
     expect(api.latest).toHaveBeenCalledTimes(2);
+  });
+  it("takes a heartbeat as a sign of life, not as a frame", async () => {
+    const frame = vi.fn();
+    stop = watchSession("codex", "thread", frame, vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    Socket.instances[0].snapshot(snapshot);
+    frame.mockClear();
+    for (let i = 0; i < 6; i += 1) {
+      await vi.advanceTimersByTimeAsync(15000);
+      Socket.instances[0].snapshot({ type: "ping" });
+    }
+    expect(frame).not.toHaveBeenCalled();
+    expect(Socket.instances.length).toBe(1);
+  });
+
+  it("replaces a live socket that has gone silent, and reads the transcript over HTTP meanwhile", async () => {
+    const frame = vi.fn(), link = vi.fn();
+    stop = watchSession("codex", "thread", frame, link);
+    await vi.advanceTimersByTimeAsync(0);
+    Socket.instances[0].snapshot(snapshot);
+    vi.mocked(api.latest).mockClear();
+    await vi.advanceTimersByTimeAsync(46000);
+    expect(api.latest).toHaveBeenCalled();
+    expect(link).toHaveBeenLastCalledWith("polling");
+    expect(Socket.instances.length).toBe(2);
+  });
+
+  it("after a send that brings no frame, reconnects so the sent message shows", async () => {
+    const frame = vi.fn();
+    stop = watchSession("codex", "thread", frame, vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    Socket.instances[0].snapshot(snapshot);
+    vi.mocked(api.latest).mockClear();
+    stop.check?.();
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(api.latest).toHaveBeenCalled();
+    expect(Socket.instances.length).toBe(2);
+  });
+
+  it("leaves a socket alone when a frame follows the send", async () => {
+    const frame = vi.fn();
+    stop = watchSession("codex", "thread", frame, vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    Socket.instances[0].snapshot(snapshot);
+    stop.check?.();
+    await vi.advanceTimersByTimeAsync(1000);
+    Socket.instances[0].snapshot({ ...snapshot, total: 1 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(Socket.instances.length).toBe(1);
   });
 });

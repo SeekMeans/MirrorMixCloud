@@ -43,6 +43,9 @@ const distDir = path.resolve("dist");
 
 /** How many messages one page carries. The browser never holds a whole transcript unless it asks for it page by page. */
 export const PAGE_SIZE = 60;
+/** How often /api/live says it is still there; client/src/sessionFeed.ts reconnects after a few missed ones. */
+const LIVE_PING_MS = 15_000;
+const LIVE_PING = JSON.stringify({ type: "ping" });
 const MAX_PAGE_SIZE = 200;
 
 export interface SessionWindow extends SessionView {
@@ -1224,7 +1227,16 @@ export function createApp(
           sent = messages;
           sentMeta = nextMeta;
         });
-        client.on("close", () => stop());
+        // A phone that sleeps, changes network or loses the tunnel can leave this socket half-open: the page still
+        // thinks it is live and stops polling, but nothing arrives, so a message just sent never shows until the
+        // session is opened again. A small frame every so often lets the page notice the silence and reconnect.
+        const heartbeat = setInterval(() => {
+          if (client.readyState === client.OPEN) client.send(LIVE_PING);
+        }, LIVE_PING_MS);
+        client.on("close", () => {
+          clearInterval(heartbeat);
+          stop();
+        });
         return;
       }
       supervisor.connectTerminal(tool, id, {

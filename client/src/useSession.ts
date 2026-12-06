@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type SessionStatus, type SessionWindow, type ToolId, type ToolPrompt, type TranscriptMessage } from "./api";
-import { watchSession, type FeedLink } from "./sessionFeed";
+import { watchSession, type FeedLink, type SessionWatch } from "./sessionFeed";
 
 /** Messages fetched per request, both for the first screen and for each step back in history. */
 export const PAGE = 60;
@@ -123,6 +123,8 @@ export interface SessionHandle {
   close(): Promise<void>;
   loadOlder(): void;
   trim(): void;
+  /** After a send: if the live feed stays quiet, reconnect and read the transcript again, so the message shows. */
+  checkLive(): void;
 }
 
 export function useSession(): SessionHandle {
@@ -131,6 +133,7 @@ export function useSession(): SessionHandle {
   const latest = useRef("");
   const stateRef = useRef<SessionState | null>(null);
   const atBottom = useRef(true);
+  const watch = useRef<SessionWatch | null>(null);
   stateRef.current = state;
 
   /** Applies a change only if it belongs to the session on screen; late answers for an earlier one are dropped. */
@@ -157,8 +160,10 @@ export function useSession(): SessionHandle {
       if (!options?.open) return;
       api.open(tool, id).then(
         (view) => update(key, (current) => {
-          // A live frame can report readiness before the older open response reaches the browser.
-          const alreadyReady = current.link === "live" && current.meta?.status === "running" && current.meta.sendEnabled;
+          // A live frame can report readiness before the older open response reaches the browser. Over the tunnel
+          // the two travel on different connections, so a live feed that already holds the transcript wins: laying the
+          // older open view over it would take back a message just sent, and later patches would not return it.
+          const alreadyReady = current.link === "live" && current.phase === "ready";
           const next = alreadyReady ? current : applyFrame(current, view, atBottom.current);
           return { ...next, opening: false };
         }),
@@ -178,11 +183,18 @@ export function useSession(): SessionHandle {
   useEffect(() => {
     if (!target) return;
     const key = keyOf(target.tool, target.id);
-    return watchSession(target.tool, target.id,
+    const watching = watchSession(target.tool, target.id,
       (frame) => update(key, (current) => applyFrame(current, frame, atBottom.current)),
       (link) => update(key, (current) => ({ ...current, link })),
     );
+    watch.current = watching;
+    return () => {
+      if (watch.current === watching) watch.current = null;
+      watching();
+    };
   }, [target, update]);
+
+  const checkLive = useCallback(() => watch.current?.check(), []);
 
   const close = useCallback(async () => {
     const current = stateRef.current;
@@ -222,5 +234,5 @@ export function useSession(): SessionHandle {
   }, [update]);
 
   const live = state && target && state.key === keyOf(target.tool, target.id) ? state : null;
-  return { target, state: live, atBottom, select, clear, close, loadOlder, trim };
+  return { target, state: live, atBottom, select, clear, close, loadOlder, trim, checkLive };
 }
