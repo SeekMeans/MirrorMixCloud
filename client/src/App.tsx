@@ -13,6 +13,7 @@ import { workspaceTerminalKey } from "../../src/shared/terminalScope";
 
 import { ModelChip } from "./ModelChip";
 import { PromptCard } from "./PromptCard";
+import { TerminalAskCard } from "./TerminalAskCard";
 import { FileBrowser } from "./FileBrowser";
 import { Composer, MessageList } from "./Conversation";
 import { BackIcon, ChatsIcon, EditIcon, FlowIcon, GearIcon, MenuIcon, PuzzleIcon, PushpinIcon, Spinner, TrashIcon, WorkbenchIcon } from "./icons";
@@ -87,7 +88,7 @@ function composerHint(state: SessionState | null): string {
   if (meta.inputPrompt) {
     // Codex hides the terminal-status banner; while a reply is on screen the box still needs a short hint.
     if (meta.tool === "codex" && turnOpen(state)) return tr("消息响应中…", "Replying…");
-    return tr("终端暂时不能接收", "Not accepting");
+    return tr("先在上方卡片里选择", "Choose on the card");
   }
   if (meta.attached !== "process" && turnOpen(state)) return tr("消息响应中…", "Replying…");
   if (meta.attached !== "process") return tr(`写到 ${toolName[meta.tool]} 同一会话`, `To ${toolName[meta.tool]} chat`);
@@ -995,12 +996,6 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               {meta?.queueError && (
                 <p className="banner is-warning">{tr("队列发送暂停。", "Queued delivery paused.")} {errorText(meta.queueError)}</p>
               )}
-              {meta?.inputPrompt && meta.tool !== "codex" && !meta.prompt && (
-                <div className="banner is-warning">
-                  <p>{tr("会话终端暂时无法接收消息。打开终端查看当前状态。", "The session terminal cannot accept messages right now. Open it to check its status.")}</p>
-                  <button type="button" onClick={() => { setCmdMode("terminal"); setCmdOpen(true); }}>{tr("打开会话终端", "Open the terminal")}</button>
-                </div>
-              )}
               {meta?.exitNote && meta.status !== "running" && !state?.opening && (
                 <p className="banner is-warning">{tr("进程启动后就退出了，它最后输出的是：", "The process exited right after starting. Its last output was: ")}{meta.exitNote}</p>
               )}
@@ -1008,6 +1003,17 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               <MessageList session={session} state={state ?? PLACEHOLDER} />
 
               {meta?.prompt && meta.prompt.id !== "codex-session-lock" && <PromptCard key={meta.prompt.id} tool={target.tool} sessionId={target.id} prompt={meta.prompt} />}
+              {/* What the terminal asks in a form the page cannot read as a menu: answered with keys, just above the box. */}
+              {meta?.inputPrompt && meta.tool !== "codex" && !meta.prompt && (
+                <TerminalAskCard
+                  key={`${target.tool}:${target.id}`}
+                  tool={target.tool}
+                  sessionId={target.id}
+                  screen={meta.inputPrompt}
+                  mobile={mobile}
+                  onOpenTerminal={() => { setCmdMode("terminal"); setCmdOpen(true); }}
+                />
+              )}
 
               <ActionDock
                 tool={target.tool}

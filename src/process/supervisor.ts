@@ -9,10 +9,11 @@ import { indexSessions, listClaudeSessionFiles, listCodexSessionFiles, readCatal
 import { readSchedules } from "../schedule/readSchedules";
 import type { LaunchRequest, ParsedSession, ScheduleJob, SessionStatus, ToolBins, ToolId, ToolPrompt, TranscriptMessage } from "../shared/types";
 import { readScreenPrompt, screenAnswerKeys } from "../transcript/screenPrompt";
+import { TERMINAL_KEYS, type TerminalKey } from "../shared/terminalKeys";
 import { settleBeforeProcess } from "../transcript/claude";
 import { createScreenMirror, type ScreenMirror } from "../transcript/mirror";
 import { asksForCodexUpdate, asksForLogin, asksForTrust, screenBusy, trustKeys } from "../transcript/screen";
-import { AUTO_COMPACT_CHECK_MS, AUTO_COMPACT_NOTE, autoCompactDue, inputBoxEmpty, isAutoCompactCommand } from "./autoCompact";
+import { AUTO_COMPACT_NOTE, compactBeforeSendDue, compactionOver, inputBoxEmpty, isAutoCompactCommand } from "./autoCompact";
 import { isOccupied, type ProcessInfo } from "./occupancy";
 import { desktopAppPids } from "../settings/toolSettings";
 import type { DeepseekRun, DeepseekRunResult } from "./deepseekAgent";
@@ -156,6 +157,8 @@ interface Runtime {
   cliBusySince?: string;
   /** The last reply after which MirrorMixCloud compacted this session on its own (see autoCompact.ts). */
   autoCompactFor?: string;
+  /** When MirrorMixCloud sent the `/compact` that the messages in `webFollowUps` are waiting on. */
+  compactingSince?: number;
   filePath?: string;
   buffer: string;
   mirror: ScreenMirror;
@@ -402,6 +405,8 @@ export interface Supervisor {
   answer(tool: ToolId, id: string, choice: "trust" | "cancel"): SessionView;
   /** Answers what the tool is asking (`SessionView.prompt`) with one of its options; refused once the question changed. */
   answerPrompt(tool: ToolId, id: string, promptId: string, optionId: string): Promise<SessionView>;
+  /** One menu key into the session's own terminal, for a question the page cannot show as a menu. */
+  pressKey(tool: ToolId, id: string, key: TerminalKey): void;
   /** "trash": its files went to the Recycle Bin. "hidden": an app keeps it, so it only left this list. */
   remove(tool: ToolId, id: string): Promise<{ removed: "trash" | "hidden" }>;
   /** Names a session on the page only (the tool's own title is left alone); an empty name goes back to the tool's. */
@@ -614,6 +619,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       cliReplying ? undefined : running,
       cliReplying || (runtime.pendingTurn && !runtime.codexSending)
         ? (runtime.echoAt ?? new Date().toISOString())
+        // A message held for a compaction shows as under way, so the page does not look stuck meanwhile.
+        : runtime.compactingSince !== undefined ? new Date(runtime.compactingSince).toISOString()
         : cliBusy && !running && !compactingQuietly ? runtime.cliBusySince : undefined,
     );
     const withQueue = shown;
@@ -1128,6 +1135,16 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     return viewOf(runtime);
   };
 
+  /**
+   * One menu key into the session's own terminal, for a question the page cannot read as a menu (several questions in
+   * tabs, ticks to set). Only the keys in TERMINAL_KEYS: nothing that types text or leaves the tool.
+   */
+  const pressKey = (tool: ToolId, id: string, key: TerminalKey) => {
+    const runtime = runtimes.get(keyOf(tool, id));
+    if (!runtime?.pty || runtime.status !== "running") throw new ApiError(404, "unknown_session");
+    runtime.pty.write(TERMINAL_KEYS[key]);
+  };
+
   const close = (tool: ToolId, id: string): SessionView => {
     const runtime = runtimeFor(tool, id);
     if (!runtime) throw new ApiError(404, "unknown_session");
@@ -1162,6 +1179,10 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         return;
       }
       if (runtime.sendingWebFollowUp || runtime.codexPtySending || runtime.codexSending) return;
+      if (runtime.compactingSince !== undefined) {
+        if (!compactionFinished(runtime)) return;
+        runtime.compactingSince = undefined;
+      }
       const view = viewOf(runtime);
       if (view.messages.some((message) => message.role === "turn" && !message.endedAt)) return;
       const codexLock = tool === "codex" && view.prompt?.id === "codex-session-lock";
@@ -1188,8 +1209,12 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     let runtime = runtimeFor(tool, id);
     if (runtime?.status === "running" && (tool === "claude" || tool === "codex")) {
       const turnActive = viewOf(runtime).messages.some((message) => message.role === "turn" && !message.endedAt);
-      const replying = runtime.sendingWebFollowUp || runtime.codexPtySending || runtime.codexSending || turnActive;
-      if (!fromQueue && (replying || runtime.webFollowUps?.length)) {
+      const replying = runtime.sendingWebFollowUp || runtime.codexPtySending || runtime.codexSending || turnActive ||
+        runtime.compactingSince !== undefined;
+      // A long context is compacted first; the message waits in the queue and goes once that is over.
+      const compacting = !replying && compactBeforeSend(runtime);
+      if (compacting && fromQueue) throw new ApiError(409, "not_idle");
+      if (!fromQueue && (replying || compacting || runtime.webFollowUps?.length)) {
         if (tool === "claude" && runtime.pty && !runtime.mirror.allowsInput()) throw new ApiError(409, "not_idle");
         (runtime.webFollowUps ??= []).push({ text, replaceDraft: sendOptions.replaceDraft });
         runtime.webFollowUpError = undefined;
@@ -2150,35 +2175,39 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   const dayStats = (at: number) => dayStatsBy(at, () => "all").all ?? countToday({}, Math.min(Date.now(), startOfToday(at) + 24 * 3_600_000 - 1));
 
   /**
-   * Long Claude sessions MirrorMixCloud runs are compacted shortly before their prompt cache expires, while nobody
-   * is using them, so the next message does not resend the whole context (see autoCompact.ts).
+   * Before a message goes into a Claude session MirrorMixCloud runs, a context of 200k tokens or more is compacted
+   * first, so the message does not resend all of it (see autoCompact.ts). True when `/compact` was just sent; the
+   * caller then keeps the message in `webFollowUps` until `compactionFinished`.
    */
-  const compactIdle = () => {
-    const now = Date.now();
-    for (const runtime of runtimes.values()) {
-      if (runtime.tool !== "claude" || !runtime.pty || runtime.status !== "running" || runtime.inbox || !runtime.filePath) continue;
-      const stored = currentRound(runtime, readSession("claude", runtime.filePath));
-      if (!stored) continue;
-      const lines = runtime.mirror.lines();
-      const idleScreen = runtime.mirror.allowsInput() && !screenBusy(lines) && !readScreenPrompt(lines) && !asksForTrust(lines) && inputBoxEmpty(lines);
-      const quiet = !runtime.echo && !runtime.pendingTurn && !runtime.webFollowUps?.length && !runtime.queued?.length &&
-        !runtime.binding && !runtime.sendingWebFollowUp;
-      const state = { contextTokens: stored.contextTokens, lastReplyAt: stored.lastReplyAt, turnComplete: stored.turnComplete, idleScreen, quiet, doneFor: runtime.autoCompactFor };
-      if (!autoCompactDue(state, now)) continue;
-      runtime.autoCompactFor = stored.lastReplyAt;
-      const terminal = runtime.pty;
-      terminal.write(`/compact ${AUTO_COMPACT_NOTE}`);
-      // Enter on its own, once the line is in: typed with the text, it can be taken as part of a paste.
-      const enter = setTimeout(() => {
-        timers.delete(enter);
-        if (runtime.pty === terminal) terminal.write("\r");
-      }, 500);
-      timers.add(enter);
-    }
+  const compactBeforeSend = (runtime: Runtime): boolean => {
+    if (runtime.tool !== "claude" || !runtime.pty || runtime.status !== "running" || runtime.inbox || !runtime.filePath) return false;
+    const stored = currentRound(runtime, readSession("claude", runtime.filePath));
+    if (!stored) return false;
+    const lines = runtime.mirror.lines();
+    const idleScreen = runtime.mirror.allowsInput() && !screenBusy(lines) && !readScreenPrompt(lines) && !asksForTrust(lines) && inputBoxEmpty(lines);
+    const quiet = !runtime.echo && !runtime.pendingTurn && !runtime.binding;
+    const state = { contextTokens: stored.contextTokens, lastReplyAt: stored.lastReplyAt, turnComplete: stored.turnComplete, idleScreen, quiet, doneFor: runtime.autoCompactFor };
+    if (!compactBeforeSendDue(state)) return false;
+    runtime.autoCompactFor = stored.lastReplyAt;
+    runtime.compactingSince = Date.now();
+    const terminal = runtime.pty;
+    terminal.write(`/compact ${AUTO_COMPACT_NOTE}`);
+    // Enter on its own, once the line is in: typed with the text, it can be taken as part of a paste.
+    const enter = setTimeout(() => {
+      timers.delete(enter);
+      if (runtime.pty === terminal) terminal.write("\r");
+    }, 500);
+    timers.add(enter);
+    return true;
   };
-  const compactTimer = setInterval(compactIdle, AUTO_COMPACT_CHECK_MS);
-  compactTimer.unref();
-  timers.add(compactTimer);
+
+  /** The compaction the waiting messages are held for is over: its summary is in, or it gave up, or took too long. */
+  const compactionFinished = (runtime: Runtime): boolean => {
+    if (runtime.compactingSince === undefined) return true;
+    if (!runtime.pty) return true;
+    const stored = runtime.filePath ? currentRound(runtime, readSession("claude", runtime.filePath)) : null;
+    return compactionOver({ startedAt: runtime.compactingSince, busy: screenBusy(runtime.mirror.lines()), contextTokens: stored?.contextTokens });
+  };
 
   return {
     remove,
@@ -2207,6 +2236,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     interrupt,
     answer,
     answerPrompt,
+    pressKey,
     connectTerminal,
     subscribe,
     dispose() {

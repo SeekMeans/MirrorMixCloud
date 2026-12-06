@@ -1,27 +1,27 @@
 /**
- * Compacting a long Claude session while the person is away, so coming back costs little.
+ * Compacting a long Claude session before the next message goes in, so the message does not carry the whole context.
  *
- * Claude Code keeps a conversation's context in the API's prompt cache for an hour. Past that, the next message sends
- * the whole context again: for a 700k-token session that is about a seventh of the 5-hour limit, and long enough to
- * outlast Claude Code's own wait so the reply fails ("No response from API"). Claude Code can compact idle sessions
- * itself ("idleCompaction"), but it did not on the sessions MirrorMixCloud runs, so MirrorMixCloud does it shortly
- * before the hour is up, while the cache still makes the compaction cheap. By the owner's decision (2026-12-06) this
- * happens without telling the person: the command and its round are hidden from the page.
+ * Claude Code compacts on its own only when the context is close to filling the model's window, which on a
+ * million-token window is far too late: every message of a 700k-token session resends all of it, and once the hour-long
+ * prompt cache has expired that costs about a seventh of the 5-hour limit and can outlast Claude Code's own wait
+ * ("No response from API"). By the owner's decision (2026-12-06) MirrorMixCloud checks the context each time the page
+ * sends a message: at 200k tokens or more it first sends `/compact`, keeps the message waiting in its queue, and types
+ * it once the compaction is over. The person is not told: the command and its round are hidden from the page.
  */
 
-/** A context smaller than this is cheap enough to resume; it is Claude Code's own threshold for idle compaction. */
+/** A context smaller than this is cheap enough to send to; it is Claude Code's own threshold for idle compaction. */
 export const AUTO_COMPACT_MIN_TOKENS = 200_000;
-/** Quiet this long since the last reply, the person has most likely stepped away. */
-export const AUTO_COMPACT_AFTER_MS = 50 * 60_000;
-/** After this the hour-long cache may be gone, and compacting would cost what resuming costs. */
-export const AUTO_COMPACT_BEFORE_MS = 58 * 60_000;
-/** How often the sessions are looked at. */
-export const AUTO_COMPACT_CHECK_MS = 60_000;
+/** A compaction that has not started its spinner by now did not start, or ended at once: the message goes anyway. */
+export const AUTO_COMPACT_SETTLE_MS = 20_000;
+/** However long a compaction looks busy, the waiting message goes after this. */
+export const AUTO_COMPACT_MAX_MS = 15 * 60_000;
 /**
  * Sent as `/compact`'s instructions. Claude Code keeps them in the transcript, which is how the page tells this
  * compaction from one the person asked for, across restarts too.
  */
-export const AUTO_COMPACT_NOTE = "（MirrorMixCloud 闲置自动压缩）保留未完成的任务、做过的决定、改过的文件和下一步。";
+export const AUTO_COMPACT_NOTE = "（MirrorMixCloud 自动压缩）保留未完成的任务、做过的决定、改过的文件和下一步。";
+/** This note and the one compactions sent before 2026-12-06 evening carried ("闲置自动压缩"). */
+const NOTE_MARK = /（MirrorMixCloud (?:闲置)?自动压缩）/;
 
 export interface AutoCompactState {
   /** The context the last reply was given, in tokens. */
@@ -31,18 +31,27 @@ export interface AutoCompactState {
   turnComplete: boolean;
   /** The terminal is at its empty input box: no round, no question, no draft typed in it. */
   idleScreen: boolean;
-  /** Nothing MirrorMixCloud is about to send or waiting to see arrive. */
+  /** Nothing MirrorMixCloud is waiting to see arrive. */
   quiet: boolean;
-  /** The last reply a compaction was already sent after. */
+  /** The last reply a compaction was already sent after: one try per reply, so a failed one does not repeat. */
   doneFor?: string;
 }
 
-export function autoCompactDue(state: AutoCompactState, now = Date.now()): boolean {
+/** Whether the message about to be sent should wait for a compaction first. */
+export function compactBeforeSendDue(state: AutoCompactState): boolean {
   if (!state.turnComplete || !state.idleScreen || !state.quiet) return false;
   if ((state.contextTokens ?? 0) < AUTO_COMPACT_MIN_TOKENS || !state.lastReplyAt) return false;
-  if (state.doneFor === state.lastReplyAt) return false;
-  const quietFor = now - Date.parse(state.lastReplyAt);
-  return Number.isFinite(quietFor) && quietFor >= AUTO_COMPACT_AFTER_MS && quietFor < AUTO_COMPACT_BEFORE_MS;
+  return state.doneFor !== state.lastReplyAt;
+}
+
+/** Whether the compaction started `startedAt` is over, so the waiting message can go. */
+export function compactionOver(state: { startedAt: number; busy: boolean; contextTokens?: number }, now = Date.now()): boolean {
+  const elapsed = now - state.startedAt;
+  if (elapsed >= AUTO_COMPACT_MAX_MS) return true;
+  if (state.busy) return false;
+  // The transcript's compact summary sets the context back to nothing until the next reply.
+  if ((state.contextTokens ?? 0) < AUTO_COMPACT_MIN_TOKENS) return true;
+  return elapsed >= AUTO_COMPACT_SETTLE_MS;
 }
 
 /** The lowest "❯" row is Claude Code's input box (earlier ones are messages above it); empty, nobody is typing there. */
@@ -57,5 +66,5 @@ export function inputBoxEmpty(lines: string[]): boolean {
 
 /** The `/compact` record this module sent, as the transcript stores it. */
 export function isAutoCompactCommand(text: string | undefined): boolean {
-  return Boolean(text && /<command-name>\/compact<\/command-name>/.test(text) && text.includes(AUTO_COMPACT_NOTE));
+  return Boolean(text && /<command-name>\/compact<\/command-name>/.test(text) && NOTE_MARK.test(text));
 }

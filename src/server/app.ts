@@ -32,6 +32,7 @@ import type { Catalog } from "../catalog/readCatalog";
 import { countToday } from "../catalog/todayStats";
 import { cleanSessionName } from "../settings/sessionNames";
 import { cleanFolderName } from "../shared/sessionFolder";
+import { isTerminalKey } from "../shared/terminalKeys";
 
 function asTool(value: unknown): ToolId | null {
   return value === "claude" || value === "codex" || value === "cursor" || value === "deepseek" ? value : null;
@@ -1063,6 +1064,15 @@ export function createApp(
         }
         scopeSession(member, tool, body.id);
         return sendJson(response, 200, windowOf(await supervisor.answerPrompt(tool, body.id, body.promptId, body.optionId)));
+      }
+      // One menu key into the session's terminal, for a question the page cannot show as a menu.
+      if (request.method === "POST" && url.pathname === "/api/sessions/key") {
+        const body = await readJson<{ tool: string; id: string; key?: unknown }>(request);
+        const tool = asTool(body.tool);
+        if (!tool || typeof body.id !== "string" || !isTerminalKey(body.key)) return sendJson(response, 400, { error: "bad_request" });
+        scopeSession(member, tool, body.id);
+        supervisor.pressKey(tool, body.id, body.key);
+        return sendJson(response, 200, { ok: true });
       }
       if (request.method === "POST" && url.pathname === "/api/sessions/send") {
         const body = await readJson<{ tool: string; id: string; text: string; replaceDraft?: unknown }>(request);

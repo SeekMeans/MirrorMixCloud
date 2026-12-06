@@ -367,6 +367,8 @@ export interface TerminalInfo {
 }
 export type { ProjectService, ServiceView, ServiceList, ServiceAction } from "../../src/shared/projectServices";
 import type { ProjectService, ServiceList, ServiceAction } from "../../src/shared/projectServices";
+export type { TerminalKey } from "../../src/shared/terminalKeys";
+import type { TerminalKey } from "../../src/shared/terminalKeys";
 export type { TerminalProject } from "../../src/shared/terminalScope";
 import type { TerminalProject } from "../../src/shared/terminalScope";
 export interface TerminalList { project: TerminalProject; terminals: TerminalInfo[] }
@@ -591,6 +593,9 @@ export const api = {
   /** Answers what the tool asked (`SessionWindow.prompt`) with one of its options. */
   answerPrompt: (tool: ToolId, id: string, promptId: string, optionId: string) =>
     request<SessionWindow>("/api/sessions/prompt", { method: "POST", body: JSON.stringify({ tool, id, promptId, optionId }) }),
+  /** One key into the session's own terminal, for a question the page cannot show as a menu. */
+  pressKey: (tool: ToolId, id: string, key: TerminalKey) =>
+    request<{ ok: true }>("/api/sessions/key", { method: "POST", body: JSON.stringify({ tool, id, key }) }),
   /** Stops the reply under way: Esc in MirrorMixCloud's own terminal, the Stop button in the desktop app. */
   interrupt: (tool: ToolId, id: string) =>
     request<{ ok: true }>("/api/sessions/interrupt", { method: "POST", body: JSON.stringify({ tool, id }) }),

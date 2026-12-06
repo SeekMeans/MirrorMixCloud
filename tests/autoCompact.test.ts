@@ -1,20 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  AUTO_COMPACT_MAX_MS,
   AUTO_COMPACT_NOTE,
-  autoCompactDue,
+  compactBeforeSendDue,
+  compactionOver,
   inputBoxEmpty,
   isAutoCompactCommand,
 } from "../src/process/autoCompact";
 import { parseClaudeJsonl } from "../src/transcript/claude";
 
-const NOW = Date.parse("2026-12-06T12:00:00Z");
-const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
-const due = (change: Partial<Parameters<typeof autoCompactDue>[0]> = {}) =>
-  autoCompactDue({ contextTokens: 400_000, lastReplyAt: minutesAgo(52), turnComplete: true, idleScreen: true, quiet: true, ...change }, NOW);
+const due = (change: Partial<Parameters<typeof compactBeforeSendDue>[0]> = {}) =>
+  compactBeforeSendDue({ contextTokens: 400_000, lastReplyAt: "2026-12-06T11:00:00Z", turnComplete: true, idleScreen: true, quiet: true, ...change });
 
-describe("compacting a long session while its owner is away", () => {
-  it("is due for a long context, quiet for most of the cache's hour", () => {
+describe("compacting a long session before the next message goes in", () => {
+  it("is due for a context of 200k tokens or more, however recent the last reply", () => {
     expect(due()).toBe(true);
+    expect(due({ contextTokens: 200_000 })).toBe(true);
   });
 
   it("waits for a context worth compacting", () => {
@@ -22,20 +23,26 @@ describe("compacting a long session while its owner is away", () => {
     expect(due({ contextTokens: undefined })).toBe(false);
   });
 
-  it("only runs between 50 minutes and the cache running out", () => {
-    expect(due({ lastReplyAt: minutesAgo(30) })).toBe(false);
-    // Past the hour the cache is gone: compacting then costs what resuming costs.
-    expect(due({ lastReplyAt: minutesAgo(70) })).toBe(false);
-  });
-
-  it("never interrupts a round, a question, a draft or a queued message", () => {
+  it("never interrupts a round, a question, a draft or a message in flight", () => {
     expect(due({ turnComplete: false })).toBe(false);
     expect(due({ idleScreen: false })).toBe(false);
     expect(due({ quiet: false })).toBe(false);
   });
 
-  it("runs once per quiet spell", () => {
-    expect(due({ doneFor: minutesAgo(52) })).toBe(false);
+  it("tries once per reply, so a failed compaction does not hold every message", () => {
+    expect(due({ doneFor: "2026-12-06T11:00:00Z" })).toBe(false);
+  });
+
+  it("lets the waiting message go once the compaction is over", () => {
+    const startedAt = 1_000_000;
+    expect(compactionOver({ startedAt, busy: true, contextTokens: 400_000 }, startedAt + 60_000)).toBe(false);
+    // The summary is in: the context is small again.
+    expect(compactionOver({ startedAt, busy: false, contextTokens: 0 }, startedAt + 60_000)).toBe(true);
+    // Not started yet, a moment after it was typed.
+    expect(compactionOver({ startedAt, busy: false, contextTokens: 400_000 }, startedAt + 2_000)).toBe(false);
+    // Never started, or failed: the message goes anyway.
+    expect(compactionOver({ startedAt, busy: false, contextTokens: 400_000 }, startedAt + 30_000)).toBe(true);
+    expect(compactionOver({ startedAt, busy: true, contextTokens: 400_000 }, startedAt + AUTO_COMPACT_MAX_MS)).toBe(true);
   });
 });
 
@@ -57,6 +64,8 @@ describe("the compaction MirrorMixCloud sends", () => {
   it("is told apart from one the person typed", () => {
     expect(isAutoCompactCommand(command)).toBe(true);
     expect(isAutoCompactCommand("<command-name>/compact</command-name>\n<command-args></command-args>")).toBe(false);
+    // The note compactions carried before this change still counts.
+    expect(isAutoCompactCommand("<command-name>/compact</command-name>\n<command-args>（MirrorMixCloud 闲置自动压缩）保留</command-args>")).toBe(true);
   });
 
   it("leaves the parser with the size of the context and when the last reply came", () => {
