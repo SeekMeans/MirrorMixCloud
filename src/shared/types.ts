@@ -111,6 +111,11 @@ export interface ParsedSession {
   contextTokens?: number;
   /** Claude Code: when the last reply was written. Long quiet sessions are compacted before their cache expires. */
   lastReplyAt?: string;
+  /**
+   * Claude Code: when it closed a round it found cut off on resuming the session (its own "No response requested.",
+   * model "<synthetic>"), if nothing has been said since. MirrorMixCloud then asks it to carry on.
+   */
+  cutOffAt?: string;
 }
 
 export interface SessionSummary {

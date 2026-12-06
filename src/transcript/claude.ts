@@ -160,6 +160,13 @@ function switchedModel(text: string): string {
 }
 
 /** What Claude Code writes in place of a reply when the person stops a round ("...by user" or "...for tool use"). */
+/** The reply Claude Code writes itself to close a round it finds cut off when the session is resumed. */
+function isResumeFiller(message: { model?: unknown; content?: unknown } | undefined): boolean {
+  if (message?.model !== "<synthetic>") return false;
+  const text = blocksOf(message.content).map((block) => (block.type === "text" && typeof block.text === "string" ? block.text : "")).join("");
+  return (typeof message.content === "string" ? message.content : text).trim() === "No response requested.";
+}
+
 function isInterruptMarker(text: string): boolean {
   return /^\[Request interrupted by user[^\]]*\]$/.test(text.trim());
 }
@@ -220,6 +227,7 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
   /** The context the last reply was given (input, cache reads and writes), and when that reply came. */
   let contextTokens: number | undefined;
   let lastReplyAt = "";
+  let cutOffAt = "";
   let sawHuman = false;
   let index = 0;
   let stream = "";
@@ -319,6 +327,7 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
         messages.push({ id: `c-${index++}`, role: "user", text: extracted.text });
         last = "human";
         sawHuman = true;
+        cutOffAt = "";
       } else if (extracted.toolOnly) {
         last = "tool_only";
       }
@@ -334,6 +343,16 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
     if (record.type === "assistant" && !sidechain) {
       stream = "";
       if (timestamp) lastActivity = timestamp;
+      // Resuming a session whose last round was cut off (its process killed mid-round), Claude Code closes that round
+      // with a reply of its own. Nobody wrote it and it says nothing; the round is over, and it was not finished.
+      if (isResumeFiller(message)) {
+        if (round && timestamp) round.endedAt = timestamp;
+        closeRound();
+        last = "assistant_text";
+        cutOffAt = timestamp || cutOffAt;
+        continue;
+      }
+      cutOffAt = "";
       const usage = (message as { usage?: Record<string, unknown> } | undefined)?.usage;
       if (usage && typeof usage.input_tokens === "number") {
         const count = (key: string) => (typeof usage[key] === "number" ? (usage[key] as number) : 0);
@@ -436,5 +455,6 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
     ...(model ? { model } : {}),
     ...(contextTokens !== undefined ? { contextTokens } : {}),
     ...(lastReplyAt ? { lastReplyAt } : {}),
+    ...(cutOffAt ? { cutOffAt } : {}),
   };
 }

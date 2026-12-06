@@ -159,6 +159,8 @@ interface Runtime {
   autoCompactFor?: string;
   /** When MirrorMixCloud sent the `/compact` that the messages in `webFollowUps` are waiting on. */
   compactingSince?: number;
+  /** The cut-off round (ParsedSession.cutOffAt) MirrorMixCloud already asked this session to carry on. */
+  continuedFor?: string;
   filePath?: string;
   buffer: string;
   mirror: ScreenMirror;
@@ -372,6 +374,12 @@ const CREATE_QUIET_MS = 1_500;
 const FOLLOW_NEW_MS = 6 * 3_600_000;
 /** How long a sent message may stay unseen in the transcript before a finished transcript is believed instead. */
 const ECHO_GRACE_MS = 15_000;
+/** What MirrorMixCloud says to a Claude session whose round its own restart cut off. Shown on the page as sent. */
+export const AUTO_CONTINUE_TEXT = "（MirrorMixCloud 自动继续）上一轮被服务重启打断了，请接着把没做完的做完。";
+/** A resumed session is asked to carry on only this soon after it was started again. */
+const CUT_OFF_WINDOW_MS = 10 * 60_000;
+/** The resume's own closing reply may carry a time a little before the process start was noted. */
+const CUT_OFF_SLACK_MS = 5_000;
 /** A fresh Codex process can need extra time to start and write its first user message. */
 const CODEX_STARTUP_RECEIPT_MS = 45_000;
 /** How long output may settle before the screen is checked for Claude Code's login menu. */
@@ -2208,6 +2216,35 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     const stored = runtime.filePath ? currentRound(runtime, readSession("claude", runtime.filePath)) : null;
     return compactionOver({ startedAt: runtime.compactingSince, busy: screenBusy(runtime.mirror.lines()), contextTokens: stored?.contextTokens });
   };
+
+  /**
+   * A round cut off because its process was killed (MirrorMixCloud's own server restarting kills every terminal it
+   * started) is closed by Claude Code with an empty reply when the session is resumed, and the work just stops. By the
+   * owner's decision (2026-12-06) MirrorMixCloud then asks it to carry on, once, as soon as the resumed session can
+   * take a message. Only a cut-off this very process wrote counts: one left in the transcript from an earlier day is
+   * the person's to pick up.
+   */
+  const continueCutOff = () => {
+    const now = Date.now();
+    for (const runtime of runtimes.values()) {
+      if (runtime.tool !== "claude" || !runtime.pty || runtime.status !== "running" || runtime.inbox || !runtime.filePath || !runtime.ptyStartedAt) continue;
+      if (now - runtime.ptyStartedAt > CUT_OFF_WINDOW_MS) continue;
+      if (runtime.echo || runtime.pendingTurn || runtime.webFollowUps?.length || runtime.sendingWebFollowUp || runtime.compactingSince !== undefined) continue;
+      const stored = readSession("claude", runtime.filePath);
+      const cutOffAt = stored?.cutOffAt;
+      if (!cutOffAt || runtime.continuedFor === cutOffAt) continue;
+      if (Date.parse(cutOffAt) < runtime.ptyStartedAt - CUT_OFF_SLACK_MS) continue;
+      if (!viewOf(runtime).sendEnabled) continue;
+      runtime.continuedFor = cutOffAt;
+      const { tool, id } = runtime;
+      void send(tool, id, AUTO_CONTINUE_TEXT).catch((error: unknown) => {
+        console.warn(`[claude] ${id} could not be asked to carry on: ${error instanceof Error ? error.message : "failed"}`);
+      });
+    }
+  };
+  const continueTimer = setInterval(continueCutOff, Math.min(pollMs, 2_000));
+  continueTimer.unref();
+  timers.add(continueTimer);
 
   return {
     remove,
