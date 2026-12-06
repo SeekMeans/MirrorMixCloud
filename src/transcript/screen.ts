@@ -20,11 +20,19 @@ export function screenAllowsInput(lines: string[]): boolean {
  * Claude Code is in the middle of a round: its spinner line ("✻ Actioning… (5m · esc to interrupt)") or the status
  * row's "· esc to interrupt" sits just above the input box. Only the bottom rows are looked at, so the same words
  * quoted in the conversation higher up the screen do not count.
+ *
+ * Newer versions (seen 2026-12-06 while compacting) print the spinner bare ("* Compacting conversation… (35s)") and
+ * move the hint into the footer under the input box ("⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt"),
+ * which shows it only while something runs. Missing that let queued messages go in mid-compaction.
  */
+const BUSY_HINT = /(?:…|\.\.\.)[^\n]*esc to interrupt|^\s*·\s*esc to interrupt|^\s*⏵⏵.*·\s*esc to interrupt/i;
+/** The spinner row itself: one glyph, a word or two ending in "…", then the running time in brackets. */
+const SPINNER_ROW = /^\s*[*·✢✳✶✻✽]\s+\S[^\n]*…\s*\(\d+[ms]/;
+
 export function screenBusy(lines: string[]): boolean {
   let end = lines.length;
   while (end > 0 && !lines[end - 1]?.trim()) end -= 1;
-  return lines.slice(Math.max(0, end - 10), end).some((line) => /(?:…|\.\.\.)[^\n]*esc to interrupt|^\s*·\s*esc to interrupt/i.test(line));
+  return lines.slice(Math.max(0, end - 10), end).some((line) => BUSY_HINT.test(line) || SPINNER_ROW.test(line));
 }
 
 /** Claude Code started without a sign-in: its login menu, or a reply refused for want of one. */
