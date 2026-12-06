@@ -498,6 +498,7 @@ export function Composer({
   const field = useRef<HTMLTextAreaElement>(null);
   const [commands, setCommands] = useState<SlashCommand[] | null>(null);
   const asked = useRef(false);
+  const commandRequest = useRef(0);
   const [picked, setPicked] = useState(0);
   /** The text the menu was closed for with Esc, so it stays closed until the word changes. */
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -508,14 +509,24 @@ export function Composer({
   const menuOpen = Boolean(slash && loadCommands && enabled && dismissed !== draft);
   const matches = menuOpen && commands ? matchCommands(commands, slash![1]) : [];
 
+  // Read the list again each time the menu opens, so a skill or command installed while the page was open shows up
+  // without a reload. The last list stays on screen meanwhile, so the menu does not blink empty.
   useEffect(() => {
-    if (!menuOpen || asked.current || !loadCommands) return;
+    if (!menuOpen) {
+      asked.current = false;
+      return;
+    }
+    if (asked.current || !loadCommands) return;
     asked.current = true;
+    // loadCommands is a new function on every render of the page, so an effect cleanup would drop the answer;
+    // a numbered request keeps only the newest one instead.
+    const request = ++commandRequest.current;
     loadCommands()
-      .then(setCommands)
+      .then((next) => {
+        if (request === commandRequest.current) setCommands(next);
+      })
       .catch(() => {
-        asked.current = false;
-        setCommands([]);
+        if (request === commandRequest.current) setCommands((last) => last ?? []);
       });
   }, [menuOpen, loadCommands]);
 
