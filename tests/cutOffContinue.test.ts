@@ -6,13 +6,15 @@ import { AUTO_CONTINUE_TEXT, createSupervisor, type PtyLike } from "../src/proce
 import { parseClaudeJsonl } from "../src/transcript/claude";
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The session's folder: a temp folder once a test makes one. */
+let workDir = "C:/work";
 const user = (content: string, timestamp: string) =>
-  JSON.stringify({ type: "user", sessionId: "claude-thread", cwd: "C:\work", timestamp, message: { role: "user", content } });
+  JSON.stringify({ type: "user", sessionId: "claude-thread", cwd: workDir, timestamp, message: { role: "user", content } });
 const working = (timestamp: string) => JSON.stringify({
   type: "assistant",
   sessionId: "claude-thread",
   timestamp,
-  message: { id: "m1", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "改到一半" }], usage: { input_tokens: 10, cache_read_input_tokens: 250_000, output_tokens: 5 } },
+  message: { id: "m1", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "改到一半" }], usage: { input_tokens: 10, cache_read_input_tokens: 50_000, output_tokens: 5 } },
 });
 const filler = (timestamp: string) => JSON.stringify({
   type: "assistant",
@@ -26,7 +28,7 @@ describe("a round cut off by a restart", () => {
     const parsed = parseClaudeJsonl("s.jsonl", [user("改界面", "2026-12-06T12:00:00Z"), working("2026-12-06T12:01:00Z"), filler("2026-12-06T12:10:00Z")].join("\n"), "2026-12-06T12:10:00Z");
     expect(parsed?.cutOffAt).toBe("2026-12-06T12:10:00Z");
     expect(parsed?.turnComplete).toBe(true);
-    expect(parsed?.contextTokens).toBe(250_010);
+    expect(parsed?.contextTokens).toBe(50_010);
     expect(parsed?.messages.some((message) => message.text === "No response requested.")).toBe(false);
     // Said something since: nothing left to carry on.
     const later = parseClaudeJsonl("s.jsonl", [user("改界面", "2026-12-06T12:00:00Z"), filler("2026-12-06T12:10:00Z"), user("继续", "2026-12-06T12:11:00Z")].join("\n"), "2026-12-06T12:11:00Z");
@@ -38,7 +40,8 @@ describe("a round cut off by a restart", () => {
     const claudeProjectsDir = path.join(root, "projects");
     const file = path.join(claudeProjectsDir, "fixture", "claude-thread.jsonl");
     mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, [user("改界面", "2026-12-06T12:00:00Z").replace("C:\\work", root.replace(/\/g, "\\\\"))].join("\n") + "\n");
+    workDir = root;
+    writeFileSync(file, user("改界面", "2026-12-06T12:00:00Z") + "\n");
     const writes: string[] = [];
     let output: (data: string) => void = () => undefined;
     const pty: PtyLike = { pid: 5, write: (data) => void writes.push(data), resize() {}, kill() {}, onData: (callback) => void (output = callback), onExit() {} };
@@ -51,7 +54,7 @@ describe("a round cut off by a restart", () => {
     });
     supervisor.open("claude", "claude-thread");
     const startedAt = new Date().toISOString();
-    writeFileSync(file, lines(startedAt).map((line) => line.replace("C:\\work", root.replace(/\/g, "\\\\"))).join("\n") + "\n");
+    writeFileSync(file, lines(startedAt).join("\n") + "\n");
     output("\u001b[2J\u001b[H● 改到一半\r\n\r\n────\r\n❯ \r\n────\r\n");
     return { supervisor, writes };
   }

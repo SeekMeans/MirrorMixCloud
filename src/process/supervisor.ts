@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { countToday, startOfToday, type TodayStats } from "../catalog/todayStats";
 import { isCodexHistoryReference } from "../catalog/codexSqliteHistory";
-import { existsSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { cursorChatModel, readCursorQueue } from "../catalog/cursor";
 import type { ToolQuota } from "../catalog/quotas";
@@ -2224,22 +2224,50 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
    * take a message. Only a cut-off this very process wrote counts: one left in the transcript from an earlier day is
    * the person's to pick up.
    */
+  /** Why a cut-off round is still waiting to be carried on, written down once per change so a miss can be traced. */
+  const continueNotes = new Map<string, string>();
+  const noteContinue = (runtime: Runtime, note: string) => {
+    const key = keyOf(runtime.tool, runtime.id);
+    if (continueNotes.get(key) === note) return;
+    continueNotes.set(key, note);
+    if (!options.messageLogDir) return;
+    const screen = runtime.mirror.lines().filter((line) => line.trim()).slice(-8);
+    try {
+      appendFileSync(path.join(options.messageLogDir, "auto-continue.log"), JSON.stringify({ at: new Date().toISOString(), id: runtime.id, note, screen }) + "\n");
+    } catch {
+      /* a note that cannot be written changes nothing */
+    }
+  };
+
   const continueCutOff = () => {
     const now = Date.now();
     for (const runtime of runtimes.values()) {
-      if (runtime.tool !== "claude" || !runtime.pty || runtime.status !== "running" || runtime.inbox || !runtime.filePath || !runtime.ptyStartedAt) continue;
-      if (now - runtime.ptyStartedAt > CUT_OFF_WINDOW_MS) continue;
-      if (runtime.echo || runtime.pendingTurn || runtime.webFollowUps?.length || runtime.sendingWebFollowUp || runtime.compactingSince !== undefined) continue;
-      const stored = readSession("claude", runtime.filePath);
-      const cutOffAt = stored?.cutOffAt;
-      if (!cutOffAt || runtime.continuedFor === cutOffAt) continue;
-      if (Date.parse(cutOffAt) < runtime.ptyStartedAt - CUT_OFF_SLACK_MS) continue;
-      if (!viewOf(runtime).sendEnabled) continue;
-      runtime.continuedFor = cutOffAt;
-      const { tool, id } = runtime;
-      void send(tool, id, AUTO_CONTINUE_TEXT).catch((error: unknown) => {
-        console.warn(`[claude] ${id} could not be asked to carry on: ${error instanceof Error ? error.message : "failed"}`);
-      });
+      try {
+        if (runtime.tool !== "claude" || !runtime.pty || runtime.status !== "running" || runtime.inbox || !runtime.filePath || !runtime.ptyStartedAt) continue;
+        if (now - runtime.ptyStartedAt > CUT_OFF_WINDOW_MS) continue;
+        const stored = readSession("claude", runtime.filePath);
+        const cutOffAt = stored?.cutOffAt;
+        if (!cutOffAt || runtime.continuedFor === cutOffAt) continue;
+        if (Date.parse(cutOffAt) < runtime.ptyStartedAt - CUT_OFF_SLACK_MS) continue;
+        if (runtime.echo || runtime.pendingTurn || runtime.webFollowUps?.length || runtime.sendingWebFollowUp || runtime.compactingSince !== undefined) {
+          noteContinue(runtime, "busy");
+          continue;
+        }
+        if (!viewOf(runtime).sendEnabled) {
+          noteContinue(runtime, "not_ready");
+          continue;
+        }
+        runtime.continuedFor = cutOffAt;
+        noteContinue(runtime, "sent");
+        const { tool, id } = runtime;
+        const carryOn = () => send(tool, id, AUTO_CONTINUE_TEXT);
+        void (messageLog ? messageLog.send(tool, id, AUTO_CONTINUE_TEXT, "send", carryOn) : carryOn()).catch((error: unknown) => {
+          noteContinue(runtime, `failed: ${error instanceof Error ? error.message : "unknown"}`);
+        });
+      } catch (error) {
+        // One session that cannot be read must not keep the others from being looked at.
+        noteContinue(runtime, `error: ${error instanceof Error ? error.message : "unknown"}`);
+      }
     }
   };
   const continueTimer = setInterval(continueCutOff, Math.min(pollMs, 2_000));
