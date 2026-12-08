@@ -760,9 +760,10 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       cliReplying ? undefined : running,
       cliReplying || (runtime.pendingTurn && !runtime.codexSending)
         ? (runtime.echoAt ?? new Date().toISOString())
-        // A message held for a compaction shows as under way, so the page does not look stuck meanwhile.
-        : runtime.compactingSince !== undefined ? new Date(runtime.compactingSince).toISOString()
-        : cliBusy && !running && !compactingQuietly ? runtime.cliBusySince : undefined,
+        // A message held for a compaction shows as under way, so the page does not look stuck meanwhile. A compaction
+        // nobody is waiting on (the one run as a reply ends) stays out of sight, as its command and round do.
+        : runtime.compactingSince !== undefined && runtime.webFollowUps?.length ? new Date(runtime.compactingSince).toISOString()
+        : cliBusy && !running && !compactingQuietly && runtime.compactingSince === undefined ? runtime.cliBusySince : undefined,
     );
     const withQueue = shown;
     const turnComplete = (stored?.turnComplete ?? runtime.status !== "running") && !runtime.pendingTurn && !live.trim() && !cliBusy;
@@ -1408,7 +1409,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       // A long context is compacted first; the message waits in the queue and goes once that is over.
       // Never auto-compact right before the person's own `/compact` or `/clear`.
       const manualReset = /^\/(compact|clear)\b/i.test(text.trim());
-      const compacting = !replying && !manualReset && compactBeforeSend(runtime);
+      const compacting = !replying && !manualReset && startAutoCompact(runtime);
       if (compacting && fromQueue) throw new ApiError(409, "not_idle");
       if (!fromQueue && (replying || compacting || runtime.webFollowUps?.length)) {
         if (tool === "claude" && runtime.pty && !runtime.mirror.allowsInput()) throw new ApiError(409, "not_idle");
@@ -2481,11 +2482,11 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   const dayStats = (at: number) => dayStatsBy(at, () => "all").all ?? countToday({}, Math.min(Date.now(), startOfToday(at) + 24 * 3_600_000 - 1));
 
   /**
-   * Before a message goes into a Claude session MirrorMixCloud runs, a context of 200k tokens or more is compacted
-   * first, so the message does not resend all of it (see autoCompact.ts). True when `/compact` was just sent; the
-   * caller then keeps the message in `webFollowUps` until `compactionFinished`.
+   * Sends `/compact` to a Claude session MirrorMixCloud runs when its context is 400k tokens or more (see
+   * autoCompact.ts), once per reply. True when it was just sent; a message sent meanwhile waits in `webFollowUps`
+   * until `compactionFinished`. Called as each reply ends (`compactAfterReply`) and, as a fallback, before a message.
    */
-  const compactBeforeSend = (runtime: Runtime): boolean => {
+  const startAutoCompact = (runtime: Runtime): boolean => {
     if (runtime.tool !== "claude" || !runtime.pty || runtime.status !== "running" || runtime.inbox || !runtime.filePath) return false;
     followClaudeRollover(runtime, true);
     const stored = currentRound(runtime, readSession("claude", runtime.filePath));
@@ -2575,7 +2576,39 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       }
     }
   };
-  const continueTimer = setInterval(continueCutOff, Math.min(pollMs, 2_000));
+
+  /**
+   * By the owner's decision (2026-12-08) a long Claude session is compacted as soon as a reply ends, not when the next
+   * message is sent: the compaction then runs while the person reads, and their next message goes straight in instead
+   * of waiting behind it. Only a reply this very terminal gave counts, so opening an old long session just to read it
+   * sends nothing to the model.
+   */
+  const compactAfterReply = () => {
+    for (const runtime of runtimes.values()) {
+      try {
+        if (runtime.tool !== "claude" || !runtime.pty || runtime.status !== "running" || runtime.inbox || !runtime.filePath || !runtime.ptyStartedAt) continue;
+        if (runtime.compactingSince !== undefined) {
+          // Nobody may be viewing the session to clear this in viewOf, and while it stands no later reply is looked at.
+          if (compactionFinished(runtime)) {
+            runtime.compactingSince = undefined;
+            emit(runtime.tool, runtime.id);
+          }
+          continue;
+        }
+        if (runtime.webFollowUps?.length || runtime.sendingWebFollowUp) continue;
+        const replyAt = Date.parse(readSession("claude", runtime.filePath)?.lastReplyAt ?? "");
+        if (!(replyAt >= runtime.ptyStartedAt)) continue;
+        if (startAutoCompact(runtime)) emit(runtime.tool, runtime.id);
+      } catch {
+        // One session that cannot be read must not keep the others from being looked at.
+      }
+    }
+  };
+
+  const continueTimer = setInterval(() => {
+    continueCutOff();
+    compactAfterReply();
+  }, Math.min(pollMs, 2_000));
   continueTimer.unref();
   timers.add(continueTimer);
 

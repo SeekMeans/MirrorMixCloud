@@ -13,13 +13,14 @@ const due = (change: Partial<Parameters<typeof compactBeforeSendDue>[0]> = {}) =
   compactBeforeSendDue({ contextTokens: 400_000, lastReplyAt: "2026-12-06T11:00:00Z", turnComplete: true, idleScreen: true, quiet: true, ...change });
 
 describe("compacting a long session before the next message goes in", () => {
-  it("is due for a context of 200k tokens or more, however recent the last reply", () => {
+  it("is due for a context of 400k tokens or more, however recent the last reply", () => {
     expect(due()).toBe(true);
-    expect(due({ contextTokens: 200_000 })).toBe(true);
+    expect(due({ contextTokens: 500_000 })).toBe(true);
   });
 
   it("waits for a context worth compacting", () => {
-    expect(due({ contextTokens: 150_000 })).toBe(false);
+    expect(due({ contextTokens: 399_999 })).toBe(false);
+    expect(due({ contextTokens: 200_000 })).toBe(false);
     expect(due({ contextTokens: undefined })).toBe(false);
   });
 

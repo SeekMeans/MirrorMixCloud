@@ -5,12 +5,14 @@
  * million-token window is far too late: every message of a 700k-token session resends all of it, and once the hour-long
  * prompt cache has expired that costs about a seventh of the 5-hour limit and can outlast Claude Code's own wait
  * ("No response from API"). By the owner's decision (2026-12-06) MirrorMixCloud checks the context each time the page
- * sends a message: at 200k tokens or more it first sends `/compact`, keeps the message waiting in its queue, and types
+ * sends a message: at 400k tokens or more it first sends `/compact`, keeps the message waiting in its queue, and types
  * it once the compaction is over. The person is not told: the command and its round are hidden from the page.
+ * The threshold was 200k (Claude Code's own idle-compaction threshold) until the owner raised it to 400k on 2026-12-08,
+ * so a session keeps more of its context before it is summarised.
  */
 
-/** A context smaller than this is cheap enough to send to; it is Claude Code's own threshold for idle compaction. */
-export const AUTO_COMPACT_MIN_TOKENS = 200_000;
+/** A context smaller than this is cheap enough to send to as it is. */
+export const AUTO_COMPACT_MIN_TOKENS = 400_000;
 /** A compaction that has not started its spinner by now did not start, or ended at once: the message goes anyway. */
 export const AUTO_COMPACT_SETTLE_MS = 20_000;
 /** However long a compaction looks busy, the waiting message goes after this. */

@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { ParsedSession, TranscriptMessage } from "../shared/types";
@@ -35,6 +35,10 @@ function database(sessionsDir: string): string | null {
 const statusCache = new Map<string, { signature: string; turns: Map<string, Turn> }>();
 const contentCache = new Map<string, { signature: string; session: ParsedSession }>();
 const CONTENT_CACHE_LIMIT = 24;
+// Mirrors the threshold Claude uses in settleAbandoned: a database not touched in 10 minutes counts as abandoned.
+// readCodexSqliteSession puts it in its cache key, so a thread read while its database was live is read again once
+// that database has gone quiet.
+const ABANDONED_IDLE_MS = 10 * 60_000;
 export const isCodexHistoryReference = (file: string) => file.startsWith(PREFIX);
 
 /** Only in-progress threads need a history read to check for a final reply. */
