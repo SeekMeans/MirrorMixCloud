@@ -64,6 +64,8 @@ export interface SessionSummary {
   id: string;
   title: string;
   updatedAt: string;
+  /** When the latest reply finished (the end of the last round); the list shows how long ago, else `updatedAt`. */
+  repliedAt?: string;
   status: SessionStatus;
   pinned: boolean;
   /** The latest reply has not finished. */

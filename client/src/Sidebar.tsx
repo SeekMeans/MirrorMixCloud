@@ -34,7 +34,7 @@ import {
   Spinner,
 } from "./icons";
 import { ToolIcon } from "./ToolIcon";
-import { byOwner, groupName, pinnedFolders, workspaceName } from "./sidebarGroups";
+import { byOwner, groupName, pinnedFolders, sessionTime, workspaceName } from "./sidebarGroups";
 import { Select } from "./Select";
 import { SwipeDelete } from "./SwipeDelete";
 import { tr, useLanguage } from "./i18n";
@@ -161,7 +161,7 @@ const SessionRow = memo(function SessionRow({
         <BoltIcon />
       ) : (
         <time className="session-time">
-          {relativeTime(session.updatedAt)}
+          {relativeTime(sessionTime(session))}
         </time>
       )}
     </button>
@@ -220,7 +220,7 @@ const SessionCard = memo(function SessionCard({
         </span>
         {place && <span className="home-card-place">{place}</span>}
         <time className="home-card-time">
-          {relativeTime(session.updatedAt)}
+          {relativeTime(live ? session.updatedAt : sessionTime(session))}
         </time>
       </span>
       <span className="home-card-title">
@@ -366,7 +366,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
           rows.push({ session, place, done, owner: group.owner });
         }
       }
-      rows.sort((a, b) => (a.session.updatedAt < b.session.updatedAt ? 1 : -1));
+      rows.sort((a, b) => (sessionTime(a.session) < sessionTime(b.session) ? 1 : -1));
       return { tool: item, rows };
     });
   }, [catalog, usableTools, finished]);
@@ -469,7 +469,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
               ? a.session.working
                 ? -1
                 : 1
-              : a.session.updatedAt < b.session.updatedAt
+              : sessionTime(a.session) < sessionTime(b.session)
                 ? 1
                 : -1,
         )

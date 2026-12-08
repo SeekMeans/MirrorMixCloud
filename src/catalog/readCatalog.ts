@@ -484,13 +484,25 @@ export function asksInTranscript(session: Pick<ParsedSession, "messages" | "turn
   return false;
 }
 
+/** The end of the session's last round, when that round has ended (see `SessionSummary.repliedAt`). */
+export function repliedAtOf(messages: ParsedSession["messages"]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    // Only the last round counts: an earlier round's end would date a reply that is still going, or one whose end
+    // the record does not say.
+    if (messages[i].role === "turn") return messages[i].endedAt || undefined;
+  }
+  return undefined;
+}
+
 function summaryOf(tool: ToolId, session: StoredSession, pinned: Set<string>, unseen: Set<string>): SessionSummary {
   const working = !session.turnComplete;
+  const repliedAt = repliedAtOf(session.messages);
   return {
     tool,
     id: session.id,
     title: session.title,
     updatedAt: session.updatedAt,
+    ...(repliedAt ? { repliedAt } : {}),
     status: "idle" as const,
     pinned: pinned.has(session.id.toLowerCase()),
     working,
@@ -580,14 +592,18 @@ function group(tool: ToolId, sessions: StoredSession[], pinned: Set<string>, uns
   return [...groups.values()]
     .filter((entry) => directoryExists(entry.path))
     .map((entry) => {
-      const ordered = [...entry.sessions].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+      // Newest reply first, by the same time the list shows beside each session (a reply still going counts as now).
+      const listedAt = (session: StoredSession) => repliedAtOf(session.messages) ?? session.updatedAt;
+      const ordered = [...entry.sessions].sort((a, b) => (listedAt(a) < listedAt(b) ? 1 : -1));
       const summaries: SessionSummary[] = ordered.map((session) => {
         const working = !session.turnComplete;
+        const repliedAt = repliedAtOf(session.messages);
         return {
           tool,
           id: session.id,
           title: session.title,
           updatedAt: session.updatedAt,
+          ...(repliedAt ? { repliedAt } : {}),
           status: "idle" as const,
           pinned: pinned.has(session.id.toLowerCase()),
           working,
@@ -599,7 +615,7 @@ function group(tool: ToolId, sessions: StoredSession[], pinned: Set<string>, uns
         path: entry.path,
         missing: false,
         sessions: summaries,
-        latest: ordered[0]?.updatedAt ?? "",
+        latest: ordered[0] ? listedAt(ordered[0]) : "",
       };
     })
     .sort((a, b) => (a.latest < b.latest ? 1 : -1))

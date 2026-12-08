@@ -141,6 +141,25 @@ describe("钉住：文件夹按最后更新时间排", () => {
     expect(folders[0].rows.map((row) => row.tool)).toEqual(["codex", "claude"]);
   });
 
+  it("orders by when each reply finished, not by when the session's file last changed", async () => {
+    const { pinnedFolders, sessionTime } = await import("../client/src/sidebarGroups");
+    const session = (id: string, updatedAt: string, repliedAt?: string) =>
+      ({ tool: "claude", id, title: id, updatedAt, ...(repliedAt ? { repliedAt } : {}), status: "idle", pinned: false, working: false, unseen: false }) as const;
+    // "old" was written to just now, but its last reply ended four days ago.
+    const replied = {
+      claude: [{ path: "E:/p", missing: false, sessions: [
+        session("old", "2026-12-08T04:58:00.000Z", "2026-12-04T05:32:00.000Z"),
+        session("recent", "2026-12-08T03:20:00.000Z", "2026-12-08T03:16:00.000Z"),
+        session("no-rounds", "2026-12-08T01:00:00.000Z"),
+      ] }],
+      codex: [], cursor: [], deepseek: [], antigravity: [],
+    } as unknown as Parameters<typeof pinnedFolders>[0];
+    const [folder] = pinnedFolders(replied, ["claude"], ["claude:old", "claude:recent", "claude:no-rounds"]);
+    expect(folder.rows.map((row) => row.session.id)).toEqual(["recent", "no-rounds", "old"]);
+    expect(sessionTime(folder.rows[2].session)).toBe("2026-12-04T05:32:00.000Z");
+    expect(sessionTime(folder.rows[1].session)).toBe("2026-12-08T01:00:00.000Z");
+  });
+
   it("skips a pin whose session is gone, and has nothing to show without a catalog", async () => {
     const { pinnedFolders } = await import("../client/src/sidebarGroups");
     const folders = pinnedFolders(catalog, ["claude", "codex"], ["claude:went-away", "claude:site-1"]);

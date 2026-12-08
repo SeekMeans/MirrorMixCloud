@@ -135,6 +135,12 @@ export interface SessionSummary {
   id: string;
   title: string;
   updatedAt: string;
+  /**
+   * When the latest reply finished: the end of the session's last round. The list shows how long ago this was beside a
+   * finished session (anything written after a reply, such as a message still queued, does not move it). Absent when
+   * the tool's record has no rounds to read it from, or the last round has not ended; the list then shows `updatedAt`.
+   */
+  repliedAt?: string;
   status: SessionStatus;
   pinned: boolean;
   /** The latest reply has not finished. Shown as “运行中”. */

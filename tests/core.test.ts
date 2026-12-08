@@ -733,3 +733,10 @@ describe("readSchedules", () => {
     ]);
   });
 });
+
+describe("encodeClaudeProject", () => {
+  it("names the folder the way Claude Code does, with every non-ASCII character turned into a dash", () => {
+    expect(encodeClaudeProject("D:\\WorkSpace\\zhangshen\\工作")).toBe("D--WorkSpace-zhangshen---");
+    expect(encodeClaudeProject("E:\\WM\\efp")).toBe("E--WM-efp");
+  });
+});

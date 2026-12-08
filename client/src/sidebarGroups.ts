@@ -7,6 +7,14 @@ import { splitPath } from "./text";
 // place by React Fast Refresh, so every edit to the sidebar reloaded the whole page instead.
 
 /**
+ * The time a session is listed by, shown beside it and sorted on: when its latest reply finished, or its last change
+ * when that is not known (a reply still going, or a tool whose record has no rounds). ISO text, so it sorts as text.
+ */
+export function sessionTime(session: Pick<SessionSummary, "repliedAt" | "updatedAt">): string {
+  return session.repliedAt ?? session.updatedAt;
+}
+
+/**
  * A workspace's name on the page. A 用户管理 user's own catalog names each folder by where it sits inside their
  * folder: that folder is named after the user (their user id), which the page never shows them.
  */
@@ -79,9 +87,9 @@ export function pinnedFolders(catalog: Catalog | null, tools: ToolId[], pinned: 
     folder.rows.push({ tool: key.slice(0, key.indexOf(":")) as ToolId, session: found.session });
   }
   // The times are ISO strings, so comparing them as text is comparing the moments.
-  const newest = (folder: PinnedFolder) => folder.rows.reduce((latest, row) => (row.session.updatedAt > latest ? row.session.updatedAt : latest), "");
+  const newest = (folder: PinnedFolder) => folder.rows.reduce((latest, row) => (sessionTime(row.session) > latest ? sessionTime(row.session) : latest), "");
   const list = [...folders.values()];
-  for (const folder of list) folder.rows.sort((left, right) => (left.session.updatedAt < right.session.updatedAt ? 1 : -1));
+  for (const folder of list) folder.rows.sort((left, right) => (sessionTime(left.session) < sessionTime(right.session) ? 1 : -1));
   return list.sort((left, right) => (newest(left) < newest(right) ? 1 : -1));
 }
 

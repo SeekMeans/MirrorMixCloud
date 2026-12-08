@@ -1,8 +1,14 @@
 import path from "node:path";
 import type { LaunchRequest, ToolBins, ToolId } from "../shared/types";
 
+/**
+ * The folder name Claude Code keeps a project's transcripts under. Claude Code turns every character that is not an
+ * ASCII letter or digit into "-", not only the drive colon and slashes: "D:\WorkSpace\工作" is stored under
+ * "D--WorkSpace---". Keeping the Chinese characters pointed a new session at a file that never appears, so its first
+ * message stayed "等待送达" while Claude was already answering it.
+ */
 export function encodeClaudeProject(cwd: string): string {
-  return path.resolve(cwd).replace(/:/g, "-").replace(/[\\/]/g, "-");
+  return path.resolve(cwd).replace(/[^a-zA-Z0-9]/g, "-");
 }
 
 export function samePath(left: string, right: string): boolean {
