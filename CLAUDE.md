@@ -17,6 +17,7 @@ Requires Node.js 22+ (`node:sqlite`). Windows-only in practice: PowerShell, `nod
 ```powershell
 npm install
 npm run dev       # server with tsx watch; Vite runs in middleware mode in-process (HMR, no build step)
+npm run serve     # the same without tsx watch: page HMR still works, server edits wait for a manual restart
 npm start         # vite build && tsx src/server/main.ts  (production path: server serves dist/)
 npm run build     # client only -> dist/
 npm test          # vitest run
@@ -26,6 +27,10 @@ npx tsc --noEmit  # no lint step in this repo; typecheck is the gate
 ```
 
 `npx tsc --noEmit` currently reports one pre-existing error in `tests/projectTerminals.test.ts`; anything else is yours.
+
+Every server restart kills the Claude/Codex CLIs it hosts in node-pty, cutting their replies off mid-round. With
+`npm run dev` any edit under `src/` restarts it, so the instance people actually use (from a phone, say) should run
+with `npm run serve` or `npm start`, never under `tsx watch` while AI sessions are editing this repo.
 
 Default URL `http://127.0.0.1:3789` (`AIMISS_PORT`). With `npm start` (not `npm run dev`) client changes need a
 rebuild, because the server then serves the static `dist/`.
@@ -57,6 +62,12 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
 - **Live updates**: `/api/live?tool=&id=` sends one `snapshot` frame then `patch` frames containing only the changed
   tail of the transcript (`windowOf`, `PAGE_SIZE = 60`). `client/src/sessionFeed.ts` polls over HTTP whenever the
   socket is down, so the UI must tolerate both paths. Other sockets: `/api/terminal`, `/api/cmd`, `/api/ssh/term`.
+- **Claude transcripts are read incrementally** (`readClaudeGrowing` in `src/catalog/readCatalog.ts`, over
+  `claudeTranscriptReader` in `src/transcript/claude.ts`): only the bytes appended since the last read are parsed,
+  because a long session's JSONL passes 100 MB and a whole parse (~600 ms, synchronous) on every 500 ms poll starved
+  the server. So everything `parseClaudeJsonl` carries between records lives in `ReadState`, `finishRead` must work
+  on copies, and message objects are replaced, never mutated in place (results already handed out share them).
+  `tests/claudeIncremental.test.ts` checks that every split of the records reads the same as one whole parse.
 - **Transports**: MirrorMixCloud always runs `legacy`: it resumes the CLI in a PTY and uses the Claude inbox / Codex
   queue. By the owner's decision (2026-11-28) `src/server/main.ts` wires none of the desktop-app transports
   (submitDesktop, createDesktop, submitCodex, desktop sessions, window prompts, submitCursor, the DeepSeek app) and

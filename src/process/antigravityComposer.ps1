@@ -147,17 +147,41 @@ function Same-Title([string]$active, [string]$wanted) {
 }
 
 $script:typed = New-Object System.Collections.Generic.List[string]
+$script:typedFile = Join-Path $env:USERPROFILE ".mirrormixcloud\antigravity-typed.txt"
 function Same-Words([string]$text) { return (($text -replace '\s+', ' ').Trim()) }
+# What this tool has typed is remembered as a hash, never as the words themselves: enough to tell its own leftovers
+# apart from something the person wrote, and nothing worth reading if the file is ever found.
+function Hash-Words([string]$words) {
+  $sha = [Security.Cryptography.SHA1]::Create()
+  try { return [Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($words))) } finally { $sha.Dispose() }
+}
+try {
+  if (Test-Path $script:typedFile) {
+    foreach ($entry in (Get-Content -Path $script:typedFile -Encoding UTF8)) {
+      if ($entry.Trim()) { [void]$script:typed.Add($entry.Trim()) }
+    }
+  }
+} catch { }
 function Remember-Typed([string]$text) {
   $words = Same-Words $text
   if (-not $words) { return }
-  [void]$script:typed.Remove($words)
-  $script:typed.Add($words)
+  $key = Hash-Words $words
+  [void]$script:typed.Remove($key)
+  $script:typed.Add($key)
   while ($script:typed.Count -gt 20) { $script:typed.RemoveAt(0) }
+  # Kept on disk because this process is restarted often (every timeout, every server start). Without that, a draft
+  # this tool left in the box looks like the person's own next time, and the page asks whether to replace words
+  # nobody typed.
+  try {
+    $dir = Split-Path -Parent $script:typedFile
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    Set-Content -Path $script:typedFile -Value $script:typed -Encoding UTF8
+  } catch { }
 }
 function Typed-Here([string]$draft, [string]$text) {
   $words = Same-Words $draft
-  return [bool]($words -and ($words -eq (Same-Words $text) -or $script:typed.Contains($words)))
+  if (-not $words) { return $false }
+  return [bool](($words -eq (Same-Words $text)) -or $script:typed.Contains((Hash-Words $words)))
 }
 
 function Find-AntigravityWindows {
@@ -454,11 +478,23 @@ function Dump-WindowSummary($win) {
       if ($n -and $btns.Count -lt 30) { $btns += $n }
     }
     Log-Send ("dump buttons: " + ($btns -join " | "))
+    # Which box a message would be typed into, named the way the window names it: the one thing worth knowing when a
+    # send goes astray, and readable without sending anything.
+    $picked = Find-Prompt $win
+    if ($picked) {
+      $pr = $picked.Current.BoundingRectangle
+      Log-Send ("dump composer: [" + $picked.Current.ControlType.ProgrammaticName + "] name='" + (Clean-Title $picked.Current.Name) +
+        "' x=" + [int]$pr.X + " y=" + [int]$pr.Y + " w=" + [int]$pr.Width + " draft=" + (Has-Draft (Get-EditorText $picked) $picked.Current.Name))
+    } else {
+      Log-Send "dump composer: none found"
+    }
   } catch { }
 }
 
-$SEND_PATTERNS = @('^Send(\s+message)?$', '^Submit$', '^Queue(\s+message)?$', '^发送(消息)?$', '^提交$', '^加入队列$')
-$STOP_PATTERNS = @('^Stop(\s+(response|generating|generation|agent))?$', '^Cancel(\s+(response|generation))?$', '^Interrupt$', '^停止(回复|响应|生成)?$', '^中断$', '^取消$')
+# Loose at the end on purpose: the app labels these buttons with their shortcut too ("Cancel (Ctrl+D)"), which an
+# anchored exact name never matched.
+$SEND_PATTERNS = @('^Send\b', '^Submit\b', '^Queue\b', '^发送', '^提交', '^加入队列')
+$STOP_PATTERNS = @('^Stop\b', '^Cancel\b', '^Interrupt\b', '^停止', '^中断', '^取消')
 
 $shown = @()
 while ($null -ne ($line = [Console]::In.ReadLine())) {
@@ -571,7 +607,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       Paste-IntoComposer $win $prompt $text $hadExisting
     }
 
+    Log-Send ("composer: name='" + (Clean-Title $prompt.Current.Name) + "' type=" + $prompt.Current.ControlType.ProgrammaticName + " byValue=" + $usedValuePattern)
+
     # Wait briefly for Send button to appear / enable.
+    $how = ""
     $deadline = [DateTime]::UtcNow.AddSeconds(4)
     $revealAt = [DateTime]::UtcNow.AddSeconds(2)
     $send = $null
@@ -588,32 +627,33 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
     if ($send) {
       [void](Invoke-Control $send)
+      $how = "the '" + (Clean-Title $send.Current.Name) + "' button"
       Start-Sleep -Milliseconds 250
-      # Some Electron editors need Enter if ValuePattern did not trigger React state for the button click.
-      $stillThere = Get-EditorText $prompt
-      if ((Same-Words $stillThere) -eq (Same-Words $text)) {
-        if ($usedValuePattern) {
-          Paste-IntoComposer $win $prompt $text $true
-        } else {
-          Bring-Front $win
-          try { $prompt.SetFocus() } catch { }
-          Start-Sleep -Milliseconds 80
-        }
-        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-        Start-Sleep -Milliseconds 250
-      }
-    } else {
-      # Icon-only Send button with no accessible label: submit with Enter directly inside the focused composer.
+    }
+    # The box empties the moment a message goes, so text still in it means nothing has been sent yet. That is the
+    # usual case here: the Send button is an icon with no accessible name, and a ValuePattern write does not reach
+    # the React state a button click reads, so the words have to be pasted and submitted with Enter.
+    if ((Same-Words (Get-EditorText $prompt)) -eq (Same-Words $text)) {
       if ($usedValuePattern) {
         Paste-IntoComposer $win $prompt $text $true
       } else {
         Bring-Front $win
-        try { $prompt.SetFocus() } catch { }
+        try { $prompt.SetFocus() } catch { [void](Click-Point $prompt) }
         Start-Sleep -Milliseconds 80
       }
       [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+      $how = if ($how) { $how + " and then Enter" } else { "Enter" }
       Start-Sleep -Milliseconds 300
     }
+
+    # Whether it went at all. Answering "sent" while the words sit in the composer is what left the message on the
+    # computer and then had the page ask, on the next one, whether to replace a draft nobody had typed.
+    $gone = $false
+    $deadline = [DateTime]::UtcNow.AddSeconds(2)
+    do {
+      if ((Same-Words (Get-EditorText $prompt)) -ne (Same-Words $text)) { $gone = $true; break }
+      Start-Sleep -Milliseconds 150
+    } while ([DateTime]::UtcNow -lt $deadline)
 
     Give-Front
     if (@($shown).Count -gt 0) {
@@ -621,6 +661,14 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       Restore-Minimized @($shown)
       $shown = @()
     }
+    $tried = if ($how) { $how } else { "nothing" }
+    if (-not $gone) {
+      Log-Send ("not sent: tried " + $tried + ", the text is still in the composer")
+      Dump-WindowSummary $win
+      Emit $false "unsent" "the message is still in the composer"
+      continue
+    }
+    Log-Send ("sent with " + $tried)
     Emit $true "" ""
   } catch {
     Log-Send ("error: " + $_.Exception.Message + " at line " + $_.InvocationInfo.ScriptLineNumber)

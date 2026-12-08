@@ -115,6 +115,10 @@ const ERRORS: Record<string, [string, string]> = {
     "没有在 Antigravity 桌面端窗口里找到这条会话。先在桌面端里点开它，再从这里发送。",
     "This conversation was not found in the Antigravity desktop window. Open it there first, then send from here.",
   ],
+  antigravity_desktop_unsent: [
+    "消息已经打进 Antigravity 桌面端的输入框，但没能发出去，现在还留在那里。到电脑上按一次回车，或者看 ~/.mirrormixcloud/antigravity-window.log 里的原因。",
+    "The message was typed into Antigravity's input box but would not send, and is still sitting there. Press Enter on the computer, or see ~/.mirrormixcloud/antigravity-window.log for why.",
+  ],
   antigravity_desktop_failed: [
     "消息没有从 Antigravity 桌面端窗口发出，请查看桌面端输入框或 MirrorMixCloud 日志。",
     "The message was not sent from the Antigravity desktop window. Check the desktop input box or MirrorMixCloud logs.",

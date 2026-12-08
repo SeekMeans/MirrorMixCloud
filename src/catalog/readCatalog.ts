@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import type { ParsedSession, SessionSummary, ToolId, TranscriptMessage, WorkspaceGroup } from "../shared/types";
-import { parseClaudeJsonl, settleAbandoned } from "../transcript/claude";
+import { claudeTranscriptReader, settleAbandoned, type ClaudeTranscriptReader } from "../transcript/claude";
 import { parseCodexJsonl } from "../transcript/codex";
 import { resolveClaudeDataDir } from "./claudeData";
 import { readCodexHistory, transcriptStamp } from "../transcript/codexHistory";
@@ -45,7 +45,70 @@ export interface StoredSession extends ParsedSession {
   filePath: string;
 }
 
-const cache = new Map<string, { mtimeMs: number; size: number; parsed: ParsedSession | null; live?: boolean; historyStamp?: string }>();
+const cache = new Map<string, {
+  mtimeMs: number;
+  size: number;
+  parsed: ParsedSession | null;
+  live?: boolean;
+  historyStamp?: string;
+  /** How far a Claude transcript has been read, so the next read starts there. */
+  claude?: ClaudeProgress;
+}>();
+
+/** Where reading a Claude transcript stopped: the reader, the byte it stopped at, and the bytes just before it. */
+interface ClaudeProgress {
+  reader: ClaudeTranscriptReader;
+  offset: number;
+  seam: Buffer;
+}
+
+/** How many bytes before the old end are compared, to tell a file that only grew from one written anew. */
+const SEAM_BYTES = 64;
+
+function readBytes(filePath: string, start: number, end: number): Buffer {
+  const length = Math.max(0, end - start);
+  const buffer = Buffer.alloc(length);
+  if (!length) return buffer;
+  const fd = openSync(filePath, "r");
+  try {
+    let done = 0;
+    while (done < length) {
+      const got = readSync(fd, buffer, done, length - done, start + done);
+      if (got <= 0) break;
+      done += got;
+    }
+    return done === length ? buffer : buffer.subarray(0, done);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Reads a Claude transcript on from where the last read stopped: only the bytes added since, instead of the whole
+ * file every time it changes. It starts over when there is no last read, or when the file is not that file grown
+ * (it is shorter now, or the bytes just before the old end differ, as when it was written anew).
+ */
+function readClaudeGrowing(filePath: string, size: number, updatedAt: string, before: ClaudeProgress | undefined): { parsed: ParsedSession | null; progress: ClaudeProgress } {
+  let progress = before;
+  if (progress) {
+    const grown = size >= progress.offset &&
+      readBytes(filePath, Math.max(0, progress.offset - progress.seam.length), progress.offset).equals(progress.seam);
+    if (!grown) progress = undefined;
+  }
+  const start = progress?.offset ?? 0;
+  const reader = progress?.reader ?? claudeTranscriptReader(path.basename(filePath));
+  const added = readBytes(filePath, start, size);
+  // Only whole records are read for good. A newline byte never occurs inside a UTF-8 character, so cutting there is safe.
+  const end = added.lastIndexOf(0x0a) + 1;
+  if (end > 0) reader.feed(added.subarray(0, end).toString("utf8"));
+  const offset = start + end;
+  const seam = end > 0 ? readBytes(filePath, Math.max(0, offset - SEAM_BYTES), offset) : progress?.seam ?? Buffer.alloc(0);
+  // A last record can be complete before its newline is written. It is read on a copy, so the next read starts at it again.
+  const rest = added.subarray(end).toString("utf8");
+  const view = rest.trim() ? reader.fork() : reader;
+  if (view !== reader) view.feed(rest);
+  return { parsed: view.result(updatedAt), progress: { reader, offset, seam } };
+}
 const codexHistoryFiles = new Map<string, string[]>();
 
 function walkJsonl(dir: string): string[] {
@@ -190,10 +253,14 @@ function readParsed(tool: ToolId, filePath: string, stateDb?: string, fallbackCw
   }
   let parsed: ParsedSession | null = null;
   let live = false;
+  let claude: ClaudeProgress | undefined;
   try {
-    const content = tool === "codex" ? readCodexHistory(filePath, historyFiles) : tool === "deepseek" ? "" : readFileSync(filePath, "utf8");
-    if (tool === "claude") parsed = parseClaudeJsonl(path.basename(filePath), content, stat.mtime.toISOString());
-    else if (tool === "codex") parsed = parseCodexJsonl(content, stat.mtime.toISOString());
+    const content = tool === "codex" ? readCodexHistory(filePath, historyFiles) : tool === "deepseek" || tool === "claude" ? "" : readFileSync(filePath, "utf8");
+    if (tool === "claude") {
+      const read = readClaudeGrowing(filePath, stat.size, stat.mtime.toISOString(), hit?.claude);
+      parsed = read.parsed;
+      claude = read.progress;
+    } else if (tool === "codex") parsed = parseCodexJsonl(content, stat.mtime.toISOString());
     else if (tool === "deepseek") parsed = parseDeepseekEvents(readDshEvents(readFileSync(filePath)), stat.mtime.toISOString());
     else {
       const id = path.basename(filePath, ".jsonl");
@@ -209,7 +276,7 @@ function readParsed(tool: ToolId, filePath: string, stateDb?: string, fallbackCw
     parsed = null;
   }
   cache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, parsed, live,
-    historyStamp: tool === "codex" && parsed ? historyStamp(parsed.id) : undefined });
+    historyStamp: tool === "codex" && parsed ? historyStamp(parsed.id) : undefined, ...(claude ? { claude } : {}) });
   if ((tool === "claude" || tool === "deepseek") && parsed) return settleAbandoned(parsed);
   return tool === "cursor" && parsed ? finishCursor(parsed, stateDb) : parsed;
 }

@@ -216,27 +216,113 @@ interface OpenCall {
   todos?: TodoItem[];
 }
 
-export function parseClaudeJsonl(fileName: string, content: string, updatedAt: string): ParsedSession | null {
-  let cwd = "";
-  let customTitle = "";
-  const clearedFrom: string[] = [];
-  const messages: TranscriptMessage[] = [];
-  let last: "human" | "assistant_text" | "tool_only" | "interrupted" | "local_command" | "none" = "none";
-  let interruptedAt: number | undefined;
+type LastRecord = "human" | "assistant_text" | "tool_only" | "interrupted" | "local_command" | "none";
+
+/** Everything reading a transcript carries from one record to the next. */
+interface ReadState {
+  cwd: string;
+  customTitle: string;
+  clearedFrom: string[];
+  messages: TranscriptMessage[];
+  last: LastRecord;
+  interruptedAt: number | undefined;
   /** The latest record of the conversation itself (not bookkeeping such as costs or titles). */
-  let lastActivity = "";
+  lastActivity: string;
   /** The context the last reply was given (input, cache reads and writes), and when that reply came. */
-  let contextTokens: number | undefined;
-  let lastReplyAt = "";
-  let cutOffAt = "";
-  let localCommandAt = "";
-  let sawHuman = false;
-  let index = 0;
-  let stream = "";
-  let round: Round | null = null;
-  const calls = new Map<string, OpenCall>();
-  let plan: TodoItem[] | undefined;
-  let model = "";
+  contextTokens: number | undefined;
+  lastReplyAt: string;
+  cutOffAt: string;
+  localCommandAt: string;
+  sawHuman: boolean;
+  index: number;
+  stream: string;
+  round: Round | null;
+  calls: Map<string, OpenCall>;
+  plan: TodoItem[] | undefined;
+  model: string;
+}
+
+function freshState(): ReadState {
+  return {
+    cwd: "",
+    customTitle: "",
+    clearedFrom: [],
+    messages: [],
+    last: "none",
+    interruptedAt: undefined,
+    lastActivity: "",
+    contextTokens: undefined,
+    lastReplyAt: "",
+    cutOffAt: "",
+    localCommandAt: "",
+    sawHuman: false,
+    index: 0,
+    stream: "",
+    round: null,
+    calls: new Map(),
+    plan: undefined,
+    model: "",
+  };
+}
+
+/** A copy to read on from without touching this one. Message objects are shared: they are replaced, never changed. */
+function copyState(state: ReadState): ReadState {
+  return {
+    ...state,
+    clearedFrom: [...state.clearedFrom],
+    messages: state.messages.slice(),
+    calls: new Map(state.calls),
+    round: state.round ? { ...state.round, outputById: new Map(state.round.outputById) } : null,
+  };
+}
+
+/**
+ * A tool call that never got its result stops spinning. The step is replaced rather than changed in place, because a
+ * session handed out by an earlier read still holds the old object and must not change under whoever has it.
+ */
+function interruptCall(messages: TranscriptMessage[], at: number): void {
+  const step = messages[at];
+  if (step?.result?.status !== "running") return;
+  const { ask: _unanswered, ...rest } = step;
+  messages[at] = { ...rest, result: { status: "error", summary: "Interrupted" } };
+}
+
+/**
+ * Reads a Claude Code transcript as it grows. Claude Code only ever appends whole records, so what has been read
+ * stays read. A long session's file passes a hundred megabytes; parsing one whole took over half a second, and it was
+ * parsed whole on every poll while a reply was being written (each write changes the file), which starved the
+ * server: sends waited, the live view fell behind.
+ */
+export interface ClaudeTranscriptReader {
+  /** Reads the records in `content`, which starts at the beginning of a record and ends at the end of one. */
+  feed(content: string): void;
+  /** A reader that carries on from this one without changing it: for a last record whose newline is not written yet. */
+  fork(): ClaudeTranscriptReader;
+  /** The session as read so far, without changing the reader. */
+  result(updatedAt: string): ParsedSession | null;
+}
+
+function readerOver(fileName: string, state: ReadState): ClaudeTranscriptReader {
+  return {
+    feed: (content) => readRecords(state, fileName, content),
+    fork: () => readerOver(fileName, copyState(state)),
+    result: (updatedAt) => finishRead(state, fileName, updatedAt),
+  };
+}
+
+export function claudeTranscriptReader(fileName: string): ClaudeTranscriptReader {
+  return readerOver(fileName, freshState());
+}
+
+export function parseClaudeJsonl(fileName: string, content: string, updatedAt: string): ParsedSession | null {
+  const reader = claudeTranscriptReader(fileName);
+  reader.feed(content);
+  return reader.result(updatedAt);
+}
+
+function readRecords(state: ReadState, fileName: string, content: string): void {
+  let { cwd, customTitle, last, interruptedAt, lastActivity, contextTokens, lastReplyAt, cutOffAt, localCommandAt, sawHuman, index, stream, round, plan, model } = state;
+  const { clearedFrom, messages, calls } = state;
 
   const closeRound = () => {
     if (round) {
@@ -250,13 +336,7 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
       });
     }
     // Calls that never got a result (the round was interrupted) stop spinning.
-    for (const call of calls.values()) {
-      const step = messages[call.at];
-      if (step?.result?.status === "running") {
-        step.result = { status: "error", summary: "Interrupted" };
-        delete step.ask;
-      }
-    }
+    for (const call of calls.values()) interruptCall(messages, call.at);
     calls.clear();
     round = null;
   };
@@ -465,6 +545,17 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
     }
   }
 
+  Object.assign(state, { cwd, customTitle, last, interruptedAt, lastActivity, contextTokens, lastReplyAt, cutOffAt, localCommandAt, sawHuman, index, stream, round, plan, model });
+}
+
+/**
+ * The session as read so far. It works on copies: closing a round that is still open, or adding the reply being
+ * streamed, describes this moment only, and the reader carries on from where the records left it.
+ */
+function finishRead(state: ReadState, fileName: string, updatedAt: string): ParsedSession | null {
+  const { cwd, customTitle, clearedFrom, calls, interruptedAt, lastActivity, contextTokens, lastReplyAt, cutOffAt, localCommandAt, sawHuman, index, stream, model } = state;
+  const messages = state.messages.slice();
+  let last = state.last;
   if (stream.trim()) {
     messages.push({ id: "c-stream", role: "assistant", text: stream });
     if (sawHuman) last = "tool_only";
@@ -491,9 +582,12 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
       if (!stallAfter || ms >= stallAfter.ms) stallAfter = { ms, tool: messages[call.at]?.tool ?? call.name };
     }
   }
-  const open = round as Round | null;
-  if (open && turnComplete) closeRound();
-  else if (open) {
+  const open = state.round;
+  if (open && turnComplete) {
+    // The round ends here, exactly as reading would close it, without closing the reader's own.
+    messages.push({ id: `c-${index}`, role: "turn", text: "", startedAt: open.startedAt, endedAt: open.endedAt, tokens: roundTokens(open) });
+    for (const call of calls.values()) interruptCall(messages, call.at);
+  } else if (open) {
     messages.push({ id: "c-running", role: "turn", text: "", startedAt: open.startedAt, tokens: roundTokens(open) });
   }
   return {
@@ -511,7 +605,7 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
     ...(contextTokens !== undefined ? { contextTokens } : {}),
     ...(lastReplyAt ? { lastReplyAt } : {}),
     ...(cutOffAt ? { cutOffAt } : {}),
-    ...(clearedFrom.length ? { clearedFrom } : {}),
+    ...(clearedFrom.length ? { clearedFrom: [...clearedFrom] } : {}),
     ...(localCommandAt ? { localCommandAt } : {}),
   };
 }

@@ -1645,6 +1645,9 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           forget();
           const reason = error instanceof Error ? error.message : "failed";
           if (reason === "draft") throw new ApiError(409, "desktop_draft");
+          // Typed into the window but never submitted: the words are on the computer, so say that rather than
+          // letting the page believe the message went.
+          if (reason === "unsent") throw new ApiError(502, "antigravity_desktop_unsent");
           if (reason === "locked") throw new ApiError(502, "antigravity_desktop_locked");
           if (reason === "missing") throw new ApiError(502, "antigravity_desktop_missing");
           if (reason === "unavailable") throw new ApiError(502, "antigravity_desktop_unavailable");

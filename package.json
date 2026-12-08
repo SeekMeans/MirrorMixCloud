@@ -6,6 +6,7 @@
   "scripts": {
     "test": "vitest run",
     "dev": "tsx watch --clear-screen=false --include \"src/**/*\" src/server/main.ts --dev < NUL",
+    "serve": "tsx src/server/main.ts --dev < NUL",
     "build": "vite build",
     "start": "vite build && tsx src/server/main.ts"
   },
