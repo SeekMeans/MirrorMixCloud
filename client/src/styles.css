@@ -280,6 +280,8 @@ h1, h2, p { margin: 0; }
 .bar-item[data-tool="claude"] { --tool-color: #d97757; }
 .bar-item[data-tool="codex"],
 .bar-item[data-tool="cursor"] { --tool-color: var(--bar-ink); }
+.bar-item[data-tool="deepseek"] { --tool-color: #4d6bfe; }
+.bar-item[data-tool="antigravity"] { --tool-color: #0ea5e9; }
 .bar-item.active .bar-icon {
   color: var(--tool-color, var(--bar-accent));
   background: color-mix(in srgb, var(--tool-color, var(--bar-accent)) 13%, transparent);
@@ -3596,6 +3598,19 @@ button.model-chip:hover,
 .composer-tools .model-chip { height: 28px; border-color: transparent; background: var(--page); }
 .composer-tools button.model-chip:hover,
 .composer-tools .model-chip.is-on { border-color: var(--signal); }
+.composer-tools .context-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
 .is-mobile .composer-box.is-open { border-radius: 18px; padding: 10px 6px 6px 14px; }
 
 /* Stop the running reply: beside send, quieter than it. */

@@ -30,6 +30,9 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
           <li>
             <strong>DeepSeek Harness</strong>: sign in once in DSH. The key is kept in <code>~/.dsh/.credentials.yaml</code> and read on every run; you can also set <code>DEEPSEEK_API_KEY</code> for MirrorMixCloud instead.
           </li>
+          <li>
+            <strong>Antigravity (AGY)</strong>: install the <code>agy</code> CLI with <code>irm https://antigravity.google/cli/install.ps1 | iex</code>, then run <code>agy</code> once in a terminal to sign in. MirrorMixCloud looks on PATH or in <code>%LOCALAPPDATA%\agy\bin</code>; point <code>AIMISS_ANTIGRAVITY_CLI</code> elsewhere if it is installed somewhere else.
+          </li>
           <li>A sign-in belongs to this computer&apos;s Windows account and lasts: restarting MirrorMixCloud does not undo it. A tool greyed out in the left bar is one whose command line was not found.</li>
         </ul>
       </Topic>

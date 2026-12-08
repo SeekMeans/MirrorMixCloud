@@ -341,7 +341,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     };
   }, [menuOpen]);
 
-  const groups = blocked ? [] : (catalog?.[tool] ?? []);
+  const groups = blocked ? [] : (catalog?.[tool] ?? []).filter((group) => !group.missing);
 
   // Sessions still replying, under the tool they belong to. Only tools that are chosen and open can be entered.
   const usableTools = useMemo(
@@ -356,6 +356,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         [];
       const seen = new Set<string>();
       for (const group of catalog[item]) {
+        if (group.missing) continue;
         const place = groupName(group);
         for (const session of group.sessions) {
           const done =

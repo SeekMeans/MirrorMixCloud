@@ -27,7 +27,7 @@ interface UsageReport {
 }
 
 const OTHERS = "_others";
-const TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek"];
+const TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 /** How many days are asked for: enough for a month at a glance and for a range picked by hand. */
 const HISTORY = 366;
 /** How many colours the charts cycle through, matching --chart-1 … in the stylesheet. */

@@ -6,6 +6,27 @@ export interface ProcessInfo {
   windowTitle?: string;
 }
 
+const AGENT_EXEC = /^(?:claude|codex|node)(?:\.exe)?$/i;
+const AGENT_CLI = /(?:^|[\s"'\\/])(?:claude(?:-code)?|codex)(?:\.exe|\.cmd|\.js|\.mjs)?(?:[\s"'\\/]|$)/i;
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * True only when this process is an actual Claude Code or Codex CLI holding `sessionId` via its resume/session flag.
+ * Unrelated programs (browsers using a session's scratchpad dir, shells inspecting transcripts, etc.) must not block
+ * MirrorMixCloud from reconnecting.
+ */
+function holdsSession(processInfo: ProcessInfo, sessionId: string): boolean {
+  const commandLine = processInfo.commandLine;
+  if (!commandLine || !commandLine.includes(sessionId)) return false;
+  if (processInfo.name && !AGENT_EXEC.test(processInfo.name)) return false;
+  if (!AGENT_CLI.test(commandLine)) return false;
+  const id = escapeRegex(sessionId);
+  return new RegExp(`(?:--resume|--session-id|-r|\\bresume)(?:=|\\s+)["']?${id}["']?(?:\\s|$)`, "i").test(commandLine);
+}
+
 /**
  * Another program on this PC holds the session: its id is on a command line that is neither ours nor, through
  * `ignoredPids`, one of the tools' own desktop apps. The apps run their sessions through the same command line
@@ -30,6 +51,6 @@ export function isOccupied(sessionId: string, processes: ProcessInfo[], ownedPid
   };
 
   return processes.some(
-    (processInfo) => processInfo.commandLine.includes(sessionId) && !skipped(processInfo.pid),
+    (processInfo) => holdsSession(processInfo, sessionId) && !skipped(processInfo.pid),
   );
 }

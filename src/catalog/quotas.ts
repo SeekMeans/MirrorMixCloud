@@ -24,6 +24,7 @@ export interface QuotaSnapshot {
   claude: ToolQuota;
   codex: ToolQuota;
   cursor: ToolQuota | null;
+  antigravity?: ToolQuota | null;
 }
 
 interface FiveHourSample {

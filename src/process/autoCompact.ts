@@ -45,12 +45,18 @@ export function compactBeforeSendDue(state: AutoCompactState): boolean {
 }
 
 /** Whether the compaction started `startedAt` is over, so the waiting message can go. */
-export function compactionOver(state: { startedAt: number; busy: boolean; contextTokens?: number }, now = Date.now()): boolean {
+export function compactionOver(
+  state: { startedAt: number; busy: boolean; contextTokens?: number; settledAt?: string },
+  now = Date.now(),
+): boolean {
   const elapsed = now - state.startedAt;
   if (elapsed >= AUTO_COMPACT_MAX_MS) return true;
   if (state.busy) return false;
   // The transcript's compact summary sets the context back to nothing until the next reply.
   if ((state.contextTokens ?? 0) < AUTO_COMPACT_MIN_TOKENS) return true;
+  // A local command output ("Not enough messages to compact.", etc.) or compact boundary already landed for this run.
+  const settledMs = state.settledAt ? Date.parse(state.settledAt) : NaN;
+  if (Number.isFinite(settledMs) && settledMs >= state.startedAt - 2_000) return true;
   return elapsed >= AUTO_COMPACT_SETTLE_MS;
 }
 

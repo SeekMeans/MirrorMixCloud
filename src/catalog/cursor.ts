@@ -72,7 +72,7 @@ function present(row: HeaderRow): HeaderRow {
 }
 
 const headerCache = new Map<string, { signature: string; at: number; rows: HeaderRow[] }>();
-const modelCache = new Map<string, { signature: string; id: string; name: string }>();
+const modelCache = new Map<string, { signature: string; id: string; name: string; contextTokens?: number }>();
 const bubbleCache = new Map<string, { signature: string; bubbles: Array<CursorBubble & { key: string }> }>();
 let heldDb: { file: string; signature: string; db: SqlDatabase } | null = null;
 let transcriptCache: { at: number; dir: string; files: Map<string, string> } = { at: 0, dir: "", files: new Map() };
@@ -453,29 +453,37 @@ export function cursorActiveModel(stateDb: string | undefined): string {
   return cursorChatModel(stateDb, latest.id);
 }
 
-/** Model selected on one Cursor chat. Empty when the database does not say. */
-export function cursorChatModel(stateDb: string | undefined, id: string): string {
-  if (!stateDb || !id || !existsSync(stateDb)) return "";
+/** Model and current context size selected on one Cursor chat. */
+export function cursorChatMeta(stateDb: string | undefined, id: string): { model: string; contextTokens?: number } {
+  if (!stateDb || !id || !existsSync(stateDb)) return { model: "" };
   let signature: string;
   try {
     signature = dbSignature(stateDb);
   } catch {
-    return "";
+    return { model: "" };
   }
   const key = `${stateDb}\n${id}`;
   const hit = modelCache.get(key);
-  if (hit && hit.signature === signature) return hit.name;
+  if (hit && hit.signature === signature) {
+    return { model: hit.name, ...(hit.contextTokens !== undefined ? { contextTokens: hit.contextTokens } : {}) };
+  }
   try {
     const db = database(stateDb, signature);
     const row = db
-      .prepare("SELECT json_extract(value, '$.modelConfig.modelName') AS name FROM cursorDiskKV WHERE key = ?")
-      .all(`composerData:${id}`)[0] as { name?: unknown } | undefined;
+      .prepare("SELECT json_extract(value, '$.modelConfig.modelName') AS name, json_extract(value, '$.contextTokensUsed') AS tokens FROM cursorDiskKV WHERE key = ?")
+      .all(`composerData:${id}`)[0] as { name?: unknown; tokens?: unknown } | undefined;
     const name = typeof row?.name === "string" ? row.name : "";
-    modelCache.set(key, { signature, id, name });
-    return name;
+    const contextTokens = typeof row?.tokens === "number" && Number.isFinite(row.tokens) && row.tokens >= 0 ? row.tokens : undefined;
+    modelCache.set(key, { signature, id, name, contextTokens });
+    return { model: name, ...(contextTokens !== undefined ? { contextTokens } : {}) };
   } catch {
-    return hit?.name ?? "";
+    return { model: hit?.name ?? "", ...(hit?.contextTokens !== undefined ? { contextTokens: hit.contextTokens } : {}) };
   }
+}
+
+/** Model selected on one Cursor chat. Empty when the database does not say. */
+export function cursorChatModel(stateDb: string | undefined, id: string): string {
+  return cursorChatMeta(stateDb, id).model;
 }
 
 /** Test hook: the header cache would otherwise hide a fixture written a moment ago with the same mtime. */

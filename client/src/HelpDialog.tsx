@@ -50,6 +50,13 @@ function CliContent() {
               "sign in once in DSH. The key is kept in ~/.dsh/.credentials.yaml and read on every run; you can also set DEEPSEEK_API_KEY for MirrorMixCloud instead.",
             )}
           </li>
+          <li>
+            <strong>Antigravity (AGY)</strong>{tr("：", ": ")}<code>irm https://antigravity.google/cli/install.ps1 | iex</code>
+            {tr(
+              "，装好后在终端运行一次 agy 完成 Google 账号登录。MirrorMixCloud 默认在 PATH 或 %LOCALAPPDATA%\\agy\\bin 找它，装在别处就把 AIMISS_ANTIGRAVITY_CLI 指过去。",
+              ", then run agy once in a terminal to sign in with your Google account. MirrorMixCloud looks on PATH or in %LOCALAPPDATA%\\agy\\bin; point AIMISS_ANTIGRAVITY_CLI elsewhere if it lives somewhere else.",
+            )}
+          </li>
         </ul>
       </section>
       <section className="help-topic">

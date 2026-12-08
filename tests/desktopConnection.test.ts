@@ -113,7 +113,7 @@ describe("desktop-only messaging", () => {
     try {
       expect(supervisor.open("claude", "claude-thread")).toMatchObject({ sendEnabled: false, readOnlyReason: "claude_history_only" });
       expect(supervisor.open("codex", "codex-thread")).toMatchObject({ sendEnabled: false, readOnlyReason: "codex_history_only" });
-      expect(supervisor.capabilities().create).toEqual({ claude: false, codex: false, cursor: false, deepseek: false });
+      expect(supervisor.capabilities().create).toEqual({ claude: false, codex: false, cursor: false, deepseek: false, antigravity: false });
       await expect(supervisor.create("codex", f.root)).rejects.toThrow("desktop_create_required");
       await expect(supervisor.create("claude", f.root)).rejects.toThrow("desktop_create_required");
       expect(spawn).not.toHaveBeenCalled();

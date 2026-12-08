@@ -46,6 +46,7 @@ const WHERE = (): Record<ToolId, string> => ({
   codex: tr("在 Codex 里用 /model 切换", "Switch it with /model in Codex"),
   cursor: tr("在 Cursor 的输入框下方切换", "Switch it under Cursor's input box"),
   deepseek: tr("在 DSH 的模型设置里切换", "Switch it in DSH's model settings"),
+  antigravity: tr("在 Antigravity 的设置或 agy 里切换", "Switch it in Antigravity settings or agy"),
 });
 
 interface Props {

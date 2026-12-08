@@ -45,6 +45,10 @@ function HelpZh() {
             <strong>DeepSeek Harness</strong>：在 DSH 里登录一次，密钥存在 <code>~/.dsh/.credentials.yaml</code>，MirrorMixCloud 每次运行时读它；也可以给 MirrorMixCloud 设环境变量{" "}
             <code>DEEPSEEK_API_KEY</code>。
           </li>
+          <li>
+            <strong>Antigravity (AGY)</strong>：运行 <code>irm https://antigravity.google/cli/install.ps1 | iex</code> 安装 <code>agy</code> 命令行，然后在终端运行一次{" "}
+            <code>agy</code> 完成登录。MirrorMixCloud 默认在 PATH 或 <code>%LOCALAPPDATA%\agy\bin</code> 找它，装在别处就把 <code>AIMISS_ANTIGRAVITY_CLI</code> 指过去。
+          </li>
           <li>登录跟着这台电脑的 Windows 账号走，登一次就一直有效，MirrorMixCloud 重启也不用重登。左栏里灰掉的工具，就是没找到它的命令行。</li>
         </ul>
       </Topic>

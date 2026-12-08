@@ -21,7 +21,7 @@ export class WorkflowError extends Error {
   }
 }
 
-const TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek"];
+const TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 const OPS: WorkflowCondition["op"][] = ["contains", "not_contains", "equals", "not_equals", "matches", "empty", "not_empty"];
 /** How much of a step's output is kept: enough to pass on, not a whole build log. */
 const OUTPUT_LIMIT = 200_000;

@@ -28,6 +28,7 @@ export interface SessionMeta {
   readOnlyReason?: string;
   model?: string;
   effort?: string;
+  contextTokens?: number;
   modelSwitch?: boolean;
   deletable?: boolean;
 }
@@ -83,6 +84,7 @@ function metaOf(frame: SessionWindow): SessionMeta {
     readOnlyReason: frame.readOnlyReason,
     model: frame.model,
     effort: frame.effort,
+    contextTokens: frame.contextTokens,
     modelSwitch: frame.modelSwitch,
     deletable: frame.deletable,
   };

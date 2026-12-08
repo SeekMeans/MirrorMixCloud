@@ -118,6 +118,7 @@ export function parseDeepseekEvents(events: DshEvent[], updatedAt: string): Pars
   let lastAt = "";
   let outputTokens = 0;
   let index = 0;
+  let contextTokens: number | undefined;
 
   const closeRound = (endedAt: string) => {
     if (!roundStart) return;
@@ -166,6 +167,13 @@ export function parseDeepseekEvents(events: DshEvent[], updatedAt: string): Pars
         const message = (data.message ?? {}) as Fields;
         const usage = (data.usage ?? {}) as Fields;
         if (typeof usage.outputTokens === "number") outputTokens += usage.outputTokens;
+        if (typeof usage.inputTokens === "number") {
+          const cacheRead = typeof usage.cacheReadInputTokens === "number" ? usage.cacheReadInputTokens : 0;
+          const cacheWrite = typeof usage.cacheCreationInputTokens === "number" ? usage.cacheCreationInputTokens : 0;
+          contextTokens = usage.inputTokens + cacheRead + cacheWrite;
+        } else if (typeof usage.promptTokens === "number") {
+          contextTokens = usage.promptTokens;
+        }
         if (!Array.isArray(message.content)) break;
         for (const part of message.content as Fields[]) {
           if (!part || typeof part !== "object") continue;
@@ -225,6 +233,7 @@ export function parseDeepseekEvents(events: DshEvent[], updatedAt: string): Pars
     ...(open && !running ? { idleSince: lastAt || updatedAt } : {}),
     ...(open ? { openActivityAt: lastAt || updatedAt } : {}),
     ...(model ? { model } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
     ...(agentPreset ? { agentPreset } : {}),
   };
 }

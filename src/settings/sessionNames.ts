@@ -34,7 +34,7 @@ export function createSessionNames(file: string): SessionNames {
       saved = {};
     }
     cache = new Map();
-    for (const tool of ["claude", "codex", "cursor", "deepseek"] as const) {
+    for (const tool of ["claude", "codex", "cursor", "deepseek", "antigravity"] as const) {
       const names = new Map<string, string>();
       const entries = saved[tool];
       if (entries && typeof entries === "object") {

@@ -6,6 +6,7 @@ import { parseCodexJsonl } from "../transcript/codex";
 import { resolveClaudeDataDir } from "./claudeData";
 import { readCodexHistory, transcriptStamp } from "../transcript/codexHistory";
 import { parseDeepseekEvents, readDshEvents } from "../transcript/deepseek";
+import { antigravitySessionFile, listAntigravityMeta, readAntigravitySession } from "./antigravity";
 import { liveTurnBubbles, mergeLiveTurn, parseCursorBubbles, parseCursorJsonl } from "../transcript/cursor";
 import { unseenClaudeSessionIds, unseenCodexSessionIds } from "./attention";
 import { archivedClaudeSessionIds, archivedCodexSessionIds, foldedClaudeSessionIds, isArchivedSessionsDir } from "./archive";
@@ -25,6 +26,8 @@ export interface CatalogRoots {
   cursorProjectsDir?: string;
   /** DeepSeek Harness's sessions folder (`~/.dsh/sessions`). */
   deepseekSessionsDir?: string;
+  /** Antigravity's data folders (`~/.gemini/antigravity`, `~/.gemini/antigravity-cli`). */
+  antigravityDirs?: string[];
   /** MirrorMixCloud's own list of Cursor chats deleted from the page. */
   hiddenSessionsFile?: string;
 }
@@ -34,6 +37,7 @@ export interface Catalog {
   codex: WorkspaceGroup[];
   cursor: WorkspaceGroup[];
   deepseek: WorkspaceGroup[];
+  antigravity: WorkspaceGroup[];
   quotas: QuotaSnapshot;
 }
 
@@ -167,9 +171,13 @@ function finishCursor(parsed: ParsedSession, stateDb?: string): ParsedSession {
   return withLiveTurn(applyCursorMeta(parsed, stateDb), stateDb);
 }
 
-function readParsed(tool: ToolId, filePath: string, stateDb?: string): ParsedSession | null {
+function readParsed(tool: ToolId, filePath: string, stateDb?: string, fallbackCwd?: string): ParsedSession | null {
   if (tool === "codex" && isCodexHistoryReference(filePath)) return readCodexSqliteSession(filePath);
   if (tool === "cursor" && filePath.startsWith("cursor:")) return cursorFromBubbles(filePath.slice("cursor:".length), stateDb);
+  if (tool === "antigravity") {
+    const parsed = readAntigravitySession(filePath, undefined, fallbackCwd);
+    return parsed ? settleAbandoned(parsed) : null;
+  }
   const stat = statSync(filePath);
   const hit = cache.get(filePath);
   const historyFiles = codexHistoryFiles.get(filePath) ?? [filePath];
@@ -207,9 +215,9 @@ function readParsed(tool: ToolId, filePath: string, stateDb?: string): ParsedSes
 }
 
 /** Reads one transcript without walking every session directory. */
-export function readSession(tool: ToolId, filePath: string, stateDb?: string): StoredSession | null {
+export function readSession(tool: ToolId, filePath: string, stateDb?: string, fallbackCwd?: string): StoredSession | null {
   try {
-    const parsed = readParsed(tool, filePath, stateDb);
+    const parsed = readParsed(tool, filePath, stateDb, fallbackCwd);
     if (!parsed?.cwd) return null;
     const name = tool === "codex" ? codexThreadName(parsed.id) : undefined;
     return { ...parsed, ...(name ? { title: name } : {}), filePath };
@@ -223,7 +231,117 @@ function claudeDataDir(roots: CatalogRoots): string | null {
   return resolveClaudeDataDir() || null;
 }
 
-export function indexSessions(roots: CatalogRoots): { claude: StoredSession[]; codex: StoredSession[]; cursor: StoredSession[]; deepseek: StoredSession[] } {
+/**
+ * Claude transcripts linked by `derived-from` (`via: "clear"` / `"compact"`) belong to one logical conversation.
+ * In each connected lineage component, only the most recently updated transcript stays in the list; the others fold
+ * behind it, and `winnerById` maps every id in the component to that winner so pins and live sessions follow along.
+ */
+export function foldClearedClaude<T extends { id: string; updatedAt: string; clearedFrom?: string[] }>(
+  sessions: T[],
+): { visible: T[]; winnerById: Map<string, T> } {
+  const byId = new Map<string, T>();
+  const neighbors = new Map<string, Set<string>>();
+  const link = (a: string, b: string) => {
+    let sa = neighbors.get(a);
+    if (!sa) neighbors.set(a, (sa = new Set()));
+    sa.add(b);
+    let sb = neighbors.get(b);
+    if (!sb) neighbors.set(b, (sb = new Set()));
+    sb.add(a);
+  };
+  for (const session of sessions) {
+    const key = session.id.toLowerCase();
+    byId.set(key, session);
+    if (!neighbors.has(key)) neighbors.set(key, new Set());
+    for (const prior of session.clearedFrom ?? []) {
+      const p = prior.toLowerCase();
+      if (p && p !== key) link(key, p);
+    }
+  }
+  const visited = new Set<string>();
+  const visible: T[] = [];
+  const winnerById = new Map<string, T>();
+  for (const session of sessions) {
+    const start = session.id.toLowerCase();
+    if (visited.has(start)) continue;
+    const queue = [start];
+    const component: string[] = [];
+    visited.add(start);
+    while (queue.length) {
+      const cur = queue.shift()!;
+      component.push(cur);
+      for (const next of neighbors.get(cur) ?? []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    const present = component.map((id) => byId.get(id)).filter((item): item is T => Boolean(item));
+    if (!present.length) continue;
+    present.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : a.id.localeCompare(b.id)));
+    const winner = present[0];
+    visible.push(winner);
+    for (const id of component) winnerById.set(id, winner);
+  }
+  return { visible, winnerById };
+}
+
+/**
+ * Finds a newer Claude transcript in `projectDir` that replaced `id` via `/clear` or `/compact` rollover
+ * (`derived-from`), written at or after `afterMs`.
+ */
+export function findClaudeSuccessor(projectDir: string, id: string, afterMs: number): StoredSession | null {
+  if (!projectDir || !id || !existsSync(projectDir)) return null;
+  const target = id.toLowerCase();
+  let best: StoredSession | null = null;
+  let names: string[];
+  try {
+    names = readdirSync(projectDir);
+  } catch {
+    return null;
+  }
+  for (const name of names) {
+    if (!name.endsWith(".jsonl")) continue;
+    const candidateId = name.slice(0, -6).toLowerCase();
+    if (candidateId === target) continue;
+    const filePath = path.join(projectDir, name);
+    let mtimeMs = 0;
+    try {
+      mtimeMs = statSync(filePath).mtimeMs;
+    } catch {
+      continue;
+    }
+    if (mtimeMs < afterMs) continue;
+    const parsed = readParsed("claude", filePath);
+    if (!parsed || !parsed.clearedFrom?.includes(target)) continue;
+    if (!best || parsed.updatedAt > best.updatedAt) best = { ...parsed, filePath };
+  }
+  return best;
+}
+
+/** Resolves a Claude session id that was folded into a newer `/clear` or `/compact` successor. */
+export function resolveClaudeLineage(roots: CatalogRoots, id: string): StoredSession | null {
+  const dataDir = claudeDataDir(roots) ?? "";
+  const hiddenClaude = archivedClaudeSessionIds(dataDir);
+  const claude = listClaudeSessionFiles(roots.claudeProjectsDir).flatMap((filePath) => {
+    const parsed = readParsed("claude", filePath);
+    if (!parsed || hiddenClaude.has(parsed.id.toLowerCase())) return [];
+    return [{ ...parsed, filePath }];
+  });
+  const folded = foldedClaudeSessionIds(dataDir, new Set(claude.map((session) => session.id.toLowerCase())));
+  const desktopVisible = claude.filter((session) => !folded.has(session.id.toLowerCase()));
+  const { winnerById } = foldClearedClaude(desktopVisible);
+  return winnerById.get(id.toLowerCase()) ?? null;
+}
+
+export function indexSessions(roots: CatalogRoots): {
+  claude: StoredSession[];
+  codex: StoredSession[];
+  cursor: StoredSession[];
+  deepseek: StoredSession[];
+  antigravity: StoredSession[];
+} {
   const dataDir = claudeDataDir(roots) ?? "";
   const hiddenClaude = archivedClaudeSessionIds(dataDir);
   const hiddenCodex = archivedCodexSessionIds(roots.codexSessionsDir);
@@ -234,7 +352,8 @@ export function indexSessions(roots: CatalogRoots): { claude: StoredSession[]; c
     return [{ ...parsed, filePath }];
   });
   const folded = foldedClaudeSessionIds(dataDir, new Set(claude.map((session) => session.id.toLowerCase())));
-  const visibleClaude = claude.filter((session) => !folded.has(session.id.toLowerCase()));
+  const desktopVisible = claude.filter((session) => !folded.has(session.id.toLowerCase()));
+  const visibleClaude = foldClearedClaude(desktopVisible).visible;
   const codexById = new Map<string, StoredSession>();
   for (const filePath of listCodexSessionFiles(roots.codexSessionsDir)) {
     const parsed = readParsed("codex", filePath);
@@ -253,7 +372,12 @@ export function indexSessions(roots: CatalogRoots): { claude: StoredSession[]; c
   if (desktop) for (const session of listCodexSqliteSessions(roots.codexSessionsDir, desktop.threads)) {
     const id = session.id.toLowerCase();
     if (hiddenCodex.has(id) || desktop.subagents.has(id) || desktop.archived.has(id) || desktop.cliOnly.has(id)) continue;
-    codexById.set(id, { ...session, title: desktop.names.get(id) || session.title });
+    const prev = codexById.get(id);
+    codexById.set(id, {
+      ...session,
+      title: desktop.names.get(id) || session.title,
+      ...(session.contextTokens === undefined && prev?.contextTokens !== undefined ? { contextTokens: prev.contextTokens } : {}),
+    });
   }
   const codex = [...codexById.values()];
   const hiddenCursor = hiddenSessionIds(roots.hiddenSessionsFile);
@@ -274,7 +398,12 @@ export function indexSessions(roots: CatalogRoots): { claude: StoredSession[]; c
     if (!parsed || !parsed.messages.some((message) => message.role === "user")) return [];
     return [{ ...parsed, filePath }];
   });
-  return { claude: visibleClaude, codex, cursor, deepseek };
+  const antigravity = listAntigravityMeta(roots.antigravityDirs).flatMap((meta) => {
+    const parsed = readParsed("antigravity", meta.filePath, undefined, meta.cwd);
+    if (!parsed || !parsed.cwd) return [];
+    return [{ ...parsed, filePath: meta.filePath }];
+  });
+  return { claude: visibleClaude, codex, cursor, deepseek, antigravity };
 }
 
 /** The open round stops on a call that asks the person (AskUserQuestion, a plan to approve) with no answer yet. */
@@ -303,6 +432,15 @@ function summaryOf(tool: ToolId, session: StoredSession, pinned: Set<string>, un
   };
 }
 
+function directoryExists(dir: string): boolean {
+  if (!dir) return false;
+  try {
+    return statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Lays Codex sessions out the way its desktop app does: one group per project, in the app's order,
  * each holding its assigned threads (or matching working folders); then threads without a project.
@@ -319,7 +457,8 @@ function groupCodex(
   const newestFirst = (list: StoredSession[]) => [...list].sort((a, b) => (when(a) < when(b) ? 1 : -1));
   const summaries = (list: StoredSession[]) => newestFirst(list).map((session) => summaryOf("codex", session, pinned, unseen));
 
-  const byProject = new Map<string, StoredSession[]>(desktop.projects.map((root) => [codexPathKey(root), []]));
+  const existingProjects = desktop.projects.filter((root) => directoryExists(plainPath(root)));
+  const byProject = new Map<string, StoredSession[]>(existingProjects.map((root) => [codexPathKey(root), []]));
   const loose: StoredSession[] = [];
   const local: StoredSession[] = [];
   for (const session of sessions) {
@@ -338,12 +477,12 @@ function groupCodex(
     }
   }
 
-  const groups: WorkspaceGroup[] = desktop.projects.map((root) => {
+  const groups: WorkspaceGroup[] = existingProjects.map((root) => {
     const key = codexPathKey(root);
     const projectName = desktop.projectNames.get(key);
     return {
       path: plainPath(root),
-      missing: !existsSync(plainPath(root)),
+      missing: false,
       sessions: summaries(byProject.get(key) ?? []),
       ...(projectName ? { projectName } : {}),
     };
@@ -351,7 +490,9 @@ function groupCodex(
   groups.push(...group("codex", local, pinned, unseen));
   if (loose.length) {
     const root = desktop.projectlessRoot ? plainPath(desktop.projectlessRoot) : path.dirname(newestFirst(loose)[0].cwd);
-    groups.push({ path: root, label: "任务", missing: !existsSync(root), sessions: summaries(loose) });
+    if (directoryExists(root)) {
+      groups.push({ path: root, label: "任务", missing: false, sessions: summaries(loose) });
+    }
   }
   return groups.map(group => desktop.pinnedProjects.has(codexPathKey(group.path)) || group.sessions.some(session => session.pinned)
     ? { ...group, pinned: true } : group);
@@ -360,15 +501,17 @@ function groupCodex(
 function group(tool: ToolId, sessions: StoredSession[], pinned: Set<string>, unseen: Set<string>): WorkspaceGroup[] {
   const groups = new Map<string, { path: string; sessions: StoredSession[] }>();
   for (const session of sessions) {
+    if (!directoryExists(session.cwd)) continue;
     const key = path.resolve(session.cwd).toLocaleLowerCase();
     const current = groups.get(key);
     if (!current) groups.set(key, { path: session.cwd, sessions: [session] });
     else {
       current.sessions.push(session);
-      if (!existsSync(current.path) && existsSync(session.cwd)) current.path = session.cwd;
+      if (!directoryExists(current.path) && directoryExists(session.cwd)) current.path = session.cwd;
     }
   }
   return [...groups.values()]
+    .filter((entry) => directoryExists(entry.path))
     .map((entry) => {
       const ordered = [...entry.sessions].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
       const summaries: SessionSummary[] = ordered.map((session) => {
@@ -387,7 +530,7 @@ function group(tool: ToolId, sessions: StoredSession[], pinned: Set<string>, uns
       });
       return {
         path: entry.path,
-        missing: !existsSync(entry.path),
+        missing: false,
         sessions: summaries,
         latest: ordered[0]?.updatedAt ?? "",
       };
@@ -412,11 +555,24 @@ export function readCatalog(roots: CatalogRoots, codexCreatedHere?: (id: string)
       .filter((session) => session.unseen)
       .map((session) => session.id.toLowerCase()),
   );
+  const antigravityMeta = listAntigravityMeta(roots.antigravityDirs);
+  const antigravityPinned = new Set(antigravityMeta.filter((session) => session.pinned).map((session) => session.id.toLowerCase()));
+  const antigravityUnseen = new Set(antigravityMeta.filter((session) => session.unseen).map((session) => session.id.toLowerCase()));
+  const claudePinned = new Set(pinnedClaudeSessionIds(dataDir));
+  const claudeUnseen = unseenClaudeSessionIds(dataDir);
+  for (const session of indexed.claude) {
+    if (session.clearedFrom?.some((prior) => claudePinned.has(prior.toLowerCase()))) {
+      claudePinned.add(session.id.toLowerCase());
+    }
+  }
   return {
-    claude: group("claude", indexed.claude, pinnedClaudeSessionIds(dataDir), unseenClaudeSessionIds(dataDir)),
+    claude: group("claude", indexed.claude, claudePinned, claudeUnseen),
     codex: codexGroups(roots, indexed.codex, codexCreatedHere),
     cursor: group("cursor", indexed.cursor, pinnedCursorIds(roots.cursorStateDb), cursorUnseen),
     deepseek: group("deepseek", indexed.deepseek, new Set(), new Set()),
+    antigravity: group("antigravity", indexed.antigravity, antigravityPinned, antigravityUnseen),
     quotas: readQuotas(roots),
   };
 }
+
+export { antigravitySessionFile };

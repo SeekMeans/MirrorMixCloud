@@ -33,6 +33,7 @@ const TOOL_COLOR: Record<ToolId, string> = {
   codex: "var(--ink)",
   cursor: "var(--faint)",
   deepseek: "#4d6bfe",
+  antigravity: "#0ea5e9",
 };
 
 function duration(ms: number): string {

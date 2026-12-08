@@ -22,6 +22,9 @@ const deepseekApp = proc(`"${win(deepseekDir, "DeepSeek Harness.exe")}" `);
 const deepseekUpdated = proc(`"${win(deepseekDir, "DeepSeek Harness.exe")}" --updated`);
 const deepseekHelper = proc(`"${win(deepseekDir, "DeepSeek Harness.exe")}" --type=renderer --lang=zh-CN`);
 const deepseekCli = proc(`"${win(deepseekDir, "DeepSeek Harness.exe")}" --expose-internals cli.js headless --json -`);
+const antigravityDir = win("C:", "Users", "me", "AppData", "Local", "Programs", "antigravity");
+const antigravityApp = proc(`"${win(antigravityDir, "Antigravity.exe")}" `);
+const antigravityHelper = proc(`"${win(antigravityDir, "Antigravity.exe")}" --type=renderer --lang=zh-CN`);
 // The command-line programs this server starts are not the tool's own app.
 const claudeCli = proc(`${win("C:", "Users", "me", "AppData", "Local", "Claude-Data", "claude-code", "2.1", "claude.exe")} --resume abc`);
 const codexCli = proc(`node.exe ${win("C:", "nvm4w", "nodejs", "node_modules", "@openai", "codex", "bin", "codex.js")} resume abc`);
@@ -42,8 +45,20 @@ describe("tool settings", () => {
   });
 
   it("counts a tool as open only when its desktop app is running", () => {
-    expect(detectTools([claudeCli, codexCli, deepseekHelper, deepseekCli])).toEqual({ claude: { running: false }, codex: { running: false }, cursor: { running: false }, deepseek: { running: false } });
-    expect(detectTools([claudeApp, codexCli, cursorApp, deepseekApp])).toEqual({ claude: { running: true }, codex: { running: false }, cursor: { running: true }, deepseek: { running: true } });
+    expect(detectTools([claudeCli, codexCli, deepseekHelper, deepseekCli, antigravityHelper])).toEqual({
+      claude: { running: false },
+      codex: { running: false },
+      cursor: { running: false },
+      deepseek: { running: false },
+      antigravity: { running: false },
+    });
+    expect(detectTools([claudeApp, codexCli, cursorApp, deepseekApp, antigravityApp])).toEqual({
+      claude: { running: true },
+      codex: { running: false },
+      cursor: { running: true },
+      deepseek: { running: true },
+      antigravity: { running: true },
+    });
     expect(detectTools([codexApp]).codex.running).toBe(true);
     expect(detectTools([deepseekHelper, deepseekUpdated]).deepseek.running).toBe(true);
   });
@@ -51,13 +66,20 @@ describe("tool settings", () => {
   it("reports a tool as usable from its command line, not from its desktop app", () => {
     const root = mkdtempSync(path.join(tmpdir(), "aimiss-ready-"));
     // Every app is open, but only Claude and Codex have a command line on this PC.
-    const settings = createSettingsStore(path.join(root, "settings.json"), () => [claudeApp, codexApp, cursorApp, deepseekApp], () => ({
+    const settings = createSettingsStore(path.join(root, "settings.json"), () => [claudeApp, codexApp, cursorApp, deepseekApp, antigravityApp], () => ({
       claude: true,
       codex: true,
       cursor: false,
       deepseek: false,
+      antigravity: false,
     }));
-    expect(settings.status()).toEqual({ claude: { running: true }, codex: { running: true }, cursor: { running: false }, deepseek: { running: false } });
+    expect(settings.status()).toEqual({
+      claude: { running: true },
+      codex: { running: true },
+      cursor: { running: false },
+      deepseek: { running: false },
+      antigravity: { running: false },
+    });
     expect(settings.usable("claude")).toBe(true);
     expect(settings.usable("cursor")).toBe(false);
     // Without that list the tools' apps still stand in, as they did before.
@@ -84,8 +106,8 @@ describe("tool settings", () => {
       const first = (await (await fetch(`${base}/api/settings`)).json()) as { host: string };
       expect(first.host).toBeTruthy();
       expect(first).toMatchObject({
-        tools: ["claude", "codex", "cursor", "deepseek"],
-        status: { claude: { running: false }, codex: { running: true }, cursor: { running: false }, deepseek: { running: false } },
+        tools: ["claude", "codex", "cursor", "deepseek", "antigravity"],
+        status: { claude: { running: false }, codex: { running: true }, cursor: { running: false }, deepseek: { running: false }, antigravity: { running: false } },
       });
 
       const saved = await fetch(`${base}/api/settings`, { method: "PUT", headers: json, body: JSON.stringify({ tools: ["cursor", "codex", "nope"] }) });

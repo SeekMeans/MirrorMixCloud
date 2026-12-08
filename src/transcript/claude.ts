@@ -219,6 +219,7 @@ interface OpenCall {
 export function parseClaudeJsonl(fileName: string, content: string, updatedAt: string): ParsedSession | null {
   let cwd = "";
   let customTitle = "";
+  const clearedFrom: string[] = [];
   const messages: TranscriptMessage[] = [];
   let last: "human" | "assistant_text" | "tool_only" | "interrupted" | "local_command" | "none" = "none";
   let interruptedAt: number | undefined;
@@ -228,6 +229,7 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
   let contextTokens: number | undefined;
   let lastReplyAt = "";
   let cutOffAt = "";
+  let localCommandAt = "";
   let sawHuman = false;
   let index = 0;
   let stream = "";
@@ -271,13 +273,62 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
     if (record.type === "custom-title" && typeof record.customTitle === "string" && record.customTitle.trim()) {
       customTitle = record.customTitle.trim();
     }
+    // `/clear` (or a cross-file `/compact` rollover) starts a new transcript that names the one it replaced.
+    // Resuming writes the same record with `via: "resume"` naming the session itself; only cross-file clear/compact links two transcripts.
+    if (record.type === "derived-from" && Array.isArray(record.sessions)) {
+      const selfId = fileName.replace(/\.jsonl$/i, "").toLowerCase();
+      for (const source of record.sessions as Array<{ id?: unknown; via?: unknown }>) {
+        if ((source?.via !== "clear" && source?.via !== "compact") || typeof source.id !== "string") continue;
+        const prior = source.id.toLowerCase();
+        if (prior !== selfId && !clearedFrom.includes(prior)) clearedFrom.push(prior);
+      }
+    }
     const timestamp = typeof record.timestamp === "string" ? record.timestamp : "";
     // Sub-agent records belong to their own transcript; only the call that started them shows here.
     const sidechain = record.isSidechain === true;
+    // Claude Code 2.1 writes local slash-command output (`/compact`, `/clear`, `/model`…) and compaction boundaries as `type: "system"`.
+    if (record.type === "system" && !sidechain) {
+      if (record.subtype === "local_command") {
+        const text = typeof record.content === "string" ? record.content : "";
+        if (text) model = switchedModel(text) || model;
+        if (timestamp) {
+          lastActivity = timestamp;
+          localCommandAt = timestamp;
+          if (round) round.endedAt = timestamp;
+        }
+        closeRound();
+        last = "local_command";
+        continue;
+      }
+      if (record.subtype === "compact_boundary") {
+        contextTokens = 0;
+        cutOffAt = "";
+        if (timestamp) {
+          lastActivity = timestamp;
+          localCommandAt = timestamp;
+          if (round) round.endedAt = timestamp;
+        }
+        if (calls.size === 0) {
+          closeRound();
+          last = "local_command";
+        }
+        continue;
+      }
+    }
     // When the context fills up, Claude Code writes its own long summary as a user message. Nobody typed it.
     if (record.isCompactSummary === true) {
       // The context it replaces is gone; the next reply says how big the new one is.
       contextTokens = 0;
+      cutOffAt = "";
+      if (timestamp) {
+        lastActivity = timestamp;
+        localCommandAt = timestamp;
+        if (round) round.endedAt = timestamp;
+      }
+      if (calls.size === 0) {
+        closeRound();
+        last = "local_command";
+      }
       continue;
     }
     const message = record.message as { id?: string; role?: string; content?: unknown; usage?: { output_tokens?: number } } | undefined;
@@ -307,6 +358,7 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
       if (extracted.text && isLocalCommandOutput(extracted.text)) {
         model = switchedModel(extracted.text) || model;
         // The command finished in the client; nothing is running and no reply is coming.
+        if (timestamp) localCommandAt = timestamp;
         if (round && timestamp) round.endedAt = timestamp;
         closeRound();
         last = "local_command";
@@ -419,7 +471,10 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
   }
 
   if (!cwd) return null;
-  const firstUser = messages.find((message) => message.role === "user")?.text ?? "";
+  const firstUser =
+    messages.find((message) => message.role === "user" && !/^\s*<command-name>/.test(message.text))?.text ??
+    messages.find((message) => message.role === "user")?.text ??
+    "";
   const id = fileName.replace(/\.jsonl$/i, "");
   const turnComplete = !sawHuman || last === "assistant_text" || last === "interrupted" || last === "local_command";
   // Waiting on nothing: every tool call has its result, yet no reply has come.
@@ -456,5 +511,7 @@ export function parseClaudeJsonl(fileName: string, content: string, updatedAt: s
     ...(contextTokens !== undefined ? { contextTokens } : {}),
     ...(lastReplyAt ? { lastReplyAt } : {}),
     ...(cutOffAt ? { cutOffAt } : {}),
+    ...(clearedFrom.length ? { clearedFrom } : {}),
+    ...(localCommandAt ? { localCommandAt } : {}),
   };
 }

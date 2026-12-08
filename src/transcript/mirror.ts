@@ -21,9 +21,11 @@ export function createScreenMirror(cols = 100, rows = 28): ScreenMirror {
   let reply: ((data: string) => void) | undefined;
   term.onData((data) => reply?.(data));
   const refresh = () => {
+    const active = term.buffer.active;
+    const base = active.baseY;
     const next: string[] = [];
     for (let row = 0; row < term.rows; row += 1) {
-      next.push(term.buffer.active.getLine(row)?.translateToString(true) ?? "");
+      next.push(active.getLine(base + row)?.translateToString(true) ?? "");
     }
     lines = next;
   };

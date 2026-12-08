@@ -14,7 +14,7 @@ describe("desktop workbench copy", () => {
     const session = { tool: "codex", updatedAt: "", status: "idle", working: false, pinned: false, unseen: false } as const;
     const props: SidebarProps = {
       view: "tool", tool: "codex", tools: ["codex"], offlineTools: [], host: "",
-      catalog: { claude: [], cursor: [], deepseek: [], codex: [{ path: workspace, missing: false, sessions: [
+      catalog: { claude: [], cursor: [], deepseek: [], antigravity: [], codex: [{ path: workspace, missing: false, sessions: [
         { ...session, id: "created", title: "自己新建", deletable: true },
         { ...session, id: "external", title: "外部会话" },
       ] }] },

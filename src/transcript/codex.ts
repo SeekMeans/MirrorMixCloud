@@ -8,6 +8,7 @@ function titleFrom(text: string, fallback: string): string {
 }
 
 interface Usage {
+  input_tokens?: number;
   output_tokens?: number;
 }
 
@@ -53,6 +54,7 @@ export function parseCodexJsonl(content: string, updatedAt: string): ParsedSessi
   let interruptedAt: number | undefined;
   let model = "";
   let effort = "";
+  let contextTokens: number | undefined;
 
   const push = (message: Omit<TranscriptMessage, "id">) => messages.push({ id: `x-${messages.length}`, ...message });
   // Some versions write both event_msg and response_item for the same words. Match copies one by one
@@ -142,6 +144,9 @@ export function parseCodexJsonl(content: string, updatedAt: string): ParsedSessi
     const cursor = index;
     if (payload.type === "token_count") {
       const info = payload.info as { total_token_usage?: Usage; last_token_usage?: Usage } | null | undefined;
+      if (typeof info?.last_token_usage?.input_tokens === "number") {
+        contextTokens = info.last_token_usage.input_tokens;
+      }
       const total = info?.total_token_usage?.output_tokens;
       // The running total resets after a compaction; keep counting from where it restarts.
       if (typeof total === "number") {
@@ -201,5 +206,6 @@ export function parseCodexJsonl(content: string, updatedAt: string): ParsedSessi
     ...(interruptedAt === undefined ? {} : { interruptedAt }),
     ...(model ? { model } : {}),
     ...(model && effort ? { effort } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
   };
 }

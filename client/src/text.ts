@@ -6,6 +6,7 @@ export const toolName: Record<ToolId, string> = {
   codex: "Codex",
   cursor: "Cursor",
   deepseek: "DSH",
+  antigravity: "AGY",
 };
 
 /** Process outcomes still worth a word. A live reply uses “运行中”; a finished unseen reply uses a dot. Read at render time. */
@@ -98,6 +99,34 @@ const ERRORS: Record<string, [string, string]> = {
   deepseek_key: ["DSH 的命令行没有拿到 API Key。先在 DSH 的模型设置里填好 Key，再从这里发送。", "DSH's command line has no API key. Set the key in DSH's model settings, then send from here."],
   deepseek_auth: ["DeepSeek 拒绝了这个 API Key。到 DSH 的模型设置里检查 Key 是否有效。", "DeepSeek refused the API key. Check that it is valid in DSH's model settings."],
   deepseek_failed: ["DSH 的命令行启动后马上失败了。MirrorMixCloud 的终端输出里有原因。", "DSH's command line failed right after starting. MirrorMixCloud's terminal output says why."],
+  antigravity_app_session: [
+    "这条会话是在 Antigravity 桌面端建的，桌面端当前没有开着，agy 命令行又只能继续自己建的会话，所以这里暂时只能查看。打开 Antigravity 桌面端后就能从这里发送。",
+    "This conversation was started in the Antigravity desktop app, which is not open, and the agy CLI can only continue its own conversations, so it is view only for now. Open Antigravity to send from here.",
+  ],
+  antigravity_desktop_locked: [
+    "电脑锁屏了，没法往 Antigravity 桌面端窗口发送消息。解锁后再试，或新建 CLI 会话对话。",
+    "The computer is locked, so MirrorMixCloud cannot send into the Antigravity desktop window. Unlock it and try again, or start a new CLI conversation.",
+  ],
+  antigravity_desktop_missing: [
+    "没有找到打开的 Antigravity 桌面端窗口。打开 Antigravity 后再发送。",
+    "No open Antigravity desktop window was found. Open Antigravity, then send again.",
+  ],
+  antigravity_desktop_unavailable: [
+    "没有在 Antigravity 桌面端窗口里找到这条会话。先在桌面端里点开它，再从这里发送。",
+    "This conversation was not found in the Antigravity desktop window. Open it there first, then send from here.",
+  ],
+  antigravity_desktop_failed: [
+    "消息没有从 Antigravity 桌面端窗口发出，请查看桌面端输入框或 MirrorMixCloud 日志。",
+    "The message was not sent from the Antigravity desktop window. Check the desktop input box or MirrorMixCloud logs.",
+  ],
+  antigravity_login: [
+    "Antigravity 命令行还没登录。在这台电脑的终端里运行一次 agy 完成登录，再重新发送。",
+    "Antigravity's command line is not signed in. Run agy once in a terminal on this computer to sign in, then send again.",
+  ],
+  antigravity_failed: [
+    "Antigravity 命令行启动后马上失败了。MirrorMixCloud 的终端输出里有原因。",
+    "Antigravity's command line failed right after starting. MirrorMixCloud's terminal output says why.",
+  ],
   cursor_failed: [
     "没能启动 Cursor 命令行回复。确认本机已安装 cursor-agent，或看 MirrorMixCloud 的终端输出。",
     "Could not start a Cursor command-line reply. Check that cursor-agent is installed, or read MirrorMixCloud's terminal output.",

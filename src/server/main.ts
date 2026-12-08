@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { commandPtyCompatibility } from "../process/commandPty";
@@ -14,6 +14,7 @@ import type { ProcessInfo } from "../process/occupancy";
 import type { ToolId } from "../shared/types";
 import { createCursorComposer } from "../process/cursorComposer";
 import { createDesktopComposer } from "../process/desktopComposer";
+import { createAntigravityComposer } from "../process/antigravityComposer";
 import { terminalElevation } from "../process/terminalPrivilege";
 import { claudeChildEnv, claudeHostAuthForLaunch, claudeHostSignedIn, readClaudeSettingsEnv } from "../process/hostAuth";
 import { queueCodexMessage } from "../process/codexQueue";
@@ -23,12 +24,15 @@ import { createSessionNames } from "../settings/sessionNames";
 import { createCursorChat, resolveCursorAgent, startCursorRun } from "../process/cursorAgent";
 import { createDeepseekApp } from "../process/deepseekApp";
 import { deepseekExeFrom, readDeepseekKey, resolveDeepseek, startDeepseekRun, type DeepseekBins } from "../process/deepseekAgent";
+import { resolveAntigravity, startAntigravityRun, type AntigravityBins } from "../process/antigravityAgent";
+import { antigravityUsageQuota, createAntigravityUsageReader } from "../process/antigravityUsage";
+import { defaultAntigravityDirs } from "../catalog/antigravity";
 import { createWorkstationLock } from "../process/workstationLock";
 import { projectCliPaths, resolveBins, terminalEnv } from "../process/launch";
 import { createSupervisor } from "../process/supervisor";
 import { createTunnel, loadRemoteServer } from "../remote/tunnel";
 import { dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataDir";
-import { createSettingsStore } from "../settings/toolSettings";
+import { createSettingsStore, detectTools } from "../settings/toolSettings";
 import { readStatusLineQuota } from "../catalog/quotas";
 import { codexDesktopSession } from "../catalog/codexDesktop";
 import { resolveClaudeDataDir } from "../catalog/claudeData";
@@ -111,6 +115,9 @@ const roots = {
   cursorStateDb: process.env.AIMISS_CURSOR_DB || path.join(process.env.APPDATA || "", "Cursor", "User", "globalStorage", "state.vscdb"),
   cursorProjectsDir: process.env.AIMISS_CURSOR_PROJECTS || path.join(home, ".cursor", "projects"),
   deepseekSessionsDir: process.env.AIMISS_DEEPSEEK_ROOT || path.join(home, ".dsh", "sessions"),
+  antigravityDirs: process.env.AIMISS_ANTIGRAVITY_ROOT
+    ? process.env.AIMISS_ANTIGRAVITY_ROOT.split(path.delimiter).filter(Boolean)
+    : defaultAntigravityDirs(home),
   hiddenSessionsFile: path.join(dataHome, "deleted-sessions.json"),
 };
 const cursorBins = resolveCursorAgent(process.env.AIMISS_CURSOR_AGENT || path.join(process.env.LOCALAPPDATA || "", "cursor-agent"));
@@ -156,6 +163,16 @@ function where(name: string): string[] {
   const local = projectCliPaths(appRoot, name).filter(existsSync);
   return name === "claude" ? [...local, ...onPath] : [...onPath, ...local];
 }
+let antigravityFound: AntigravityBins | null | undefined;
+function antigravityBins(): AntigravityBins | null {
+  if (antigravityFound && existsSync(antigravityFound.exe)) return antigravityFound;
+  antigravityFound = resolveAntigravity(process.env.AIMISS_ANTIGRAVITY_CLI, where, home);
+  return antigravityFound;
+}
+const antigravityUsage = createAntigravityUsageReader({
+  getBins: antigravityBins,
+  cacheFile: path.join(dataHome, "antigravity-usage.json"),
+});
 // Desktop mode neither requires CLI installs nor reads their authentication.
 const installedBins = desktopOnly ? { claudeExe: "", nodeExe: "", codexJs: "" } : resolveBins(where, process.execPath, file =>
   execFileSync(file, ["--help"], { encoding: "utf8", windowsHide: true, timeout: 10_000 }), existsSync);
@@ -178,6 +195,7 @@ function plainEnv(): Record<string, string> {
 const desktop = createDesktopComposer("claude", path.join(dataHome, "claude-desktop-usage.json"));
 const codexDesktop = createDesktopComposer("codex");
 const cursorDesktop = createCursorComposer();
+const antigravityDesktop = createAntigravityComposer();
 const workstation = createWorkstationLock();
 /**
  * 用户管理: a Codex started in a user's folder is fenced in with Codex's own sandbox. Which form depends on whether
@@ -208,13 +226,28 @@ const supervisor = createSupervisor({
   // the latest in claude-usage.json. By the owner's decision (2026-12-05) the desktop app's usage button and panel
   // are no longer read: the button named only one window, the panel was read only at a screen lock and went
   // stale for days, and walking the app's window every minute cost more than it told.
-  claudeUsage: () => readStatusLineQuota(path.join(dataHome, "claude-usage.json")),
+  claudeUsage: () => {
+    const primary = path.join(dataHome, "claude-usage.json");
+    const legacy = path.join(os.homedir(), LEGACY_DATA_DIR_NAME, "claude-usage.json");
+    let chosen = primary;
+    try {
+      const pTime = existsSync(primary) ? statSync(primary).mtimeMs : -1;
+      const lTime = legacy !== primary && existsSync(legacy) ? statSync(legacy).mtimeMs : -1;
+      if (lTime > pTime) chosen = legacy;
+    } catch {
+      /* fall back to primary */
+    }
+    return readStatusLineQuota(chosen);
+  },
   cursorUsage: () => cursorUsageQuota(cursorUsage?.current() ?? null),
+  antigravityUsage: () => antigravityUsageQuota(antigravityUsage.current()),
   disposeExtra: () => {
     cursorUsage?.dispose();
+    antigravityUsage.dispose();
     desktop.dispose();
     codexDesktop.dispose();
     cursorDesktop.dispose();
+    antigravityDesktop.dispose();
     workstation.dispose();
   },
   createCursorChat: cursorBins ? (cwd) => createCursorChat(cursorBins, cwd) : undefined,
@@ -228,6 +261,15 @@ const supervisor = createSupervisor({
     const key = readDeepseekKey(path.join(process.env.DSH_HOME || path.join(home, ".dsh"), ".credentials.yaml"));
     return startDeepseekRun(found, cwd, text, sessionId, onExit, key);
   },
+  startAntigravity: (cwd, text, sessionId, onExit) => {
+    const found = antigravityBins();
+    if (!found) throw new Error("Antigravity CLI (agy) is not installed");
+    return startAntigravityRun(found, cwd, text, sessionId, onExit);
+  },
+  antigravityReady: () => Boolean(antigravityBins()),
+  submitAntigravityDesktop: (title, text, replaceDraft) => antigravityDesktop.submit(title, text, replaceDraft),
+  stopAntigravityDesktop: (title) => antigravityDesktop.stop(title),
+  antigravityDesktopOpen: () => detectTools(listProcesses()).antigravity.running,
   workstationLocked: () => workstation.locked(),
   queueCodex: (id, cwd, text) => queueCodexMessage(bins, id, cwd, text, codexGuard(cwd)),
   spawn(spec) {
@@ -262,6 +304,7 @@ const cliReady = (): Record<ToolId, boolean> => ({
   codex: Boolean(bins.codexJs || bins.codexExe),
   cursor: Boolean(cursorBins),
   deepseek: Boolean(deepseekBins()),
+  antigravity: Boolean(antigravityBins()) || detectTools(listProcesses()).antigravity.running,
 });
 const settings = createSettingsStore(process.env.AIMISS_SETTINGS || path.join(dataHome, "settings.json"), listProcesses, cliReady);
 // Reaching this PC from outside through your own server, switched on in Settings.

@@ -24,7 +24,7 @@ export function createHiddenSessions(file: string): HiddenSessions {
       saved = {};
     }
     cache = new Map();
-    for (const tool of ["claude", "codex", "cursor", "deepseek"] as const) {
+    for (const tool of ["claude", "codex", "cursor", "deepseek", "antigravity"] as const) {
       const ids = Array.isArray(saved[tool]) ? saved[tool].filter((id): id is string => typeof id === "string") : [];
       cache.set(tool, new Set(ids.map((id) => id.toLowerCase())));
     }

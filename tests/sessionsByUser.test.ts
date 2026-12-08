@@ -12,7 +12,7 @@ beforeAll(async () => {
 
 const group = (path: string, extra: Partial<WorkspaceGroup> = {}): WorkspaceGroup => ({ path, missing: false, sessions: [], ...extra });
 
-const catalogOf = (claude: WorkspaceGroup[]): Catalog => ({ claude, codex: [], cursor: [], deepseek: [], quotas: {} as Catalog["quotas"] });
+const catalogOf = (claude: WorkspaceGroup[]): Catalog => ({ claude, codex: [], cursor: [], deepseek: [], antigravity: [], quotas: {} as Catalog["quotas"] });
 
 const inside = (folder: string) => (target: string) => target.toLowerCase().startsWith(`${folder.toLowerCase()}\\`) || target.toLowerCase() === folder.toLowerCase();
 

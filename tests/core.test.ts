@@ -487,8 +487,7 @@ describe("readCatalog", () => {
 
     expect(catalog.claude.map((group) => group.path)).toEqual([newerWorkspace, olderWorkspace]);
     expect(catalog.claude[0]?.missing).toBe(false);
-    expect(catalog.codex[0]).toMatchObject({ path: "Z:\\missing\\place", missing: true });
-    expect(catalog.codex[0]?.sessions[0]?.title).toBe("丢失目录");
+    expect(catalog.codex).toEqual([]);
     expect(catalog.claude.every((group) => group.sessions.every((session) => session.pinned === false))).toBe(true);
   });
 

@@ -182,7 +182,7 @@ describe("a user at their own address", () => {
     const cwd: Record<string, string> = { a1: aliceProject, b1: path.join(root, "bob"), o1: dir };
     const created: string[] = [];
     const supervisor = {
-      catalog: () => ({ claude: [group(aliceProject, ["a1"]), group(path.join(root, "bob"), ["b1"]), group(dir, ["o1"])], codex: [], cursor: [], deepseek: [], quotas: {} }),
+      catalog: () => ({ claude: [group(aliceProject, ["a1"]), group(path.join(root, "bob"), ["b1"]), group(dir, ["o1"])], codex: [], cursor: [], deepseek: [], antigravity: [], quotas: {} }),
       schedules: () => [{ id: "job" }],
       getSession: (_tool: string, id: string) => {
         if (!cwd[id]) throw new Error("unknown");
@@ -193,7 +193,7 @@ describe("a user at their own address", () => {
         created.push(`${workspacePath}|${options?.allowNew === true}${options?.name ? `|${options.name}` : ""}`);
         return { id: "new", workspacePath, messages: [] };
       },
-      capabilities: () => ({ create: { claude: true, codex: true, cursor: true, deepseek: true } }),
+      capabilities: () => ({ create: { claude: true, codex: true, cursor: true, deepseek: true, antigravity: true } }),
       // Stands in for the real count: how many sessions each owner has today, so a test sees whose were counted.
       todayStats: () => ({ total: Object.keys(cwd).length }) as unknown as TodayStats,
       dayStatsBy: (_at: number, ownerOf: (cwd: string) => string | null) => {
@@ -294,7 +294,7 @@ describe("a user at their own address", () => {
     expect((await save({ tools: ["claude"] })).status).toBe(403);
     expect((await save({ pinned: ["claude:a1"], language: "en" })).status).toBe(403);
     expect((await save({ pinned: "no" })).status).toBe(400);
-    expect(settings!.read().tools).toEqual(["claude", "codex", "cursor", "deepseek"]);
+    expect(settings!.read().tools).toEqual(["claude", "codex", "cursor", "deepseek", "antigravity"]);
   });
 
   it("opens a member's project page on their own preview host and limits them to files", async () => {
@@ -468,6 +468,7 @@ describe("usage store", () => {
       codex: { messages: 0, conversations: 0, started: 0, busyMs: 0, tokens: 0 },
       cursor: { messages: 0, conversations: 0, started: 0, busyMs: 0, tokens: 0 },
       deepseek: { messages: 0, conversations: 0, started: 0, busyMs: 0, tokens: 0 },
+      antigravity: { messages: 0, conversations: 0, started: 0, busyMs: 0, tokens: 0 },
     },
     top: [],
     since: 0,

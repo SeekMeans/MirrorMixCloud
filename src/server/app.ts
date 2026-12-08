@@ -35,7 +35,7 @@ import { cleanFolderName } from "../shared/sessionFolder";
 import { isTerminalKey } from "../shared/terminalKeys";
 
 function asTool(value: unknown): ToolId | null {
-  return value === "claude" || value === "codex" || value === "cursor" || value === "deepseek" ? value : null;
+  return value === "claude" || value === "codex" || value === "cursor" || value === "deepseek" || value === "antigravity" ? value : null;
 }
 
 export const LOCAL_HOST = "127.0.0.1";
@@ -186,8 +186,8 @@ export function memberRefused(method: string, pathname: string): 0 | 403 | 404 {
  */
 export function memberCatalog(catalog: Catalog, folder: string, inside: (target: string) => boolean): Catalog {
   const scoped = { ...catalog };
-  for (const tool of ["claude", "codex", "cursor", "deepseek"] as const) {
-    const groups = catalog[tool].filter((group) => !group.label && inside(group.path));
+  for (const tool of ["claude", "codex", "cursor", "deepseek", "antigravity"] as const) {
+    const groups = (catalog[tool] ?? []).filter((group) => !group.label && !group.missing && inside(group.path));
     if ((tool === "claude" || tool === "codex") && !groups.some((group) => path.resolve(group.path).toLowerCase() === path.resolve(folder).toLowerCase())) {
       groups.unshift({ path: folder, missing: !existsSync(folder), sessions: [] });
     }
@@ -204,8 +204,8 @@ export function memberCatalog(catalog: Catalog, folder: string, inside: (target:
 export function ownedCatalog(catalog: Catalog, owners: Array<{ slug: string; name: string; inside: (target: string) => boolean }>): Catalog {
   if (!owners.length) return catalog;
   const tagged = { ...catalog };
-  for (const tool of ["claude", "codex", "cursor", "deepseek"] as const) {
-    tagged[tool] = catalog[tool].map((group) => {
+  for (const tool of ["claude", "codex", "cursor", "deepseek", "antigravity"] as const) {
+    tagged[tool] = (catalog[tool] ?? []).map((group) => {
       // A group with a label of its own is not a folder on this PC, so it belongs to nobody.
       if (group.label) return group;
       const owner = owners.find((user) => user.inside(group.path));
@@ -733,7 +733,7 @@ export function createApp(
       if (request.method === "GET" && url.pathname === "/api/schedules") {
         return sendJson(response, 200, member ? [] : supervisor.schedules());
       }
-      const sessionMatch = url.pathname.match(/^\/api\/sessions\/(claude|codex|cursor|deepseek)\/([^/]+)$/);
+      const sessionMatch = url.pathname.match(/^\/api\/sessions\/(claude|codex|cursor|deepseek|antigravity)\/([^/]+)$/);
       if (request.method === "GET" && sessionMatch) {
         scopeSession(member, sessionMatch[1] as ToolId, decodeURIComponent(sessionMatch[2]));
         const view = supervisor.getSession(sessionMatch[1] as ToolId, decodeURIComponent(sessionMatch[2]));

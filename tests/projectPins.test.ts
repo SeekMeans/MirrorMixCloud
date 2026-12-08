@@ -19,6 +19,7 @@ describe("project-level pins", () => {
   it("reads Codex project IDs and old path pins, preserves multi-root projects and ignores invalid entries", () => {
     const { home, roots } = fixture();
     const alpha = path.join(home, "alpha"), beta = path.join(home, "beta"), extra = path.join(home, "extra"), ordinary = path.join(home, "ordinary");
+    for (const dir of [alpha, beta, extra, ordinary]) mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(home, ".codex-global-state.json"), JSON.stringify({
       "local-projects": { beta: { rootPaths: [beta, extra] } },
       "pinned-project-ids": ["beta", alpha, alpha.toUpperCase(), "unknown", 7, null],
@@ -33,6 +34,7 @@ describe("project-level pins", () => {
   it("maps Codex thread pins to their assigned project even without a transcript, and refreshes after unpinning", () => {
     const { home, roots } = fixture();
     const alpha = path.join(home, "alpha"), beta = path.join(home, "beta");
+    for (const dir of [alpha, beta]) mkdirSync(dir, { recursive: true });
     const globalFile = path.join(home, ".codex-global-state.json");
     const data = { "project-order": [alpha, beta], "pinned-thread-ids": ["PINNED"], "local-projects": { beta: { rootPaths: [beta] } }, "thread-project-assignments": { pinned: { projectKind: "local", projectId: "beta" } } };
     writeFileSync(globalFile, JSON.stringify(data));
@@ -54,7 +56,7 @@ describe("project-level pins", () => {
     const { home, roots } = fixture();
     const projects = path.join(home, "claude-projects"), dataDir = path.join(home, "claude-data");
     const workspace = path.join(home, "one", "app"), other = path.join(home, "two", "app");
-    mkdirSync(dataDir);
+    for (const dir of [dataDir, workspace, other]) mkdirSync(dir, { recursive: true });
     for (const [cwd, ids] of [[workspace, ["starred", "plain"]], [other, ["other"]]] as const) {
       const dir = path.join(projects, encodeClaudeProject(cwd));
       mkdirSync(dir, { recursive: true });

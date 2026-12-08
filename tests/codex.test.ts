@@ -104,7 +104,6 @@ describe("Codex list", () => {
       [beta, false, ["assigned-thread"]],
       [extra, false, ["extra-thread"]],
       [alpha, false, ["alpha-thread"]],
-      [missing, true, []],
       [home, false, ["projectless-thread"]],
     ]);
     expect(groups.at(-1)?.label).toBe("任务");

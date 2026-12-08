@@ -53,6 +53,7 @@ export function pinnedFolders(catalog: Catalog | null, tools: ToolId[], pinned: 
   const byKey = new Map<string, { session: SessionSummary; path: string; label?: string; owner?: { slug: string; name: string } }>();
   for (const item of tools) {
     for (const group of catalog[item] ?? []) {
+      if (group.missing) continue;
       for (const session of group.sessions) {
         const key = `${item}:${session.id}`;
         if (!byKey.has(key))

@@ -1,4 +1,4 @@
-export type ToolId = "claude" | "codex" | "cursor" | "deepseek";
+export type ToolId = "claude" | "codex" | "cursor" | "deepseek" | "antigravity";
 
 export type SessionStatus =
   | "idle"
@@ -107,6 +107,11 @@ export interface ParsedSession {
    * its one-shot command line only continues sessions without one.
    */
   agentPreset?: string;
+  /**
+   * Antigravity: true when the conversation belongs to the desktop app's own store (`~/.gemini/antigravity`),
+   * which the `agy` CLI (`~/.gemini/antigravity-cli`) cannot continue.
+   */
+  antigravityAppOnly?: boolean;
   /** Claude Code: the context the last reply was given, in tokens; 0 once the session has been compacted since. */
   contextTokens?: number;
   /** Claude Code: when the last reply was written. Long quiet sessions are compacted before their cache expires. */
@@ -116,6 +121,13 @@ export interface ParsedSession {
    * model "<synthetic>"), if nothing has been said since. MirrorMixCloud then asks it to carry on.
    */
   cutOffAt?: string;
+  /**
+   * Claude Code: the sessions this one was started from by `/clear` or `/compact` rollover (`derived-from`).
+   * Claude Code writes the new session into a new transcript that keeps the old title, so the list folds the two into one.
+   */
+  clearedFrom?: string[];
+  /** Claude Code: timestamp of the latest local command output or compaction boundary, used to release auto-compact waits. */
+  localCommandAt?: string;
 }
 
 export interface SessionSummary {

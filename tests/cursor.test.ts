@@ -373,6 +373,7 @@ describe("cursor catalog", () => {
       "INSERT INTO composerHeaders (composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, value) VALUES (?, '', 0, ?, ?, ?, ?)",
     );
     const workspace = path.join(root, "workspace");
+    mkdirSync(workspace, { recursive: true });
     const header = (name: string, updatedAt: number, extra: Record<string, unknown>) =>
       JSON.stringify({
         name,
@@ -420,7 +421,7 @@ describe("cursor catalog", () => {
     expect(catalog.cursor).toEqual([
       {
         path: workspace,
-        missing: true,
+        missing: false,
         sessions: [
           expect.objectContaining({ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "正在写", working: true, unseen: false }),
           expect.objectContaining({ id: "ffffffff-ffff-4fff-8fff-ffffffffffff", title: "停了", working: false, unseen: true }),
@@ -500,6 +501,7 @@ describe("cursor send", () => {
     const root = mkdtempSync(path.join(tmpdir(), "aimiss-cursor-send-"));
     const dbPath = path.join(root, "state.vscdb");
     const workspace = path.join(root, "workspace");
+    mkdirSync(workspace, { recursive: true });
     mkdirSync(workspace, { recursive: true });
     const require = createRequire(import.meta.url);
     const { DatabaseSync } = require(["node", "sqlite"].join(":")) as {
@@ -650,6 +652,7 @@ describe("cursor send", () => {
     const dbPath = path.join(root, "state.vscdb");
     const workspace = path.join(root, "workspace");
     mkdirSync(workspace, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
     const require = createRequire(import.meta.url);
     const { DatabaseSync } = require(["node", "sqlite"].join(":")) as {
       DatabaseSync: new (location: string) => {
@@ -730,6 +733,7 @@ describe("cursor send", () => {
     const root = mkdtempSync(path.join(tmpdir(), "aimiss-cursor-cli-turn-"));
     const dbPath = path.join(root, "state.vscdb");
     const workspace = path.join(root, "workspace");
+    mkdirSync(workspace, { recursive: true });
     mkdirSync(workspace, { recursive: true });
     const require = createRequire(import.meta.url);
     const { DatabaseSync } = require(["node", "sqlite"].join(":")) as {

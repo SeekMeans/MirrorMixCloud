@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { ParsedSession, ToolId } from "../shared/types";
 
-const TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek"];
+const TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 
 export interface ToolDay {
   /** Messages sent: each starts a round (a "turn" in the transcript). */

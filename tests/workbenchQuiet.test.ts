@@ -4,7 +4,7 @@ import { isWorkbenchQuiet } from "../client/src/workbench";
 
 const session = (id: string, working = false) => ({ id, title: id, updatedAt: "2026-11-19T08:00:00Z", working, unseen: false, pinned: false, status: "idle" }) as Catalog["claude"][number]["sessions"][number];
 const catalog = (claude: ReturnType<typeof session>[], codex: ReturnType<typeof session>[] = []) =>
-  ({ claude: [{ path: "E:/a", missing: false, sessions: claude }], codex: [{ path: "E:/b", missing: false, sessions: codex }], cursor: [], deepseek: [] }) as unknown as Catalog;
+  ({ claude: [{ path: "E:/a", missing: false, sessions: claude }], codex: [{ path: "E:/b", missing: false, sessions: codex }], cursor: [], deepseek: [], antigravity: [] }) as unknown as Catalog;
 
 describe("today's figures on the workbench", () => {
   it("show only when nothing is replying and no finished reply is unread", () => {

@@ -3,9 +3,9 @@ import { countToday, startOfToday, type TodayStats } from "../catalog/todayStats
 import { isCodexHistoryReference } from "../catalog/codexSqliteHistory";
 import { appendFileSync, existsSync, statSync } from "node:fs";
 import path from "node:path";
-import { cursorChatModel, readCursorQueue } from "../catalog/cursor";
+import { cursorChatMeta, readCursorQueue } from "../catalog/cursor";
 import type { ToolQuota } from "../catalog/quotas";
-import { indexSessions, listClaudeSessionFiles, listCodexSessionFiles, readCatalog, readSession, type Catalog, type CatalogRoots, type StoredSession } from "../catalog/readCatalog";
+import { findClaudeSuccessor, indexSessions, listClaudeSessionFiles, listCodexSessionFiles, readCatalog, readSession, resolveClaudeLineage, type Catalog, type CatalogRoots, type StoredSession } from "../catalog/readCatalog";
 import { readSchedules } from "../schedule/readSchedules";
 import type { LaunchRequest, ParsedSession, ScheduleJob, SessionStatus, ToolBins, ToolId, ToolPrompt, TranscriptMessage } from "../shared/types";
 import { readScreenPrompt, screenAnswerKeys } from "../transcript/screenPrompt";
@@ -18,7 +18,8 @@ import { isOccupied, type ProcessInfo } from "./occupancy";
 import { desktopAppPids } from "../settings/toolSettings";
 import type { DeepseekRun, DeepseekRunResult } from "./deepseekAgent";
 import { DeepseekAppError, type DeepseekApp } from "./deepseekApp";
-import { deepseekSessionFile } from "../catalog/readCatalog";
+import type { AntigravityRun, AntigravityRunResult } from "./antigravityAgent";
+import { antigravitySessionFile, deepseekSessionFile } from "../catalog/readCatalog";
 import { appendDesktopStream, type WindowPrompt } from "./desktopComposer";
 import { injectClaudeInbox, type ClaudeInbox } from "./claudeInbox";
 import { CodexDaemonElevationError } from "./codexQueue";
@@ -132,6 +133,8 @@ export interface SessionView {
   model?: string;
   /** Codex's reasoning effort. */
   effort?: string;
+  /** Current conversation context size, in tokens, as reported by the tool's latest turn. */
+  contextTokens?: number;
   /** A message `/model <name>` reaches the tool's own command line, so the page can switch the model. */
   modelSwitch?: boolean;
   /** Created from the MirrorMixCloud page, so the page may delete it. Sessions the tools made themselves are theirs. */
@@ -159,6 +162,8 @@ interface Runtime {
   autoCompactFor?: string;
   /** When MirrorMixCloud sent the `/compact` that the messages in `webFollowUps` are waiting on. */
   compactingSince?: number;
+  /** Last time this Claude PTY was checked for a `/clear` or `/compact` successor transcript. */
+  rolloverCheckedAt?: number;
   /** The cut-off round (ParsedSession.cutOffAt) MirrorMixCloud already asked this session to carry on. */
   continuedFor?: string;
   filePath?: string;
@@ -268,6 +273,8 @@ export interface SupervisorOptions {
   claudeUsage?: () => ToolQuota | null;
   /** Cursor's monthly usage, read from the Cursor CLI's /usage panel. */
   cursorUsage?: () => ToolQuota | null;
+  /** Antigravity's 5-hour and weekly usage, read from `agy usage --json`. */
+  antigravityUsage?: () => ToolQuota | null;
   disposeExtra?: () => void;
   /** Writes into the Cursor window for this chat. The CLI does not show up there. */
   submitCursor?: (title: string, text: string) => Promise<void>;
@@ -286,6 +293,24 @@ export interface SupervisorOptions {
   startDeepseek?: (cwd: string, text: string, sessionId: string | undefined, onExit: (result: DeepseekRunResult) => void) => DeepseekRun;
   /** The running DeepSeek Harness app's own server. Preferred over the command line while the app is open. */
   deepseekApp?: DeepseekApp;
+  /**
+   * Starts one Antigravity CLI reply (`agy -p ... --output-format stream-json`). Without `sessionId` it creates a new
+   * conversation in `cwd` and emits its `conversation_id`.
+   */
+  startAntigravity?: (
+    cwd: string,
+    text: string,
+    sessionId: string | undefined,
+    onExit: (result: AntigravityRunResult) => void,
+  ) => AntigravityRun;
+  /** Whether the Antigravity CLI (`agy`) is currently available on this computer. */
+  antigravityReady?: () => boolean;
+  /** Sends a message into an open Antigravity desktop window conversation matched by its title. */
+  submitAntigravityDesktop?: (title: string, text: string, replaceDraft?: boolean) => Promise<void>;
+  /** Clicks Stop in the open Antigravity desktop window for the conversation titled so. */
+  stopAntigravityDesktop?: (title: string) => Promise<void>;
+  /** Whether the Antigravity desktop app is currently open on this machine. */
+  antigravityDesktopOpen?: () => boolean;
   /** True while the Windows session is locked. The desktop windows stop taking input then. */
   workstationLocked?: () => Promise<boolean> | boolean;
   /** Delivers a Codex message through the local daemon, which keeps running while the terminal is frozen. */
@@ -441,7 +466,16 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
 
   const findStored = (tool: ToolId, id: string) => {
     const stored = indexSessions(options.roots)[tool].find((session) => session.id === id);
-    return stored && isCodexHistoryReference(stored.filePath) ? readSession(tool, stored.filePath) ?? undefined : stored;
+    if (stored) {
+      if (!isCodexHistoryReference(stored.filePath)) return stored;
+      const fresh = readSession(tool, stored.filePath);
+      if (!fresh) return undefined;
+      return fresh.contextTokens === undefined && stored.contextTokens !== undefined
+        ? { ...fresh, contextTokens: stored.contextTokens }
+        : fresh;
+    }
+    if (tool === "claude") return resolveClaudeLineage(options.roots, id) ?? undefined;
+    return undefined;
   };
 
   const messageLog = options.messageLogDir && createMessageLog(options.messageLogDir, (tool, id) => {
@@ -523,7 +557,54 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     return viewOf(runtime);
   };
 
+  /**
+   * When Claude Code rolls a resumed session over to a new transcript (`derived-from` via `clear` or `compact`),
+   * move the running PTY's runtime onto that new file so echoes, replies and auto-compact never stall on the old file.
+   */
+  const followClaudeRollover = (runtime: Runtime, force = false): boolean => {
+    if (runtime.tool !== "claude" || !runtime.pty || !runtime.filePath || !runtime.ptyStartedAt) return false;
+    const now = Date.now();
+    if (!force && runtime.rolloverCheckedAt && now - runtime.rolloverCheckedAt < 1_000) return false;
+    runtime.rolloverCheckedAt = now;
+    const successor = findClaudeSuccessor(path.dirname(runtime.filePath), runtime.id, runtime.ptyStartedAt - 5_000);
+    if (!successor || successor.id.toLowerCase() === runtime.id.toLowerCase()) return false;
+    const oldId = runtime.id;
+    const oldName = nameOf("claude", oldId, runtime);
+    const wasMadeHere = madeHere("claude", oldId);
+    runtime.id = successor.id;
+    runtime.filePath = successor.filePath;
+    runtime.resume = successor.id;
+    runtime.autoCompactFor = undefined;
+    runtime.compactingSince = undefined;
+    if (wasMadeHere) rememberMade("claude", successor.id, runtime);
+    if (oldName) {
+      try {
+        options.names?.set("claude", successor.id, oldName);
+      } catch {
+        /* best effort */
+      }
+    }
+    const oldKey = keyOf("claude", oldId);
+    const newKey = keyOf("claude", successor.id);
+    runtimes.delete(oldKey);
+    runtimes.set(newKey, runtime);
+    aliases.set(oldKey, newKey);
+    // Point any earlier aliases that targeted oldKey to newKey as well.
+    for (const [aliasKey, targetKey] of aliases) {
+      if (targetKey === oldKey) aliases.set(aliasKey, newKey);
+    }
+    emit("claude", oldId);
+    emit("claude", successor.id);
+    return true;
+  };
+
   const viewOf = (runtime: Runtime): SessionView => {
+    if (runtime.tool === "claude") {
+      followClaudeRollover(runtime);
+      if (runtime.compactingSince !== undefined && compactionFinished(runtime)) {
+        runtime.compactingSince = undefined;
+      }
+    }
     if (runtime.tool === "codex" && runtime.filePath && !isCodexHistoryReference(runtime.filePath) && !existsSync(runtime.filePath)) {
       const found = findStored("codex", runtime.id);
       if (found) runtime.filePath = found.filePath;
@@ -535,7 +616,10 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     if (runtime.tool === "deepseek" && !runtime.filePath && !runtime.id.startsWith("new-")) {
       runtime.filePath = deepseekSessionFile(options.roots.deepseekSessionsDir, runtime.id) ?? undefined;
     }
-    const stored = currentRound(runtime, runtime.filePath ? readSession(runtime.tool, runtime.filePath, options.roots.cursorStateDb) : null) ?? undefined;
+    if (runtime.tool === "antigravity" && !runtime.filePath && !runtime.id.startsWith("new-")) {
+      runtime.filePath = antigravitySessionFile(options.roots.antigravityDirs, runtime.id) ?? undefined;
+    }
+    const stored = currentRound(runtime, runtime.filePath ? readSession(runtime.tool, runtime.filePath, options.roots.cursorStateDb, runtime.cwd) : null) ?? undefined;
     if (stored?.title) runtime.title = stored.title;
     // A compaction MirrorMixCloud ran while the person was away is not shown: neither the command nor its round.
     const storedMessages = stored?.messages ?? [];
@@ -558,7 +642,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     // taken as abandoned (settleAbandoned), yet a 700k-token context resumed after its cache expired can take longer
     // than that to answer. The spinner on screen says otherwise, so the round stays open and messages sent meanwhile
     // wait in MirrorMixCloud's queue instead of being typed into the busy terminal and then taken for lost.
-    const cliBusy = runtime.tool === "claude" && Boolean(runtime.pty) && runtime.status === "running" && screenBusy(runtime.mirror.lines());
+    const screenLines = runtime.pty ? runtime.mirror.lines() : [];
+    const cliBusy = runtime.tool === "claude" && Boolean(runtime.pty) && runtime.status === "running" && screenBusy(screenLines);
     if (!cliBusy) runtime.cliBusySince = undefined;
     else runtime.cliBusySince ??= new Date().toISOString();
     if (runtime.echo) {
@@ -587,10 +672,24 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         Date.parse(stored.updatedAt) > sentAt;
       const unconfirmedCodex = runtime.tool === "codex" && !runtime.codexSending && echoed < 0 &&
         sentAt > 0 && Date.now() - sentAt > ECHO_GRACE_MS;
+      // A message typed into Claude's PTY that never landed in the transcript while the terminal is already back at an
+      // empty idle prompt (e.g. swallowed by a startup/confirmation screen) must not leave the session stuck forever.
+      const unconfirmedClaudePty =
+        runtime.tool === "claude" &&
+        Boolean(runtime.pty) &&
+        !runtime.inbox &&
+        runtime.status === "running" &&
+        echoed < 0 &&
+        !cliBusy &&
+        stored?.turnComplete === true &&
+        sentAt > 0 &&
+        Date.now() - sentAt > ECHO_GRACE_MS &&
+        !readScreenPrompt(screenLines) &&
+        inputBoxEmpty(screenLines);
       // A Cursor/DeepSeek command-line reply keeps its own process; the chat file can look idle before that process
       // exits, so the pending markers stay until `stop` is cleared.
       const cliReplying = Boolean(runtime.takenOver && runtime.stop);
-      if ((answered || stopped || finished || lost || unconfirmedCodex) && !cliReplying) {
+      if ((answered || stopped || finished || lost || unconfirmedCodex || unconfirmedClaudePty) && !cliReplying) {
         runtime.echo = undefined;
         runtime.pendingTurn = false;
       } else if (echoed < 0) {
@@ -633,11 +732,16 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     );
     const withQueue = shown;
     const turnComplete = (stored?.turnComplete ?? runtime.status !== "running") && !runtime.pendingTurn && !live.trim() && !cliBusy;
-    const trusting = Boolean(runtime.pty) && asksForTrust(runtime.mirror.lines());
-    const screenReady = runtime.inbox || runtime.headless ? true : runtime.mirror.allowsInput() && !trusting;
+    const trusting = Boolean(runtime.pty) && asksForTrust(screenLines);
+    const promptOpen = runtime.tool === "claude" && Boolean(runtime.pty) && Boolean(readScreenPrompt(screenLines));
+    const screenReady = runtime.inbox || runtime.headless ? true : runtime.mirror.allowsInput() && !trusting && !promptOpen;
     // A running round still accepts a follow-up. The client queues it instead of starting a second reply.
     // A DeepSeek session made in its desktop app can only go on there: the command line refuses its preset.
-    const appOnly = runtime.tool === "deepseek" && Boolean(stored?.agentPreset) && !options.deepseekApp?.available();
+    // An Antigravity session made in its desktop app lives in ~/.gemini/antigravity: sent through the desktop window while open.
+    const agyDesktopAvailable = Boolean(options.submitAntigravityDesktop) && (options.antigravityDesktopOpen ? options.antigravityDesktopOpen() : true);
+    const dshAppOnly = runtime.tool === "deepseek" && Boolean(stored?.agentPreset) && !options.deepseekApp?.available();
+    const agyAppOnly = runtime.tool === "antigravity" && Boolean(stored?.antigravityAppOnly) && !agyDesktopAvailable;
+    const appOnly = dshAppOnly || agyAppOnly;
     const sendEnabled = runtime.status === "running" && screenReady && !runtime.binding && !appOnly &&
       !runtime.codexSending && !runtime.codexStartupPrompt;
     return {
@@ -652,7 +756,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       ...(runtime.exitNote && runtime.status !== "running" ? { exitNote: runtime.exitNote } : {}),
       attached: runtime.inbox && !runtime.pty ? (runtime.tool === "codex" ? "desktop" : "claude") : "process",
       ...(runtime.takenOver ? { takenOver: true } : {}),
-      ...(appOnly ? { readOnlyReason: "deepseek_app_session" } : {}),
+      ...(dshAppOnly ? { readOnlyReason: "deepseek_app_session" } : agyAppOnly ? { readOnlyReason: "antigravity_app_session" } : {}),
       ...(trusting ? { question: "trust" as const } : {}),
       ...((() => {
         const prompt = trusting ? undefined : promptFor(runtime, stored, !turnComplete || Boolean(running));
@@ -666,9 +770,17 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     };
   };
 
-  const modelOf = (tool: ToolId, id: string, stored: { model?: string; effort?: string } | undefined) => {
-    const model = stored?.model || (tool === "cursor" ? cursorChatModel(options.roots.cursorStateDb, id) : "");
-    return model ? { model, ...(stored?.effort ? { effort: stored.effort } : {}) } : {};
+  const modelOf = (tool: ToolId, id: string, stored: { model?: string; effort?: string; contextTokens?: number } | undefined) => {
+    const cursorMeta = tool === "cursor" ? cursorChatMeta(options.roots.cursorStateDb, id) : null;
+    const model = stored?.model || cursorMeta?.model || "";
+    const contextTokens =
+      stored?.contextTokens ??
+      cursorMeta?.contextTokens ??
+      (tool === "codex" ? indexSessions(options.roots).codex.find((session) => session.id === id)?.contextTokens : undefined);
+    return {
+      ...(model ? { model, ...(stored?.effort ? { effort: stored.effort } : {}) } : {}),
+      ...(contextTokens !== undefined ? { contextTokens } : {}),
+    };
   };
 
   const catalog = (): Catalog => {
@@ -678,7 +790,9 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     if (meter && disk.quotas.claude.level !== "full") disk.quotas = { ...disk.quotas, claude: meter };
     const month = options.cursorUsage?.();
     if (month) disk.quotas = { ...disk.quotas, cursor: month };
-    for (const tool of ["claude", "codex", "cursor", "deepseek"] as const) {
+    const agyQuota = options.antigravityUsage?.();
+    if (agyQuota) disk.quotas = { ...disk.quotas, antigravity: agyQuota };
+    for (const tool of ["claude", "codex", "cursor", "deepseek", "antigravity"] as const) {
       const listed = new Set<string>();
       for (const group of disk[tool]) {
         if (options.hidden) group.sessions = group.sessions.filter((session) => !options.hidden!.has(tool, session.id));
@@ -718,7 +832,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           options.hidden?.has(tool, runtime.id)) continue;
         let group = disk[tool].find((item) => !item.label && samePath(item.path, runtime.cwd));
         if (!group) {
-          group = { path: runtime.cwd, missing: !existsSync(runtime.cwd), sessions: [] };
+          if (!existsSync(runtime.cwd)) continue;
+          group = { path: runtime.cwd, missing: false, sessions: [] };
           disk[tool].push(group);
         }
         const summary = {
@@ -889,13 +1004,22 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   };
 
   const open = (tool: ToolId, id: string): SessionView => {
+    const requestedId = id;
     const existingRuntime = runtimeFor(tool, id);
     id = existingRuntime?.id ?? id;
     const stored = findStored(tool, id);
     if (!stored && existingRuntime?.createdAt) return viewOf(existingRuntime);
     if (!stored) throw new ApiError(404, "unknown_session");
     if (!existsSync(stored.cwd)) throw new ApiError(409, "missing_workspace");
-    if (tool === "cursor" || tool === "deepseek") return openHeadless(stored, tool);
+    if (stored.id !== id) {
+      id = stored.id;
+      const existingWinner = runtimeFor(tool, id);
+      if (existingWinner) {
+        aliases.set(keyOf(tool, requestedId), keyOf(tool, id));
+        if (existingWinner.pty && (existingWinner.status === "running" || existingWinner.status === "starting")) return viewOf(existingWinner);
+      }
+    }
+    if (tool === "cursor" || tool === "deepseek" || tool === "antigravity") return openHeadless(stored, tool);
     const held = runtimes.get(keyOf(tool, id));
     if (held?.takenOver && held.pty) return viewOf(held);
     const inbox = externalInbox(tool, id);
@@ -986,6 +1110,32 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     return viewOf(runtime);
   };
 
+  /**
+   * A new Antigravity session exists once its first CLI run emits a `conversation_id`. Until then, the page holds it
+   * under a stand-in id, which keeps answering after the real id is known.
+   */
+  const createAntigravity = async (workspacePath: string, allowNew = false, name = ""): Promise<SessionView> => {
+    if (!allowNew && !workspaceKnown("antigravity", workspacePath)) throw new ApiError(404, "unknown_workspace");
+    if (!existsSync(workspacePath)) throw new ApiError(409, "missing_workspace");
+    if (!options.startAntigravity) throw new ApiError(500, "failed");
+    const standIn = `new-${randomUUID()}`;
+    const runtime: Runtime = {
+      id: standIn,
+      tool: "antigravity",
+      cwd: workspacePath,
+      title: "新会话",
+      status: "running",
+      buffer: "",
+      mirror: createScreenMirror(),
+      sockets: new Set(),
+      headless: true,
+      ...(name ? { name } : {}),
+    };
+    rememberMade("antigravity", standIn, runtime);
+    runtimes.set(keyOf("antigravity", standIn), runtime);
+    return viewOf(runtime);
+  };
+
   const createCursor = async (workspacePath: string, allowNew = false, name = ""): Promise<SessionView> => {
     if (!allowNew && !workspaceKnown("cursor", workspacePath)) throw new ApiError(404, "unknown_workspace");
     if (!existsSync(workspacePath)) throw new ApiError(409, "missing_workspace");
@@ -1025,6 +1175,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     const name = createOptions.name?.trim() ?? "";
     if (tool === "cursor") return createCursor(workspacePath, allowNew, name);
     if (tool === "deepseek") return createDeepseek(workspacePath, allowNew, name);
+    if (tool === "antigravity") return createAntigravity(workspacePath, allowNew, name);
     if (options.desktopOnly) throw new ApiError(409, "desktop_create_required");
     if (!allowNew && !workspaceKnown(tool, workspacePath)) throw new ApiError(404, "unknown_workspace");
     if (!existsSync(workspacePath)) throw new ApiError(409, "missing_workspace");
@@ -1187,6 +1338,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         return;
       }
       if (runtime.sendingWebFollowUp || runtime.codexPtySending || runtime.codexSending) return;
+      if (tool === "claude") followClaudeRollover(runtime, true);
       if (runtime.compactingSince !== undefined) {
         if (!compactionFinished(runtime)) return;
         runtime.compactingSince = undefined;
@@ -1220,7 +1372,9 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       const replying = runtime.sendingWebFollowUp || runtime.codexPtySending || runtime.codexSending || turnActive ||
         runtime.compactingSince !== undefined;
       // A long context is compacted first; the message waits in the queue and goes once that is over.
-      const compacting = !replying && compactBeforeSend(runtime);
+      // Never auto-compact right before the person's own `/compact` or `/clear`.
+      const manualReset = /^\/(compact|clear)\b/i.test(text.trim());
+      const compacting = !replying && !manualReset && compactBeforeSend(runtime);
       if (compacting && fromQueue) throw new ApiError(409, "not_idle");
       if (!fromQueue && (replying || compacting || runtime.webFollowUps?.length)) {
         if (tool === "claude" && runtime.pty && !runtime.mirror.allowsInput()) throw new ApiError(409, "not_idle");
@@ -1424,6 +1578,84 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         throw new ApiError(502, "deepseek_failed");
       }
     };
+    const startAntigravityReply = async (target: Runtime, reply: string) => {
+      if (!options.startAntigravity) throw new ApiError(500, "failed");
+      target.stop?.();
+      target.takenOver = true;
+      const standIn = target.id.startsWith("new-") ? target.id : undefined;
+      let settle: (result: AntigravityRunResult | null) => void = () => {};
+      const early = new Promise<AntigravityRunResult | null>((resolve) => {
+        settle = resolve;
+      });
+      const wait = setTimeout(() => settle(null), options.cursorStartWaitMs ?? 15_000);
+      const run = options.startAntigravity(target.cwd, reply, standIn ? undefined : target.id, (result) => {
+        clearTimeout(wait);
+        settle(result);
+        if (target.stop === run.kill) target.stop = undefined;
+        if (result.code !== 0) {
+          target.echo = undefined;
+          target.pendingTurn = false;
+          console.warn(`[antigravity] reply failed (${result.errorCode || result.code}): ${(result.error ?? "").slice(-400)}`);
+        }
+        emit("antigravity", standIn ?? target.id);
+      });
+      target.stop = run.kill;
+      run.started?.then(() => {
+        clearTimeout(wait);
+        settle(null);
+      });
+      if (standIn) {
+        run.session.then(
+          (sessionId) => {
+            target.id = sessionId;
+            target.filePath = antigravitySessionFile(options.roots.antigravityDirs, sessionId) ?? undefined;
+            rememberMade("antigravity", sessionId, target);
+            runtimes.set(keyOf("antigravity", sessionId), target);
+            emit("antigravity", standIn);
+          },
+          () => {},
+        );
+      }
+      emit("antigravity", standIn ?? target.id);
+      const result = await early;
+      if (result && result.code !== 0) {
+        target.takenOver = false;
+        forget();
+        if (result.errorCode === "AUTH") throw new ApiError(502, "antigravity_login");
+        if (result.errorCode === "NOT_FOUND") throw new ApiError(409, "antigravity_app_session");
+        throw new ApiError(502, "antigravity_failed");
+      }
+    };
+    if (tool === "antigravity") {
+      if (!runtime.filePath && !runtime.id.startsWith("new-")) {
+        runtime.filePath = antigravitySessionFile(options.roots.antigravityDirs, runtime.id) ?? undefined;
+      }
+      const stored = runtime.filePath ? readSession("antigravity", runtime.filePath, undefined, runtime.cwd) : null;
+      if (stored?.antigravityAppOnly) {
+        if (!options.submitAntigravityDesktop) {
+          throw new ApiError(409, "antigravity_app_session");
+        }
+        remember();
+        try {
+          await options.submitAntigravityDesktop(stored.title || runtime.title, text, sendOptions.replaceDraft === true);
+          runtime.takenOver = false;
+          emit(tool, id);
+          return;
+        } catch (error) {
+          forget();
+          const reason = error instanceof Error ? error.message : "failed";
+          if (reason === "draft") throw new ApiError(409, "desktop_draft");
+          if (reason === "locked") throw new ApiError(502, "antigravity_desktop_locked");
+          if (reason === "missing") throw new ApiError(502, "antigravity_desktop_missing");
+          if (reason === "unavailable") throw new ApiError(502, "antigravity_desktop_unavailable");
+          throw new ApiError(502, "antigravity_desktop_failed");
+        }
+      }
+      remember();
+      await startAntigravityReply(runtime, text);
+      emit(tool, id);
+      return;
+    }
     if (tool === "deepseek") {
       // The file of a session started from here is only known once the tool has written it.
       if (!runtime.filePath && !runtime.id.startsWith("new-")) runtime.filePath = deepseekSessionFile(options.roots.deepseekSessionsDir, runtime.id) ?? undefined;
@@ -1909,7 +2141,24 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       emit(tool, id);
       return;
     }
-    if ((tool === "cursor" || tool === "deepseek") && runtime.takenOver && runtime.stop) {
+    if (tool === "antigravity" && !(runtime.takenOver && runtime.stop) && options.stopAntigravityDesktop) {
+      const stored = runtime.filePath ? readSession("antigravity", runtime.filePath, undefined, runtime.cwd) : null;
+      if (stored?.antigravityAppOnly) {
+        try {
+          await options.stopAntigravityDesktop(stored.title || runtime.title);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "failed";
+          if (reason === "idle") throw new ApiError(409, "not_running");
+          if (reason === "missing") throw new ApiError(502, "desktop_missing");
+          throw new ApiError(502, "stop_failed");
+        }
+        runtime.echo = undefined;
+        runtime.pendingTurn = false;
+        emit(tool, id);
+        return;
+      }
+    }
+    if ((tool === "cursor" || tool === "deepseek" || tool === "antigravity") && runtime.takenOver && runtime.stop) {
       runtime.stop();
       runtime.stop = undefined;
       runtime.echo = undefined;
@@ -2048,14 +2297,17 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     if (runtime) return viewOf(runtime);
     const stored = findStored(tool, id);
     if (!stored) throw new ApiError(404, "unknown_session");
-    // Cursor and DeepSeek replies run as separate processes per message; none of them holds the session.
-    const occupied = tool !== "cursor" && tool !== "deepseek" && heldElsewhere(id, ownedPids());
+    // Cursor, DeepSeek and Antigravity replies run as separate processes per message; none of them holds the session.
+    const occupied = tool !== "cursor" && tool !== "deepseek" && tool !== "antigravity" && heldElsewhere(id, ownedPids());
+    const agyDesktopAvailable = Boolean(options.submitAntigravityDesktop) && (options.antigravityDesktopOpen ? options.antigravityDesktopOpen() : true);
     const readOnlyReason = tool === "deepseek"
       ? (stored.agentPreset && !options.deepseekApp?.available() ? "deepseek_app_session" : undefined)
-      : options.desktopOnly && tool !== "cursor" && !desktopRow(tool, id)
-        ? (tool === "codex" ? "codex_history_only" : "claude_history_only") : undefined;
+      : tool === "antigravity"
+        ? (stored.antigravityAppOnly && !agyDesktopAvailable ? "antigravity_app_session" : undefined)
+        : options.desktopOnly && tool !== "cursor" && !desktopRow(tool, id)
+          ? (tool === "codex" ? "codex_history_only" : "claude_history_only") : undefined;
     return {
-      id,
+      id: stored.id,
       tool,
       title: stored.title,
       workspacePath: stored.cwd,
@@ -2116,7 +2368,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     }
     // The process just closed may still be on the process list for a moment; it is ours, not another program's.
     const ours = closing ? [...ownedPids(), closing.pid] : ownedPids();
-    if (tool !== "cursor" && tool !== "deepseek" && heldElsewhere(id, ours)) throw new ApiError(409, "occupied");
+    if (tool !== "cursor" && tool !== "deepseek" && tool !== "antigravity" && heldElsewhere(id, ours)) throw new ApiError(409, "occupied");
     const forget = () => {
       for (const [key, held] of runtimes) if (held === runtime || key === keyOf(tool, id)) runtimes.delete(key);
       emit(tool, id);
@@ -2124,6 +2376,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     const appOwned =
       tool === "cursor" ||
       tool === "deepseek" ||
+      tool === "antigravity" ||
       (tool === "claude" && Boolean(options.desktopSession?.(id))) ||
       (tool === "codex" && Boolean(options.codexDesktopSession?.(id)));
     if (tool === "codex" && runtime?.createdAt && !runtime.resume && !stored) {
@@ -2162,7 +2415,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         : tool === "cursor" ? readSession("cursor", session.filePath, options.roots.cursorStateDb) ?? session
           : session;
     const owners = new Map<string, Partial<Record<ToolId, ParsedSession[]>>>();
-    for (const tool of ["claude", "codex", "cursor", "deepseek"] as const) {
+    for (const tool of ["claude", "codex", "cursor", "deepseek", "antigravity"] as const) {
       for (const session of index[tool]) {
         // A session not touched since the day began has nothing from that day.
         if (Date.parse(session.updatedAt) < since) continue;
@@ -2189,6 +2442,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
    */
   const compactBeforeSend = (runtime: Runtime): boolean => {
     if (runtime.tool !== "claude" || !runtime.pty || runtime.status !== "running" || runtime.inbox || !runtime.filePath) return false;
+    followClaudeRollover(runtime, true);
     const stored = currentRound(runtime, readSession("claude", runtime.filePath));
     if (!stored) return false;
     const lines = runtime.mirror.lines();
@@ -2213,8 +2467,14 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   const compactionFinished = (runtime: Runtime): boolean => {
     if (runtime.compactingSince === undefined) return true;
     if (!runtime.pty) return true;
+    if (followClaudeRollover(runtime, true)) return true;
     const stored = runtime.filePath ? currentRound(runtime, readSession("claude", runtime.filePath)) : null;
-    return compactionOver({ startedAt: runtime.compactingSince, busy: screenBusy(runtime.mirror.lines()), contextTokens: stored?.contextTokens });
+    return compactionOver({
+      startedAt: runtime.compactingSince,
+      busy: screenBusy(runtime.mirror.lines()),
+      contextTokens: stored?.contextTokens,
+      settledAt: stored?.localCommandAt,
+    });
   };
 
   /**
@@ -2286,6 +2546,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         codex: !options.desktopOnly && hasCli("codex"),
         cursor: Boolean(options.createCursorChat),
         deepseek: Boolean(options.startDeepseek),
+        antigravity: Boolean(options.startAntigravity) && (options.antigravityReady ? options.antigravityReady() : true),
       },
     }),
     catalog,

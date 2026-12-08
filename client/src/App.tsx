@@ -12,6 +12,7 @@ import { OPEN_FILE, type OpenFileRequest } from "./openFile";
 import { workspaceTerminalKey } from "../../src/shared/terminalScope";
 
 import { ModelChip } from "./ModelChip";
+import { formatContextTokens } from "./modelName";
 import { PromptCard } from "./PromptCard";
 import { TerminalAskCard } from "./TerminalAskCard";
 import { FileBrowser } from "./FileBrowser";
@@ -74,6 +75,7 @@ function composerHint(state: SessionState | null): string {
   if (state.opening) return tr("正在接入进程", "Connecting…");
   const meta = state.meta;
   if (meta?.readOnlyReason === "deepseek_app_session") return tr("打开 DSH 才能继续", "Open DSH first");
+  if (meta?.readOnlyReason === "antigravity_app_session") return tr("打开 Antigravity 才能继续", "Open Antigravity first");
   if (meta?.readOnlyReason) return tr("这条暂时只能查看", "View only");
   if (!meta || meta.status !== "running") return tr("进程没运行，请接入", "Not running");
   if (meta.takenOver) {
@@ -81,9 +83,11 @@ function composerHint(state: SessionState | null): string {
       ? tr("已接管，正在回复", "Taken over")
       : meta.tool === "deepseek"
         ? tr("DSH 命令行在回复", "CLI is replying")
-        : meta.tool === "cursor"
-          ? tr("Cursor 命令行在回复", "CLI is replying")
-          : tr("桌面版发不出，已接管", "Taken over");
+        : meta.tool === "antigravity"
+          ? tr("AGY 命令行在回复", "CLI is replying")
+          : meta.tool === "cursor"
+            ? tr("Cursor 命令行在回复", "CLI is replying")
+            : tr("桌面版发不出，已接管", "Taken over");
   }
   if (meta.inputPrompt) {
     // Codex hides the terminal-status banner; while a reply is on screen the box still needs a short hint.
@@ -633,7 +637,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
 
   function placeOf(job: ScheduleJob): string {
     if (!catalog) return job.location;
-    for (const group of [...catalog.claude, ...catalog.codex, ...catalog.cursor, ...(catalog.deepseek ?? [])]) {
+    for (const group of [...catalog.claude, ...catalog.codex, ...catalog.cursor, ...(catalog.deepseek ?? []), ...(catalog.antigravity ?? [])]) {
       const found = group.sessions.find((item) => item.id === job.location);
       if (found) return found.title;
     }
@@ -1067,14 +1071,27 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               loadCommands={() => api.slashCommands(target.tool, target.id).then((result) => result.commands)}
               tools={
                 meta && (
-                  <ModelChip
-                    tool={meta.tool}
-                    model={meta.model}
-                    effort={meta.effort}
-                    canSwitch={Boolean(meta.modelSwitch && meta.sendEnabled)}
-                    busy={turnOpen(state)}
-                    onSwitch={send}
-                  />
+                  <>
+                    <ModelChip
+                      tool={meta.tool}
+                      model={meta.model}
+                      effort={meta.effort}
+                      canSwitch={Boolean(meta.modelSwitch && meta.sendEnabled)}
+                      busy={turnOpen(state)}
+                      onSwitch={send}
+                    />
+                    {meta.contextTokens && meta.contextTokens > 0 ? (
+                      <span
+                        className="context-chip"
+                        title={tr(
+                          `当前上下文约 ${meta.contextTokens.toLocaleString("en-US")} tokens`,
+                          `Current context: ~${meta.contextTokens.toLocaleString("en-US")} tokens`,
+                        )}
+                      >
+                        {formatContextTokens(meta.contextTokens)}
+                      </span>
+                    ) : null}
+                  </>
                 )
               }
             />
@@ -1214,7 +1231,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
           }}
         >
           <p>
-            {rowDelete.tool === "cursor" || rowDelete.tool === "deepseek"
+            {rowDelete.tool === "cursor" || rowDelete.tool === "deepseek" || rowDelete.tool === "antigravity"
               ? tr(`${toolName[rowDelete.tool]} 的会话只会从这里的列表移除，${toolName[rowDelete.tool]} 里还在。`, `A ${toolName[rowDelete.tool]} conversation is only removed from this list; it stays in ${toolName[rowDelete.tool]}.`)
               : tr("会话会从列表移除。已有的命令行记录文件会移到回收站。", "The conversation will be removed from the list. Existing command-line records go to the Recycle Bin.")}
           </p>

@@ -99,7 +99,7 @@ function StepMark({ step }: { step: Pick<WorkflowStep, "kind"> & { tool?: ToolId
 /** The workspaces the AI tools know about, the choices for where a workflow works. */
 function workspacesOf(catalog: Catalog | null): string[] {
   const seen = new Map<string, string>();
-  for (const tool of ["claude", "codex", "cursor", "deepseek"] as ToolId[]) {
+  for (const tool of ["claude", "codex", "cursor", "deepseek", "antigravity"] as ToolId[]) {
     for (const group of catalog?.[tool] ?? []) {
       if (group.label || !group.path) continue;
       const key = group.path.replace(/[\\/]+$/, "").toLowerCase();

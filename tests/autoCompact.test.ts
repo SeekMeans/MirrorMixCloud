@@ -42,6 +42,20 @@ describe("compacting a long session before the next message goes in", () => {
     expect(compactionOver({ startedAt, busy: false, contextTokens: 400_000 }, startedAt + 2_000)).toBe(false);
     // Never started, or failed: the message goes anyway.
     expect(compactionOver({ startedAt, busy: false, contextTokens: 400_000 }, startedAt + 30_000)).toBe(true);
+    // Settled immediately by a local_command / compact_boundary record (e.g. "Not enough messages to compact.").
+    expect(
+      compactionOver(
+        { startedAt, busy: false, contextTokens: 400_000, settledAt: new Date(startedAt + 500).toISOString() },
+        startedAt + 1_000,
+      ),
+    ).toBe(true);
+    // An older local command from before compaction started does not end it early.
+    expect(
+      compactionOver(
+        { startedAt, busy: false, contextTokens: 400_000, settledAt: new Date(startedAt - 10_000).toISOString() },
+        startedAt + 1_000,
+      ),
+    ).toBe(false);
     expect(compactionOver({ startedAt, busy: true, contextTokens: 400_000 }, startedAt + AUTO_COMPACT_MAX_MS)).toBe(true);
   });
 });

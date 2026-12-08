@@ -55,6 +55,34 @@ describe("isOccupied", () => {
     // Without the app's pids it would refuse, which is what it used to do.
     expect(isOccupied("sess-app", processes, [])).toBe(true);
   });
+
+  it("ignores browsers, shells and helper scripts that merely reference the session id in a path", () => {
+    const id = "66d51528-6890-4e1d-b12f-23040c3d6b8c";
+    const processes = [
+      {
+        pid: 40,
+        parentPid: 1,
+        name: "msedge.exe",
+        commandLine: `"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --user-data-dir=E:/AppData/Temp/claude/10323acc899d475c/${id}/scratchpad/edgeprof`,
+      },
+      {
+        pid: 41,
+        parentPid: 1,
+        name: "node.exe",
+        commandLine: `node.exe E:\\AppData\\Temp\\claude\\10323acc899d475c\\${id}\\scratchpad\\check.js`,
+      },
+      {
+        pid: 42,
+        parentPid: 1,
+        name: "powershell.exe",
+        commandLine: `powershell.exe -Command "Get-Content C:\\Users\\Administrator\\.claude\\projects\\p\\${id}.jsonl"`,
+      },
+    ];
+    expect(isOccupied(id, processes, [])).toBe(false);
+    // An actual Codex or Claude CLI resuming the same id still counts as occupied.
+    expect(isOccupied(id, [...processes, { pid: 43, parentPid: 1, name: "codex.exe", commandLine: `codex.exe resume ${id}` }], [])).toBe(true);
+    expect(isOccupied(id, [...processes, { pid: 44, parentPid: 1, name: "node.exe", commandLine: `node.exe C:\\npm\\@anthropic-ai\\claude-code\\cli.js --resume ${id}` }], [])).toBe(true);
+  });
 });
 
 describe("launchSpec", () => {

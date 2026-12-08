@@ -36,6 +36,7 @@ describe("帮助：命令行登录", () => {
     expect(page).toContain("codex login");
     expect(page).toContain("cursor-agent login");
     expect(page).toContain("DEEPSEEK_API_KEY");
+    expect(page).toContain("AIMISS_ANTIGRAVITY_CLI");
   });
 
   it("says the same in English, and reaches it from the phone's help page", async () => {

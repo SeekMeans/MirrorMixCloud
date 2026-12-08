@@ -1,8 +1,8 @@
 import type { WechatBinding } from "../../src/shared/types";
 
-export type ToolId = "claude" | "codex" | "cursor" | "deepseek";
+export type ToolId = "claude" | "codex" | "cursor" | "deepseek" | "antigravity";
 
-export const ALL_TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek"];
+export const ALL_TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 
 /** Which tools the person chose to show, and whether each one's app is open on this machine. */
 export interface ToolPrefs {
@@ -129,12 +129,14 @@ export interface Catalog {
   codex: WorkspaceGroup[];
   cursor: WorkspaceGroup[];
   deepseek: WorkspaceGroup[];
+  antigravity: WorkspaceGroup[];
   /** Absent until the desk process that serves this page has the quota reader. */
   quotas?: {
     claude?: ToolQuota | null;
     codex?: ToolQuota | null;
     cursor?: ToolQuota | null;
     deepseek?: ToolQuota | null;
+    antigravity?: ToolQuota | null;
   };
 }
 
@@ -173,6 +175,8 @@ export interface SessionView {
   model?: string;
   /** Codex's reasoning effort. */
   effort?: string;
+  /** Current conversation context size, in tokens, from the latest turn. */
+  contextTokens?: number;
   /** The page can switch the model by sending `/model <name>`. */
   modelSwitch?: boolean;
   /** Created from this page, so it can be deleted here. Sessions the AI tools made themselves cannot. */

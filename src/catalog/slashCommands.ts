@@ -39,6 +39,17 @@ const BUILTIN: Record<ToolId, Array<[string, string]>> = {
   ],
   cursor: [],
   deepseek: [],
+  antigravity: [
+    ["plan", "先规划再执行复杂任务"],
+    ["compact", "压缩对话，腾出上下文"],
+    ["grill-me", "通过交互提问敲定方案细节"],
+    ["goal", "持续深入执行直到目标完成"],
+    ["boost", "深度思考、多角度评审与严格验证"],
+    ["teamwork", "使用多代理协作处理大型任务"],
+    ["learn", "沉淀经验与规则供后续复用"],
+    ["schedule", "创建定时任务或一次性提醒"],
+    ["browser", "在浏览器中搜索或操作网页"],
+  ],
 };
 
 /** The description in a command file's front matter, else its first line of text. */
@@ -203,6 +214,11 @@ export function slashCommands(tool: ToolId, cwd: string, home: string, options: 
   } else if (tool === "codex") {
     // Codex calls its saved prompts as /prompts:<name>.
     all.push(...commandFiles(path.join(home, ".codex", "prompts"), "user", "prompts:"));
+  } else if (tool === "antigravity") {
+    all.push(...skills(path.join(cwd, ".agent", "skills"), "project"));
+    all.push(...skills(path.join(cwd, ".agents", "skills"), "project"));
+    all.push(...skills(path.join(home, ".gemini", "antigravity", "skills"), "skill"));
+    all.push(...skills(path.join(home, ".gemini", "antigravity", "builtin", "skills"), "skill"));
   } else {
     all.push(...commandFiles(path.join(cwd, ".cursor", "commands"), "project"));
     all.push(...commandFiles(path.join(home, ".cursor", "commands"), "user"));

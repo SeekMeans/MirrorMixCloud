@@ -3,7 +3,7 @@ import path from "node:path";
 import type { ProcessInfo } from "../process/occupancy";
 import type { ToolId } from "../shared/types";
 
-export const ALL_TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek"];
+export const ALL_TOOLS: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 export type Language = "zh-CN" | "en";
 
 /**
@@ -17,6 +17,7 @@ const APP_PATTERNS: Record<ToolId, RegExp[]> = {
   // The app's main process only, whatever it was started with (`--updated` after an update): its helpers carry
   // `--type=…`, and its command line (MirrorMixCloud's own replies too) runs with `--expose-internals`.
   deepseek: [/[\\/]DeepSeek Harness\.exe"?(?![\s\S]*--(?:type=|expose-internals))/i, /DeepSeek Harness\.app[\\/]Contents[\\/]MacOS/i],
+  antigravity: [/[\\/]Antigravity\.exe"?(?![\s\S]*--type=)/i, /Antigravity\.app[\\/]Contents[\\/]MacOS/i],
 };
 
 export interface ToolStatus {
@@ -43,7 +44,7 @@ export function desktopAppPids(processes: ProcessInfo[]): number[] {
 
 /** Whose desktop app is open on this machine. Used for reading the apps' own meters, not for who may be used. */
 export function detectTools(processes: ProcessInfo[]): Record<ToolId, ToolStatus> {
-  const status = { claude: { running: false }, codex: { running: false }, cursor: { running: false }, deepseek: { running: false } };
+  const status = { claude: { running: false }, codex: { running: false }, cursor: { running: false }, deepseek: { running: false }, antigravity: { running: false } };
   for (const { commandLine, name, windowTitle } of processes) {
     // MSIX app-container processes can hide their command line even from the same Windows user.
     if (name?.toLowerCase() === "claude.exe" && windowTitle === "Claude") status.claude.running = true;
@@ -66,7 +67,7 @@ export interface ToolSettings {
 
 function cleanPinned(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
-  const keys = value.filter((key): key is string => typeof key === "string" && /^(claude|codex|cursor|deepseek):.+/.test(key));
+  const keys = value.filter((key): key is string => typeof key === "string" && /^(claude|codex|cursor|deepseek|antigravity):.+/.test(key));
   return [...new Set(keys)].slice(0, 200);
 }
 

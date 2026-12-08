@@ -7,7 +7,7 @@
 // prints a short status line of its own.
 //
 // Set it up in ~/.claude/settings.json:
-//   "statusLine": { "type": "command", "command": "node \"E:/Me/AIMiss/scripts/claude-statusline.mjs\"" }
+//   "statusLine": { "type": "command", "command": "node \"E:/Me/MirrorMixCloud/scripts/claude-statusline.mjs\"" }
 //
 // It only runs in Claude Code's terminal interface (`claude`, and the sessions MirrorMixCloud starts), not inside the
 // Claude desktop app.
