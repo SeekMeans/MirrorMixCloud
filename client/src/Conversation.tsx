@@ -375,6 +375,21 @@ export function MessageList({ session, state }: { session: SessionHandle; state:
 
 const drafts = new Map<string, string>();
 
+const DRAFT_RETURNED = "mirrormix:draft-returned";
+
+/**
+ * Words that went out but were never sent (queued behind a reply that was then stopped) come back into the session's
+ * box, ahead of anything typed there since, so nothing is lost and they can be edited and sent again.
+ */
+export function returnToDraft(sessionKey: string, texts: string[]) {
+  const words = texts.map((text) => text.trim()).filter(Boolean);
+  if (!words.length) return;
+  const current = drafts.get(sessionKey) ?? "";
+  const next = [...words, ...(current.trim() ? [current] : [])].join("\n\n");
+  drafts.set(sessionKey, next);
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(DRAFT_RETURNED, { detail: sessionKey }));
+}
+
 /** A file or picture added to the message: uploaded at once, named by its path in the message that goes out. */
 interface Attachment {
   key: string;
@@ -601,6 +616,17 @@ export function Composer({
     if (text) drafts.set(sessionKey, text);
     else drafts.delete(sessionKey);
   };
+
+  // Words handed back by Stop (returnToDraft) show in the box at once.
+  useEffect(() => {
+    const onReturned = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== sessionKey) return;
+      setDraft(drafts.get(sessionKey) ?? "");
+      field.current?.focus();
+    };
+    window.addEventListener(DRAFT_RETURNED, onReturned);
+    return () => window.removeEventListener(DRAFT_RETURNED, onReturned);
+  }, [sessionKey]);
 
   /**
    * The box empties the moment Send is pressed, for every tool (`clearOnSend` asked it of Cursor alone before), and

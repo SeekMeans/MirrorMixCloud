@@ -16,7 +16,7 @@ import { formatContextTokens } from "./modelName";
 import { PromptCard } from "./PromptCard";
 import { TerminalAskCard } from "./TerminalAskCard";
 import { FileBrowser } from "./FileBrowser";
-import { Composer, MessageList } from "./Conversation";
+import { Composer, MessageList, returnToDraft } from "./Conversation";
 import { BackIcon, ChatsIcon, EditIcon, FlowIcon, GearIcon, MenuIcon, PuzzleIcon, PushpinIcon, Spinner, TrashIcon, WorkbenchIcon } from "./icons";
 import { PluginsDialog, type PluginId } from "./Plugins";
 import { AdminDialog, adminShown } from "./Admin";
@@ -582,7 +582,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     if (!meta || stopping) return;
     setStopping(true);
     try {
-      await api.interrupt(meta.tool, meta.id);
+      const { returned } = await api.interrupt(meta.tool, meta.id);
+      if (returned?.length) returnToDraft(`${meta.tool}:${meta.id}`, returned);
       setNotice("");
     } catch (error) {
       setNotice(errorText((error as { code?: string }).code));

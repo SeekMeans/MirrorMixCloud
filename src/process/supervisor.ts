@@ -12,7 +12,7 @@ import { readScreenPrompt, screenAnswerKeys } from "../transcript/screenPrompt";
 import { TERMINAL_KEYS, type TerminalKey } from "../shared/terminalKeys";
 import { settleBeforeProcess } from "../transcript/claude";
 import { createScreenMirror, type ScreenMirror } from "../transcript/mirror";
-import { asksForCodexUpdate, asksForLogin, asksForTrust, screenBusy, trustKeys } from "../transcript/screen";
+import { asksForCodexUpdate, asksForLogin, asksForTrust, promptDraft, screenBusy, trustKeys } from "../transcript/screen";
 import { AUTO_COMPACT_NOTE, compactBeforeSendDue, compactionOver, inputBoxEmpty, isAutoCompactCommand } from "./autoCompact";
 import { isOccupied, type ProcessInfo } from "./occupancy";
 import { desktopAppPids } from "../settings/toolSettings";
@@ -332,6 +332,37 @@ const DESKTOP_BIND_MS = 120_000;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
+ * Stopping Claude Code puts the messages typed while it replied back into its input box, for the person to edit
+ * and send again. In MirrorMixCloud's own terminal nobody sees that box, so the words would sit there unsent while the
+ * page kept showing them as queued (seen 2026-12-08). They go back to the page's box instead, and this empties the
+ * terminal's: Esc, then Esc again for its "esc again to clear". Esc is pressed only while the box visibly holds the
+ * returned words, because two Esc on an empty box open Claude Code's rewind menu.
+ */
+export async function clearReturnedDraft(
+  lines: () => string[],
+  write: (data: string) => void,
+  returned: string,
+  { limitMs = 4_000, stepMs = 100 }: { limitMs?: number; stepMs?: number } = {},
+): Promise<boolean> {
+  const start = returned.split("\n")[0].trim().slice(0, 20);
+  if (!start) return false;
+  let pressed = 0;
+  for (let waited = 0; waited <= limitMs; waited += stepMs) {
+    const screen = lines();
+    const draft = promptDraft(screen);
+    if (!screenBusy(screen) && draft.startsWith(start)) {
+      if (pressed >= 3) return false;
+      write("\u001b");
+      pressed += 1;
+    } else if (pressed > 0 && !draft) {
+      return true;
+    }
+    await pause(stepMs);
+  }
+  return false;
+}
+
+/**
  * Types a message into Claude Code and submits it. Written as one burst, a long message reaches Claude Code as a
  * paste, and the Enter at its end becomes part of the pasted text instead of sending it: the words sit in the box
  * and no turn starts. So the text goes in as a bracketed paste, and Enter follows on its own once it has been read.
@@ -433,8 +464,11 @@ export interface Supervisor {
   /** `replaceDraft`: the sender chose to send over a draft in the desktop app's input box. */
   send(tool: ToolId, id: string, text: string, options?: { replaceDraft?: boolean }): Promise<void>;
   sendNow(tool: ToolId, id: string, text: string): Promise<void>;
-  /** Stops the reply under way, the way the person would in the tool itself. */
-  interrupt(tool: ToolId, id: string): Promise<void>;
+  /**
+   * Stops the reply under way, the way the person would in the tool itself. `returned` holds the messages that were
+   * still queued behind it, unsent, for the page to put back in its input box.
+   */
+  interrupt(tool: ToolId, id: string): Promise<{ returned: string[] } | void>;
   answer(tool: ToolId, id: string, choice: "trust" | "cancel"): SessionView;
   /** Answers what the tool is asking (`SessionView.prompt`) with one of its options; refused once the question changed. */
   answerPrompt(tool: ToolId, id: string, promptId: string, optionId: string): Promise<SessionView>;
@@ -2182,7 +2216,15 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         runtime.echo = undefined;
         runtime.pendingTurn = false;
       }
+      // Messages typed in while the reply ran come back to the page's box (see clearReturnedDraft).
+      const returned = tool === "claude" ? (runtime.queued ?? []).map((item) => item.text) : [];
+      if (returned.length) runtime.queued = undefined;
       emit(tool, id);
+      if (returned.length) {
+        const terminal = runtime.pty;
+        await clearReturnedDraft(() => (runtime.pty === terminal ? runtime.mirror.lines() : []), (data) => terminal.write(data), returned[0]);
+        return { returned };
+      }
       return;
     }
     if (runtime.inbox && (tool === "claude" || tool === "codex")) {

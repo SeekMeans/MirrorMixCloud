@@ -35,6 +35,22 @@ export function screenBusy(lines: string[]): boolean {
   return lines.slice(Math.max(0, end - 10), end).some((line) => BUSY_HINT.test(line) || SPINNER_ROW.test(line));
 }
 
+/**
+ * The words in Claude Code's input box ("❯ 1"), or "" when it is empty. Only the bottom rows are looked at, so a
+ * "❯" quoted higher up in the conversation does not count, and a numbered menu row is not taken for the box.
+ */
+export function promptDraft(lines: string[]): string {
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1]?.trim()) end -= 1;
+  for (let index = end - 1; index >= Math.max(0, end - 10); index -= 1) {
+    const line = lines[index] ?? "";
+    if (NUMBERED_CHOICE.test(line)) continue;
+    const match = /^\s*❯\s?(.*)$/.exec(line);
+    if (match) return match[1].trim();
+  }
+  return "";
+}
+
 /** Claude Code started without a sign-in: its login menu, or a reply refused for want of one. */
 const LOGIN = /Select login method|Anthropic Console account|Claude account with subscription|Please run \/login|Invalid API key|Not logged in/i;
 

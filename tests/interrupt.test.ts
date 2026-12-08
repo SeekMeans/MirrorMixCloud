@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createSupervisor } from "../src/process/supervisor";
+import { clearReturnedDraft, createSupervisor } from "../src/process/supervisor";
+import { promptDraft } from "../src/transcript/screen";
 import type { LaunchRequest } from "../src/shared/types";
 
 function fixture() {
@@ -38,6 +39,30 @@ describe("stopping a reply from the page", () => {
     } finally {
       supervisor.dispose();
     }
+  });
+
+  it("reads the words left in Claude Code's input box from its bottom rows only", () => {
+    expect(promptDraft(["● 回复", "", "❯ 1                    ", "", "esc again to clear", ""])).toBe("1");
+    expect(promptDraft(["❯ 引用的旧输入", ...Array(12).fill("回复正文"), "❯ ", "? for shortcuts"])).toBe("");
+    expect(promptDraft(["选哪个？", "❯ 1. Yes", "  2. No"])).toBe("");
+  });
+
+  it("empties the terminal's box of a returned message, and never presses Esc on an empty one", async () => {
+    let screen = ["✻ Misting… (12s · esc to interrupt)", "❯ ", ""];
+    const writes: string[] = [];
+    const write = (data: string) => {
+      writes.push(data);
+      // The first Esc shows Claude Code's hint; the second empties the box.
+      screen = writes.length === 1 ? ["● 回复", "❯ 1", "esc again to clear"] : ["● 回复", "❯ ", ""];
+    };
+    // Still replying: nothing is pressed until the stopped reply has put the words back.
+    setTimeout(() => (screen = ["● 回复", "❯ 1", ""]), 15);
+    await expect(clearReturnedDraft(() => screen, write, "1", { limitMs: 500, stepMs: 5 })).resolves.toBe(true);
+    expect(writes).toEqual(["\u001b", "\u001b"]);
+
+    const none: string[] = [];
+    await expect(clearReturnedDraft(() => ["● 回复", "❯ ", ""], (data) => void none.push(data), "1", { limitMs: 50, stepMs: 5 })).resolves.toBe(false);
+    expect(none).toEqual([]);
   });
 
   it("clicks Stop in the desktop window, and says so when nothing is running there", async () => {

@@ -602,7 +602,8 @@ export const api = {
     request<{ ok: true }>("/api/sessions/key", { method: "POST", body: JSON.stringify({ tool, id, key }) }),
   /** Stops the reply under way: Esc in MirrorMixCloud's own terminal, the Stop button in the desktop app. */
   interrupt: (tool: ToolId, id: string) =>
-    request<{ ok: true }>("/api/sessions/interrupt", { method: "POST", body: JSON.stringify({ tool, id }) }),
+    /** `returned`: messages that were queued behind the stopped reply, unsent, to put back in the input box. */
+    request<{ ok: true; returned?: string[] }>("/api/sessions/interrupt", { method: "POST", body: JSON.stringify({ tool, id }) }),
   sendNow: (tool: ToolId, id: string, text: string) =>
     request<{ ok: true }>("/api/sessions/send-now", { method: "POST", body: JSON.stringify({ tool, id, text }) }),
 };

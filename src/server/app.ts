@@ -1097,8 +1097,8 @@ export function createApp(
         const tool = asTool(body.tool);
         if (!tool || typeof body.id !== "string") return sendJson(response, 400, { error: "bad_request" });
         scopeSession(member, tool, body.id);
-        await supervisor.interrupt(tool, body.id);
-        return sendJson(response, 200, { ok: true });
+        const stopped = await supervisor.interrupt(tool, body.id);
+        return sendJson(response, 200, { ok: true, returned: stopped?.returned ?? [] });
       }
       if (request.method === "GET" && !url.pathname.startsWith("/api/")) {
         if (pages) return pages.handle(request, response);
