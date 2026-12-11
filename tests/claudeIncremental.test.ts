@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { readSession } from "../src/catalog/readCatalog";
-import { claudeTranscriptReader, parseClaudeJsonl } from "../src/transcript/claude";
+import { claudeTranscriptReader, parseClaudeJsonl, settleAbandoned } from "../src/transcript/claude";
 
 const cwd = "E:/proj";
 const at = (second: number) => new Date(Date.UTC(2026, 11, 8, 9, 0, second)).toISOString();
@@ -97,7 +97,8 @@ describe("readSession 只读新加的字节", () => {
   };
   const same = (filePath: string, lines: string[]) => {
     const read = readSession("claude", filePath)!;
-    const expected = parseClaudeJsonl(path.basename(filePath), lines.join("\n"), read.updatedAt)!;
+    // readSession settles a round left open too long, so the whole parse gets the same treatment.
+    const expected = settleAbandoned(parseClaudeJsonl(path.basename(filePath), lines.join("\n"), read.updatedAt)!);
     expect({ ...read, filePath: undefined }).toEqual({ ...expected, filePath: undefined });
   };
 

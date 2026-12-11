@@ -3493,6 +3493,82 @@ button.model-chip:hover,
 .is-mobile .task-form .task-span2 { grid-column: auto; }
 .is-mobile .task-status { margin-left: 0; flex-basis: 100%; }
 
+/* ---------- service manager plugin ---------- */
+.svc-manager { display: grid; gap: 14px; }
+.svc-list { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.svc-card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.svc-card.is-on { border-color: var(--signal); }
+.svc-card-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px; }
+.svc-card-title { display: grid; gap: 3px; min-width: 0; flex: 1 1 200px; }
+.svc-card-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.svc-card-title-row strong { font-size: 15px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-desc { margin: 0; color: var(--muted); font-size: 12.5px; }
+.svc-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.svc-cmd-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.svc-cmd-row {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--page);
+}
+.svc-cmd-row.is-on { border-color: var(--signal); background: var(--surface); }
+.svc-cmd-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.svc-cmd-name { font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-cmd-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-left: auto; }
+.svc-ports {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--signal-soft);
+  color: var(--signal);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.svc-ports.is-empty { background: var(--rail); color: var(--muted); font-family: inherit; }
+.svc-cmd-ops { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding-top: 2px; }
+.svc-empty-cmds { margin: 0; color: var(--muted); font-size: 13px; }
+.svc-form textarea.mono {
+  width: 100%;
+  min-height: 92px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.svc-form textarea.mono:focus { outline: none; border-color: var(--signal); }
+.svc-shell-pick { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.svc-shell-pick select {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+@media (max-width: 640px) {
+  .svc-cmd-meta { margin-left: 0; flex-basis: 100%; }
+}
+.is-mobile .svc-cmd-meta { margin-left: 0; flex-basis: 100%; }
+
 /* ---------- phone settings: a menu, each entry a page ---------- */
 .settings-menu {
   display: grid;
@@ -4280,10 +4356,13 @@ button.model-chip:hover,
   gap: 4px;
   padding: 0 8px;
   overflow-x: auto;
+  /* Sideways only: a finger on the tabs never drags them, or the page under them, up and down. */
+  overflow-y: hidden;
+  touch-action: pan-x;
   border-bottom: 1px solid var(--rail-line, var(--line));
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
-  overscroll-behavior-x: contain;
+  overscroll-behavior: contain;
 }
 .tool-tabs::-webkit-scrollbar { display: none; }
 .tool-tab {
@@ -5689,3 +5768,8 @@ button.pref-row:active { background: var(--rail); }
 @media (max-width: 760px) {
   .tool-cards { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* 工作台 running sessions: one flat list, each row led by its tool icon. */
+.running-list { list-style: none; margin: 2px 0 0; padding: 0; }
+/* A little air between the sessions in 工作台, so each one reads as its own row. */
+.running-list > li + li { margin-top: 4px; }

@@ -101,7 +101,7 @@ export interface SettingsStore {
 }
 
 /** What the plugin market offers. Anything else in a saved list is dropped. */
-export const PLUGIN_IDS = ["commands", "schedules", "ssh"] as const;
+export const PLUGIN_IDS = ["commands", "services", "schedules", "ssh"] as const;
 
 /** These two are added until the person chooses otherwise: they were part of settings before the market existed. */
 const DEFAULT_PLUGINS: string[] = ["commands", "schedules"];

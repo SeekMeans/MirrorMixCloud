@@ -281,6 +281,8 @@ export interface SidebarProps {
   catalog: Catalog | null;
   /** Sessions (`tool:id`) whose reply finished unseen; they stay in the running list until opened and left. */
   finished: Set<string>;
+  /** Replies already read, kept listed in 工作台 for a few minutes after the person left them (see useLingering). */
+  lingering?: Set<string>;
   offline: boolean;
   selectedId: string | null;
   /** The tool of the open session, so the running list marks the right row. */
@@ -349,6 +351,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     [props.tools, props.offlineTools],
   );
   const { finished } = props;
+  const lingering = props.lingering;
   const busy = useMemo(() => {
     if (!catalog) return [];
     return usableTools.map((item) => {
@@ -361,7 +364,8 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         for (const session of group.sessions) {
           const done =
             !session.working && finished.has(`${item}:${session.id}`);
-          if ((!session.working && !done) || seen.has(session.id)) continue;
+          const read = !session.working && !done && Boolean(lingering?.has(`${item}:${session.id}`));
+          if ((!session.working && !done && !read) || seen.has(session.id)) continue;
           seen.add(session.id);
           rows.push({ session, place, done, owner: group.owner });
         }
@@ -369,7 +373,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
       rows.sort((a, b) => (sessionTime(a.session) < sessionTime(b.session) ? 1 : -1));
       return { tool: item, rows };
     });
-  }, [catalog, usableTools, finished]);
+  }, [catalog, usableTools, finished, lingering]);
   const busyCount = busy.reduce((total, group) => total + group.rows.length, 0);
 
   // Pinned here, grouped by the folder each session works in, newest first (see pinnedFolders).
@@ -489,51 +493,44 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     </ul>
   );
 
-  /** One tool's running sessions, under the tool's name. The same section whether or not the list is split by user. */
-  const runningSection = (
-    item: ToolId,
-    rows: Array<{ session: SessionSummary; place: string; done: boolean }>,
-    key: string,
-  ) => {
-    const closed = collapsed.has(key);
-    return (
-      <section className="workspace running-group" key={key}>
-        <div className="workspace-head">
-          <button
-            type="button"
-            className={closed ? "workspace-toggle" : "workspace-toggle open"}
-            aria-expanded={!closed}
-            onClick={() => toggleCollapsed(key)}
-          >
-            <ChevronIcon />
-            <span className="workspace-text">
-              <span className="workspace-name">{toolName[item]}</span>
-            </span>
-          </button>
-          <span className={rows.length ? "running-count is-busy" : "running-count"}>{rows.length}</span>
-        </div>
-        {!closed &&
-          (rows.length ? (
-            <ul>
-              {rows.map(({ session, place, done }) => (
-                <li key={session.id}>
-                  <SessionRow
-                    session={session}
-                    place={place}
-                    done={done}
-                    current={item === props.selectedTool && session.id === selectedId}
-                    loading={item === props.selectedTool && session.id === loadingId}
-                    onChoose={(id) => props.onChooseIn(item, id)}
-                  />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="workspace-count">{tr("没有运行中的任务", "Nothing running")}</p>
+  /**
+   * The running sessions as one flat list, whichever tool each is in: the tool's icon before the title says which.
+   * Waiting on the person first, then what is replying, then the most recent.
+   */
+  const runningList = (rows: Array<{ tool: ToolId; session: SessionSummary; place: string; done: boolean }>, key: string) =>
+    rows.length ? (
+      <ul className="running-list" key={key}>
+        {[...rows]
+          .sort((a, b) =>
+            Boolean(a.session.asking) !== Boolean(b.session.asking)
+              ? a.session.asking
+                ? -1
+                : 1
+              : a.session.working !== b.session.working
+                ? a.session.working
+                  ? -1
+                  : 1
+                : sessionTime(a.session) < sessionTime(b.session)
+                  ? 1
+                  : -1,
+          )
+          .map(({ tool: item, session, place, done }) => (
+            <li key={`${item}:${session.id}`}>
+              <SessionRow
+                session={session}
+                toolMark={item}
+                place={place}
+                done={done}
+                current={item === props.selectedTool && session.id === selectedId}
+                loading={item === props.selectedTool && session.id === loadingId}
+                onChoose={(id) => props.onChooseIn(item, id)}
+              />
+            </li>
           ))}
-      </section>
+      </ul>
+    ) : (
+      <p className="workspace-count" key={key}>{tr("没有运行中的任务", "Nothing running")}</p>
     );
-  };
 
   /** One folder's pinned sessions. Folded apart from the same folder in a tool's own list. */
   const pinnedSection = (folder: {
@@ -1015,7 +1012,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                     </section>
                   ))
                 : homeCards(busy.flatMap(({ tool: item, rows }) => rows.map((row) => ({ ...row, tool: item })))))}
-          {running && !props.mobile && !offline && !runningSplit && busy.map(({ tool: item, rows }) => runningSection(item, rows, `running:${item}`))}
+          {running && !props.mobile && !offline && !runningSplit && runningList(busy.flatMap(({ tool: item, rows }) => rows.map((row) => ({ ...row, tool: item }))), "running")}
           {running &&
             !props.mobile &&
             !offline &&
@@ -1026,11 +1023,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                   <h2 className="workspace-name plain">{group.name}</h2>
                   <span className={group.items.length ? "running-count is-busy" : "running-count"}>{group.items.length}</span>
                 </div>
-                {/* A tool with nothing of this user's running is left out: the heading already says the count. */}
-                {usableTools
-                  .map((item) => ({ item, rows: group.items.filter((row) => row.tool === item) }))
-                  .filter(({ rows }) => rows.length > 0)
-                  .map(({ item, rows }) => runningSection(item, rows, `running:${group.key}:${item}`))}
+                {runningList(group.items, `running:${group.key}`)}
               </div>
             ))}
           {pinnedView && !offline && !unchosen && catalog === null && (

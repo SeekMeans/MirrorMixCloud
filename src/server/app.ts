@@ -20,6 +20,7 @@ import type { SshManager } from "../ssh/manager";
 import type { SshStore } from "../ssh/store";
 import { CommandError, createCommandStore, type CommandStore } from "../settings/commandStore";
 import { TaskError, type CommandTasks } from "../tasks/commandTasks";
+import { ServiceManagerError, type ServiceManager } from "../services/serviceManager";
 import { workspaceTerminalKey, type TerminalProject } from "../shared/terminalScope";
 import { createPreviewPickStore, PreviewPickError, type PreviewPickStore } from "../settings/previewPicks";
 import { ATTACHMENTS_FOLDER, saveUpload, UploadError } from "./uploads";
@@ -164,6 +165,7 @@ export function memberRefused(method: string, pathname: string): 0 | 403 | 404 {
     /^\/api\/users(\/|$)/,
     /^\/api\/commands(\/|$)/,
     /^\/api\/tasks(\/|$)/,
+    /^\/api\/service-manager(\/|$)/,
     /^\/api\/models(\/|$)/,
     /^\/api\/workflows(\/|$)/,
     /^\/api\/remote(\/|$)/,
@@ -279,6 +281,8 @@ export function createApp(
   users?: UserStore,
   /** Each user's daily use of the AI tools: this PC and admins only. */
   usage?: UsageStore,
+  /** 服务管理 plugin: services with multiple async background startup commands (CLI or script). */
+  serviceManager?: ServiceManager,
 ): http.Server {
   const picks =
     previewPicks ??
@@ -544,6 +548,67 @@ export function createApp(
           return sendJson(response, 405, { error: "bad_request" });
         } catch (error) {
           if (error instanceof TaskError) return sendJson(response, error.status, { error: error.code });
+          throw error;
+        }
+      }
+      if (serviceManager && (url.pathname === "/api/service-manager" || url.pathname.startsWith("/api/service-manager/"))) {
+        response.setHeader("Cache-Control", "no-store");
+        const serviceMatch = url.pathname.match(/^\/api\/service-manager(?:\/([0-9a-f]{1,32})(?:\/(start|stop|restart|commands))?)?$/);
+        const cmdMatch = url.pathname.match(/^\/api\/service-manager\/([0-9a-f]{1,32})\/commands\/([0-9a-f]{1,32})(?:\/(start|stop|restart|log))?$/);
+        try {
+          if (cmdMatch) {
+            const [, serviceId, commandId, action] = cmdMatch;
+            if (!action && request.method === "PUT") {
+              return sendJson(response, 200, serviceManager.updateCommand(serviceId, commandId, await readJson<unknown>(request, 32_768)));
+            }
+            if (!action && request.method === "DELETE") {
+              await serviceManager.removeCommand(serviceId, commandId);
+              return sendJson(response, 200, { ok: true });
+            }
+            if (action === "start" && request.method === "POST") {
+              return sendJson(response, 200, serviceManager.startCommand(serviceId, commandId));
+            }
+            if (action === "stop" && request.method === "POST") {
+              return sendJson(response, 200, await serviceManager.stopCommand(serviceId, commandId));
+            }
+            if (action === "restart" && request.method === "POST") {
+              return sendJson(response, 200, await serviceManager.restartCommand(serviceId, commandId));
+            }
+            if (action === "log" && request.method === "GET") {
+              return sendJson(response, 200, serviceManager.commandLog(serviceId, commandId));
+            }
+            return sendJson(response, 405, { error: "bad_request" });
+          }
+          if (!serviceMatch) return sendJson(response, 404, { error: "not_found" });
+          const [, serviceId, action] = serviceMatch;
+          if (!serviceId && request.method === "GET") {
+            return sendJson(response, 200, { services: await serviceManager.inspect(serviceManager.list()) });
+          }
+          if (!serviceId && request.method === "POST") {
+            return sendJson(response, 200, serviceManager.createService(await readJson<unknown>(request, 16_384)));
+          }
+          if (serviceId && !action && request.method === "PUT") {
+            return sendJson(response, 200, serviceManager.updateService(serviceId, await readJson<unknown>(request, 16_384)));
+          }
+          if (serviceId && !action && request.method === "DELETE") {
+            await serviceManager.removeService(serviceId);
+            return sendJson(response, 200, { ok: true });
+          }
+          if (serviceId && action === "commands" && request.method === "POST") {
+            return sendJson(response, 200, serviceManager.addCommand(serviceId, await readJson<unknown>(request, 32_768)));
+          }
+          if (serviceId && action === "start" && request.method === "POST") {
+            return sendJson(response, 200, serviceManager.startService(serviceId));
+          }
+          if (serviceId && action === "stop" && request.method === "POST") {
+            return sendJson(response, 200, await serviceManager.stopService(serviceId));
+          }
+          if (serviceId && action === "restart" && request.method === "POST") {
+            return sendJson(response, 200, await serviceManager.restartService(serviceId));
+          }
+          return sendJson(response, 405, { error: "bad_request" });
+        } catch (error) {
+          if (error instanceof ServiceManagerError) return sendJson(response, error.status, { error: error.code });
           throw error;
         }
       }

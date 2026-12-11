@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ScheduleJob } from "./api";
 import { CommandTasks } from "./CommandTasks";
-import { BackIcon, ChevronIcon, ClockIcon, CloseIcon, ConsoleIcon, PuzzleIcon, ServerIcon, StoreIcon } from "./icons";
+import { BackIcon, ChevronIcon, ClockIcon, CloseIcon, ConsoleIcon, PuzzleIcon, ServerIcon, ServicesIcon, StoreIcon } from "./icons";
+import { ServiceManager } from "./ServiceManager";
 import { SshPlugin } from "./SshPlugin";
 import { jobStatus, oneLine, toolName } from "./text";
 
 import { tr } from "./i18n";
-export type PluginId = "commands" | "schedules" | "ssh";
+export type PluginId = "commands" | "services" | "schedules" | "ssh";
 
 const LAST_PLUGIN = "mirrormix.plugin";
 
@@ -86,6 +87,17 @@ export const PLUGINS: PluginInfo[] = [
     },
     Icon: ConsoleIcon,
     render: () => <CommandTasks />,
+  },
+  {
+    id: "services",
+    get name() {
+      return tr("服务管理", "Service manager");
+    },
+    get lead() {
+      return tr("按服务分组管理多个异步后台启动命令（支持命令行和脚本），可指定目录、查看端口与状态，并一键启停或重启。", "Manage background startup commands (CLI or script) grouped by service with custom directories, live ports, status, and start/stop/restart controls.");
+    },
+    Icon: ServicesIcon,
+    render: () => <ServiceManager />,
   },
   {
     id: "schedules",

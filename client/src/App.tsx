@@ -28,7 +28,7 @@ import { TodayStats } from "./TodayStats";
 import { HelpDialog } from "./HelpDialog";
 import { isWorkbenchQuiet } from "./workbench";
 import { errorText, oneLine, toolName } from "./text";
-import { useFinished } from "./useFinished";
+import { useFinished, useLingering } from "./useFinished";
 import { useMobile } from "./useMobile";
 import { useSession, type SessionState } from "./useSession";
 import { browserLanguage, currentLanguage, resolveLanguage, setLanguage, tr, useLanguage } from "./i18n";
@@ -709,6 +709,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   // On a phone, going back to the list leaves the session even though it stays selected.
   // On a phone the last session stays chosen after going back to the list; it is only seen while its page is showing.
   const finished = useFinished(catalog, conversationShown ? sessionKey : "");
+  const lingering = useLingering(finished, conversationShown ? sessionKey : "", catalog);
   // Today's figures only when the workbench is quiet: nothing replying and no finished reply waiting to be read.
   const workbenchQuiet = useMemo(() => isWorkbenchQuiet(catalog, shownTools, offlineTools, finished), [catalog, shownTools, offlineTools, finished]);
   const homeCount = useMemo(() => {
@@ -749,6 +750,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         tool={tool}
         catalog={catalog}
         finished={finished}
+        lingering={lingering}
         offline={offline}
         selectedId={target?.id ?? null}
         selectedTool={target?.tool ?? null}

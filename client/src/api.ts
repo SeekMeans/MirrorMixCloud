@@ -456,6 +456,41 @@ export interface CommandTask extends TaskDraft {
   self?: boolean;
 }
 
+export type ServiceCommandMode = "command" | "script";
+export type ScriptShell = "auto" | "powershell" | "cmd";
+export type ServiceRunStatus = "idle" | "running" | "exited" | "failed" | "stopped";
+
+export interface ManagedServiceDraft {
+  name: string;
+  description?: string;
+  cwd?: string;
+}
+
+export interface ServiceCommandDraft {
+  name: string;
+  mode: ServiceCommandMode;
+  command: string;
+  scriptShell?: ScriptShell;
+  watchPorts?: number[];
+  cwd: string;
+}
+
+export interface ServiceCommandItem extends ServiceCommandDraft {
+  id: string;
+  status: ServiceRunStatus;
+  pid?: number;
+  startedAt?: string;
+  endedAt?: string;
+  exitCode?: number | null;
+  ports?: number[];
+  self?: boolean;
+}
+
+export interface ManagedService extends ManagedServiceDraft {
+  id: string;
+  commands: ServiceCommandItem[];
+}
+
 /** A file or picture added to a message, saved on this computer. The message names it by `path`. */
 export interface Upload {
   path: string;
@@ -579,6 +614,33 @@ export const api = {
   stopTask: (id: string) => request<CommandTask>(`/api/tasks/${id}/stop`, { method: "POST" }),
   restartTask: (id: string) => request<CommandTask>(`/api/tasks/${id}/restart`, { method: "POST" }),
   taskLog: (id: string) => request<{ text: string; truncated: boolean }>(`/api/tasks/${id}/log`),
+  managedServices: () => request<{ services: ManagedService[] }>("/api/service-manager"),
+  createManagedService: (draft: ManagedServiceDraft) =>
+    request<ManagedService>("/api/service-manager", { method: "POST", body: JSON.stringify(draft) }),
+  updateManagedService: (serviceId: string, draft: ManagedServiceDraft) =>
+    request<ManagedService>(`/api/service-manager/${serviceId}`, { method: "PUT", body: JSON.stringify(draft) }),
+  deleteManagedService: (serviceId: string) =>
+    request<{ ok: true }>(`/api/service-manager/${serviceId}`, { method: "DELETE" }),
+  startManagedService: (serviceId: string) =>
+    request<ManagedService>(`/api/service-manager/${serviceId}/start`, { method: "POST" }),
+  stopManagedService: (serviceId: string) =>
+    request<ManagedService>(`/api/service-manager/${serviceId}/stop`, { method: "POST" }),
+  restartManagedService: (serviceId: string) =>
+    request<ManagedService>(`/api/service-manager/${serviceId}/restart`, { method: "POST" }),
+  addServiceCommand: (serviceId: string, draft: ServiceCommandDraft) =>
+    request<ServiceCommandItem>(`/api/service-manager/${serviceId}/commands`, { method: "POST", body: JSON.stringify(draft) }),
+  updateServiceCommand: (serviceId: string, commandId: string, draft: ServiceCommandDraft) =>
+    request<ServiceCommandItem>(`/api/service-manager/${serviceId}/commands/${commandId}`, { method: "PUT", body: JSON.stringify(draft) }),
+  deleteServiceCommand: (serviceId: string, commandId: string) =>
+    request<{ ok: true }>(`/api/service-manager/${serviceId}/commands/${commandId}`, { method: "DELETE" }),
+  startServiceCommand: (serviceId: string, commandId: string) =>
+    request<ServiceCommandItem>(`/api/service-manager/${serviceId}/commands/${commandId}/start`, { method: "POST" }),
+  stopServiceCommand: (serviceId: string, commandId: string) =>
+    request<ServiceCommandItem>(`/api/service-manager/${serviceId}/commands/${commandId}/stop`, { method: "POST" }),
+  restartServiceCommand: (serviceId: string, commandId: string) =>
+    request<ServiceCommandItem>(`/api/service-manager/${serviceId}/commands/${commandId}/restart`, { method: "POST" }),
+  serviceCommandLog: (serviceId: string, commandId: string) =>
+    request<{ text: string; truncated: boolean }>(`/api/service-manager/${serviceId}/commands/${commandId}/log`),
   terminals: (tool: ToolId, id: string) =>
     request<TerminalList>(`/api/cmd/list?tool=${tool}&id=${encodeURIComponent(id)}`),
   newTerminal: (tool: ToolId, id: string, ensure = false) =>

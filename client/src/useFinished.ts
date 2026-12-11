@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ALL_TOOLS, type Catalog, type ToolId } from "./api";
 
 const FINISHED_KEY = "mirrormix.finished";
@@ -124,4 +124,101 @@ export function useFinished(catalog: Catalog | null, viewing: string): Set<strin
   }, [viewing]);
 
   return finished;
+}
+
+const LINGER_KEY = "mirrormix.lingering";
+/** How long a reply that has been read stays in 工作台 after the person leaves it. */
+export const LINGER_MS = 5 * 60_000;
+
+function readLingering(): Map<string, number> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LINGER_KEY) ?? "{}") as Record<string, number>;
+    return new Map(Object.entries(saved).filter(([, until]) => typeof until === "number"));
+  } catch {
+    return new Map();
+  }
+}
+
+function saveLingering(until: Map<string, number>) {
+  try {
+    localStorage.setItem(LINGER_KEY, JSON.stringify(Object.fromEntries(until)));
+  } catch {
+    /* private mode */
+  }
+}
+
+/**
+ * When each read reply leaves 工作台. A reply drops out of `finished` the moment it is opened; going straight back
+ * and finding it gone made it hard to pick up again, so it stays listed (as read) until LINGER_MS after the person
+ * left its conversation. While it is open the clock keeps restarting, so the five minutes count from leaving.
+ */
+export function lingerUntil(
+  previous: Map<string, number>,
+  finishedBefore: Set<string>,
+  finished: Set<string>,
+  viewing: string,
+  now: number,
+): Map<string, number> {
+  const next = new Map<string, number>();
+  for (const [key, until] of previous) if (until > now && !finished.has(key)) next.set(key, until);
+  // Just read: it left the unread list without a new reply taking its place.
+  for (const key of finishedBefore) if (!finished.has(key)) next.set(key, Math.max(next.get(key) ?? 0, now + LINGER_MS));
+  if (viewing && next.has(viewing)) next.set(viewing, now + LINGER_MS);
+  return next;
+}
+
+/** The read replies still shown in 工作台, keyed `tool:id`. */
+export function useLingering(finished: Set<string>, viewing: string, catalog: Catalog | null): Set<string> {
+  const [until, setUntil] = useState(readLingering);
+  const before = useRef(finished);
+  // The open conversation, if it was replying while open: its reply finished in front of the person, so it never
+  // became unread, yet it should stay in 工作台 just the same once they leave it.
+  const watched = useRef("");
+
+  useEffect(() => {
+    if (!catalog || !viewing) return;
+    const tool = viewing.slice(0, viewing.indexOf(":")) as ToolId;
+    const id = viewing.slice(viewing.indexOf(":") + 1);
+    const session = catalog[tool]?.flatMap((group) => group.sessions).find((item) => item.id === id);
+    if (!session) return;
+    if (session.working) {
+      watched.current = viewing;
+      return;
+    }
+    if (watched.current !== viewing) return;
+    watched.current = "";
+    setUntil((current) => {
+      const next = new Map(current);
+      next.set(viewing, Date.now() + LINGER_MS);
+      saveLingering(next);
+      return next;
+    });
+  }, [catalog, viewing]);
+
+  useEffect(() => {
+    const previous = before.current;
+    before.current = finished;
+    setUntil((current) => {
+      const next = lingerUntil(current, previous, finished, viewing, Date.now());
+      saveLingering(next);
+      return next;
+    });
+  }, [finished, viewing]);
+
+  // Wakes when the next one is due, so it leaves on time without anything else changing.
+  useEffect(() => {
+    const due = Math.min(...until.values());
+    if (!Number.isFinite(due)) return;
+    const timer = setTimeout(() => {
+      const at = Date.now();
+      setUntil((current) => {
+        const next = lingerUntil(current, finished, finished, viewing, at);
+        saveLingering(next);
+        return next;
+      });
+    }, Math.max(0, due - Date.now()) + 50);
+    return () => clearTimeout(timer);
+  }, [until, finished, viewing]);
+
+  return useMemo(() => new Set(until.keys()), [until]);
 }

@@ -35,6 +35,14 @@ export const ServerIcon = () => (
     <path d="M5 4.75h.01M5 11.25h.01M8 4.75h3M8 11.25h3" />
   </Icon>
 );
+/** Stacked service layers: the Service Manager plugin. */
+export const ServicesIcon = () => (
+  <Icon>
+    <path d="M8 2.2 13.8 5.2 8 8.2 2.2 5.2 8 2.2Z" />
+    <path d="M2.2 8.2 8 11.2l5.8-3" />
+    <path d="M2.2 11.1 8 14.1l5.8-3" />
+  </Icon>
+);
 export const HomeIcon = () => (
   <Icon size={22}>
     <path d="M2.5 7.2 8 2.8l5.5 4.4" />

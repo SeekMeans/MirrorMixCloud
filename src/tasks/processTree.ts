@@ -6,6 +6,8 @@ export interface TreeInfo {
   ports: number[];
   /** The tree holds the MirrorMixCloud server answering this request: stopping it takes the page away. */
   self: boolean;
+  /** Currently alive PIDs found in this tree (root + descendants present in the snapshot). */
+  pids?: number[];
 }
 
 export interface Snapshot {
@@ -15,8 +17,10 @@ export interface Snapshot {
 
 /** Every process started, directly or not, by each of `roots`, with what those processes listen on. */
 export function describeTrees(snapshot: Snapshot, roots: number[], selfPid: number): Map<number, TreeInfo> {
+  const present = new Set<number>();
   const children = new Map<number, number[]>();
   for (const { pid, parentPid } of snapshot.processes) {
+    present.add(pid);
     if (pid === parentPid) continue;
     const list = children.get(parentPid) ?? [];
     list.push(pid);
@@ -34,7 +38,34 @@ export function describeTrees(snapshot: Snapshot, roots: number[], selfPid: numb
       }
     }
     const ports = [...new Set(snapshot.listeners.filter((item) => tree.has(item.pid)).map((item) => item.port))].sort((a, b) => a - b);
-    result.set(root, { ports, self: tree.has(selfPid) });
+    const pids = [...tree].filter((pid) => present.has(pid));
+    result.set(root, { ports, self: tree.has(selfPid), pids });
+  }
+  return result;
+}
+
+/** Listening PIDs for each watched TCP port, and whether that port belongs to this MirrorMixCloud server's tree. */
+export function describePorts(
+  snapshot: Snapshot,
+  ports: number[],
+  selfPid: number,
+): Map<number, { pids: number[]; self: boolean }> {
+  const wanted = [...new Set(ports.filter((port) => Number.isInteger(port) && port >= 1 && port <= 65535))];
+  const result = new Map<number, { pids: number[]; self: boolean }>();
+  if (!wanted.length) return result;
+  const byPort = new Map<number, Set<number>>();
+  for (const listener of snapshot.listeners) {
+    if (!wanted.includes(listener.port)) continue;
+    const set = byPort.get(listener.port) ?? new Set<number>();
+    set.add(listener.pid);
+    byPort.set(listener.port, set);
+  }
+  const allPids = [...new Set([...byPort.values()].flatMap((set) => [...set]))];
+  const trees = allPids.length ? describeTrees(snapshot, allPids, selfPid) : new Map<number, TreeInfo>();
+  for (const port of wanted) {
+    const pids = [...(byPort.get(port) ?? [])];
+    const self = pids.some((pid) => pid === selfPid || trees.get(pid)?.self === true);
+    result.set(port, { pids, self });
   }
   return result;
 }
