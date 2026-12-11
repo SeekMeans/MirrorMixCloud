@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   api,
   type ManagedService,
@@ -10,7 +11,7 @@ import {
 } from "./api";
 import { tr, uiLocale } from "./i18n";
 import { useMobile } from "./useMobile";
-import { ChevronIcon, PlusIcon, RefreshIcon, Spinner } from "./icons";
+import { ChevronIcon, EditIcon, FileIcon, PlusIcon, RefreshIcon, Spinner, TrashIcon } from "./icons";
 
 const MODE_LABEL = (): Record<ServiceCommandMode, string> => ({
   command: tr("命令行", "Command"),
@@ -146,6 +147,7 @@ function PowerSwitch({
       role="switch"
       aria-checked={tone === "on" ? true : tone === "partial" ? "mixed" : false}
       aria-label={label}
+      title={small ? text : undefined}
       className={`svc-switch is-${tone}${small ? " is-small" : ""}`}
       disabled={busy}
       onClick={onToggle}
@@ -153,7 +155,8 @@ function PowerSwitch({
       <span className="svc-switch-track" aria-hidden="true">
         <span className="svc-switch-knob">{busy && <Spinner />}</span>
       </span>
-      <span className="svc-switch-text">{text}</span>
+      {/* A small switch is the track alone: its position says on or off, and the label names it for a screen reader. */}
+      {!small && <span className="svc-switch-text">{text}</span>}
     </button>
   );
 }
@@ -426,7 +429,7 @@ function ServiceCommandLog({ serviceId, cmd }: { serviceId: string; cmd: Service
  * one switch to start or stop it. The commands a service is made of, their logs and their settings fold out under it.
  * Services run outside MirrorMixCloud's own process tree, so quitting MirrorMixCloud leaves them running.
  */
-export function ServiceManager() {
+export function ServiceManager({ headerSlot = null }: { headerSlot?: HTMLElement | null } = {}) {
   const [services, setServices] = useState<ManagedService[] | null>(null);
   const [expanded, setExpanded] = useState<Set<string> | null>(readExpanded);
   const [error, setError] = useState("");
@@ -588,7 +591,8 @@ export function ServiceManager() {
     );
   }
 
-  const tabbed = !mobile;
+  // Tabs on every screen; only where "add service" lives differs: a tab on a computer, a floating button on a phone.
+  const tabbed = true;
   const active = services.find((item) => item.id === activeId) ?? services[0];
   const shown = tabbed ? (active ? [active] : []) : services;
   const toneOf = (service: ManagedService): Tone => {
@@ -599,49 +603,14 @@ export function ServiceManager() {
     if (up > 0) return "partial";
     return service.commands.some((cmd) => cmd.status === "failed") ? "bad" : "off";
   };
-  const upServices = services.filter((item) => item.commands.some((cmd) => cmd.status === "running")).length;
-  const addingFor = (serviceId: string) => editingCommand?.serviceId === serviceId && editingCommand.commandId === "new";
-
-  return (
-    <div className="svc-manager">
-      <header className="svc-board-head">
-        <div className="svc-board-sum">
-          <p className="svc-board-count">
-            {services.length === 0
-              ? tr("还没有服务", "No services yet")
-              : upServices === 0
-                ? tr(`${services.length} 个服务，都没有运行`, `${services.length} services, none running`)
-                : tr(`${upServices} 个服务在运行，共 ${services.length} 个`, `${upServices} of ${services.length} services running`)}
-          </p>
-          <p className="svc-board-note">
-            {tr("服务在 MirrorMixCloud 之外独立运行：退出或重启 MirrorMixCloud，它们照常运行。", "Services run on their own: quitting or restarting MirrorMixCloud leaves them running.")}
-          </p>
-        </div>
-        {editingService !== "new" && !(tabbed && services.length > 0) && (
-          <button
-            type="button"
-            className="quiet-button primary"
-            onClick={() => {
-              setEditingService("new");
-              setEditingCommand(null);
-              setConfirming(null);
-            }}
-          >
-            <PlusIcon />
-            {tr("添加服务", "Add service")}
-          </button>
-        )}
-      </header>
-
-      {offline && (
-        <p className="task-offline" role="status">
-          <Spinner />
-          {tr("暂时连不上 MirrorMixCloud，可能正在重启，恢复后自动刷新。服务本身不受影响。", "Cannot reach MirrorMixCloud right now; it may be restarting and refreshes once it is back. Your services are not affected.")}
-        </p>
-      )}
-      {error && !offline && <p className="banner is-warning">{error}</p>}
-
-      {tabbed && services.length > 0 && (
+  const startNewService = () => {
+    setEditingService("new");
+    setEditingCommand(null);
+    setConfirming(null);
+    // The form opens at the top of the page; the page's scroller is the plugin body, not the window.
+    document.querySelector(".settings-body:has(.svc-manager)")?.scrollTo({ top: 0 });
+  };
+  const tabBar = (
         <div className="svc-tabs" role="tablist" aria-label={tr("服务", "Services")}>
           {services.map((item) => {
             const up = item.commands.filter((cmd) => cmd.status === "running").length;
@@ -672,6 +641,7 @@ export function ServiceManager() {
               </button>
             );
           })}
+{!mobile && (
           <button
             type="button"
             className={editingService === "new" ? "svc-tab svc-tab-add is-active" : "svc-tab svc-tab-add"}
@@ -684,8 +654,85 @@ export function ServiceManager() {
             <PlusIcon />
             {tr("添加服务", "Add service")}
           </button>
+          )}
         </div>
+  );
+  const upServices = services.filter((item) => item.commands.some((cmd) => cmd.status === "running")).length;
+  const addingFor = (serviceId: string) => editingCommand?.serviceId === serviceId && editingCommand.commandId === "new";
+
+  return (
+    <div className={mobile ? "svc-manager is-phone" : "svc-manager"}>
+      {/* Phone: the floating button adds a command to the service on screen; adding a service sits in the bar. */}
+      {mobile && active && editingService === null && !addingFor(active.id) && (
+        <button
+          type="button"
+          className="create-fab"
+          aria-label={tr(`给 ${active.name} 添加命令`, `Add a command to ${active.name}`)}
+          title={tr("添加命令", "Add command")}
+          onClick={() => {
+            setEditingCommand({ serviceId: active.id, commandId: "new" });
+            setConfirming(null);
+            // The form opens after the last card; bring it into view once it is there.
+            window.setTimeout(() => document.querySelector(".svc-manager .svc-cmd-edit:last-child")?.scrollIntoView({ block: "start", behavior: "smooth" }), 60);
+          }}
+        >
+          <PlusIcon />
+        </button>
       )}
+      {/* On a phone the tabs take the title's place in the bar, and the page opens straight on the service. */}
+      {!headerSlot && (
+      <header className="svc-board-head">
+        <div className="svc-board-sum">
+          <p className="svc-board-count">
+            {services.length === 0
+              ? tr("还没有服务", "No services yet")
+              : upServices === 0
+                ? tr(`${services.length} 个服务，都没有运行`, `${services.length} services, none running`)
+                : tr(`${upServices} 个服务在运行，共 ${services.length} 个`, `${upServices} of ${services.length} services running`)}
+          </p>
+          <p className="svc-board-note">
+            {tr("服务在 MirrorMixCloud 之外独立运行：退出或重启 MirrorMixCloud，它们照常运行。", "Services run on their own: quitting or restarting MirrorMixCloud leaves them running.")}
+          </p>
+        </div>
+        {editingService !== "new" && !mobile && services.length === 0 && (
+          <button
+            type="button"
+            className="quiet-button primary"
+            onClick={() => {
+              setEditingService("new");
+              setEditingCommand(null);
+              setConfirming(null);
+            }}
+          >
+            <PlusIcon />
+            {tr("添加服务", "Add service")}
+          </button>
+        )}
+      </header>
+      )}
+
+      {offline && (
+        <p className="task-offline" role="status">
+          <Spinner />
+          {tr("暂时连不上 MirrorMixCloud，可能正在重启，恢复后自动刷新。服务本身不受影响。", "Cannot reach MirrorMixCloud right now; it may be restarting and refreshes once it is back. Your services are not affected.")}
+        </p>
+      )}
+      {error && !offline && <p className="banner is-warning">{error}</p>}
+
+      {headerSlot
+        ? createPortal(
+            <>
+              {editingService !== "new" && (
+                <button type="button" className="svc-head-add" onClick={startNewService}>
+                  <PlusIcon />
+                  {tr("添加服务", "Add service")}
+                </button>
+              )}
+              {services.length > 0 && tabBar}
+            </>,
+            headerSlot,
+          )
+        : tabbed && services.length > 0 && tabBar}
 
       {editingService === "new" && (
         <div className="svc-card">
@@ -749,8 +796,14 @@ export function ServiceManager() {
             }
             const serviceTools = (
               <span className="svc-tools">
-                <button type="button" className="link-button is-quiet" onClick={() => setEditingService(service.id)}>
-                  {tr("编辑服务", "Edit service")}
+                <button
+                  type="button"
+                  className="svc-icon-button is-small"
+                  aria-label={tr(`编辑服务 ${service.name}`, `Edit service ${service.name}`)}
+                  title={tr("编辑服务", "Edit service")}
+                  onClick={() => setEditingService(service.id)}
+                >
+                  <EditIcon />
                 </button>
                 {confirming === `del-svc:${service.id}` ? (
                   <>
@@ -762,8 +815,14 @@ export function ServiceManager() {
                     </button>
                   </>
                 ) : (
-                  <button type="button" className="link-button is-quiet" onClick={() => setConfirming(`del-svc:${service.id}`)}>
-                    {tr("删除服务", "Delete service")}
+                  <button
+                    type="button"
+                    className="svc-icon-button is-small is-danger"
+                    aria-label={tr(`删除服务 ${service.name}`, `Delete service ${service.name}`)}
+                    title={tr("删除服务", "Delete service")}
+                    onClick={() => setConfirming(`del-svc:${service.id}`)}
+                  >
+                    <TrashIcon />
                   </button>
                 )}
               </span>
@@ -820,17 +879,15 @@ export function ServiceManager() {
                           />
                         </span>
                       </div>
-                      <div className="svc-cmd-line">
-                        <p className="svc-cmd-text" title={cmd.command}>
-                          <span className="svc-prompt" aria-hidden="true">
-                            &gt;
-                          </span>
-                          {commandPreview(cmd)}
-                        </p>
-                        <p className="svc-cmd-cwd" title={cmd.cwd}>
-                          {cmd.cwd}
-                        </p>
-                      </div>
+                      {/* Three lines a card, whatever it holds: name, the command with its folder, then state and actions. */}
+                      <p className="svc-cmd-line" title={`${cmd.command}
+${cmd.cwd}`}>
+                        <span className="svc-prompt" aria-hidden="true">
+                          &gt;
+                        </span>
+                        <span className="svc-cmd-text">{commandPreview(cmd)}</span>
+                        <span className="svc-cmd-cwd">{cmd.cwd}</span>
+                      </p>
                       <div className="svc-cmd-foot">
                         <div className="svc-cmd-state">
                           {running ? (
@@ -842,9 +899,8 @@ export function ServiceManager() {
                                   <PortChips ports={waiting} waiting />
                                 </span>
                               )}
-                              <span className="svc-uptime">
+                              <span className="svc-uptime" title={cmd.pid ? `PID ${cmd.pid}` : undefined}>
                                 {upFor(cmd.startedAt)}
-                                {cmd.pid ? <span className="svc-pid">PID {cmd.pid}</span> : null}
                               </span>
                             </>
                           ) : (
@@ -864,17 +920,25 @@ export function ServiceManager() {
                               <RefreshIcon />
                             </button>
                           )}
-                          <button type="button" className="link-button" aria-expanded={logOpen} onClick={() => setOpenLog(logOpen ? null : logKey)}>
-                            {logOpen ? tr("收起日志", "Hide log") : tr("日志", "Log")}
+                          <button
+                            type="button"
+                            className={logOpen ? "svc-icon-button is-small is-on" : "svc-icon-button is-small"}
+                            aria-expanded={logOpen}
+                            aria-label={logOpen ? tr(`收起 ${cmd.name} 的日志`, `Hide the log of ${cmd.name}`) : tr(`看 ${cmd.name} 的日志`, `Show the log of ${cmd.name}`)}
+                            title={logOpen ? tr("收起日志", "Hide log") : tr("日志", "Log")}
+                            onClick={() => setOpenLog(logOpen ? null : logKey)}
+                          >
+                            <FileIcon />
                           </button>
                           <button
                             type="button"
-                            className="link-button"
+                            className="svc-icon-button is-small"
                             disabled={running}
-                            title={running ? tr("先停止再修改", "Stop before editing") : undefined}
+                            aria-label={tr(`修改 ${cmd.name}`, `Edit ${cmd.name}`)}
+                            title={running ? tr("先停止再修改", "Stop before editing") : tr("修改", "Edit")}
                             onClick={() => setEditingCommand({ serviceId: service.id, commandId: cmd.id })}
                           >
-                            {tr("修改", "Edit")}
+                            <EditIcon />
                           </button>
                           {confirming === `del-cmd:${cmd.id}` ? (
                             <>
@@ -886,8 +950,14 @@ export function ServiceManager() {
                               </button>
                             </>
                           ) : (
-                            <button type="button" className="link-button is-quiet" onClick={() => setConfirming(`del-cmd:${cmd.id}`)}>
-                              {tr("删除", "Delete")}
+                            <button
+                              type="button"
+                              className="svc-icon-button is-small is-danger"
+                              aria-label={tr(`删除 ${cmd.name}`, `Delete ${cmd.name}`)}
+                              title={tr("删除", "Delete")}
+                              onClick={() => setConfirming(`del-cmd:${cmd.id}`)}
+                            >
+                              <TrashIcon />
                             </button>
                           )}
                         </div>
@@ -917,7 +987,7 @@ export function ServiceManager() {
                     />
                   </li>
                 ) : (
-                  <li className="svc-cmd-add-wrap">
+                  !mobile && <li className="svc-cmd-add-wrap">
                     <button type="button" className="svc-cmd-add" onClick={addCommand}>
                       <PlusIcon />
                       {tr("添加命令", "Add command")}
@@ -978,17 +1048,21 @@ export function ServiceManager() {
               return (
                 <li key={service.id} className="svc-detail">
                   <section className={`svc-info is-${tone}`} aria-label={tr("基本信息", "Overview")}>
-                    <div className="svc-info-head">
-                      <div className="svc-info-title">
-                        <h2 className="svc-info-name">{service.name}</h2>
-                        {service.description && <p className="svc-info-desc">{service.description}</p>}
-                      </div>
-                      {power}
-                    </div>
+                    {/* The tab already names the service: the facts open the page; its note and tools follow. */}
                     <dl className="svc-facts">
                       <div>
                         <dt>{tr("命令", "Commands")}</dt>
-                        <dd>{total === 0 ? tr("还没有", "None yet") : tr(`${up} / ${total} 在运行`, `${up} of ${total} running`)}</dd>
+                        <dd>
+                          {total === 0 ? (
+                            <span className="svc-fact-none">{tr("还没有", "None yet")}</span>
+                          ) : (
+                            <span className={`svc-figure is-${tone}`} aria-label={tr(`${total} 个中 ${up} 个在运行`, `${up} of ${total} running`)}>
+                              <b>{up}</b>
+                              <span className="svc-figure-of">/{total}</span>
+                              <span className="svc-figure-unit">{tr("在运行", "running")}</span>
+                            </span>
+                          )}
+                        </dd>
                       </div>
                       <div>
                         <dt>{tr("端口", "Ports")}</dt>
@@ -996,19 +1070,31 @@ export function ServiceManager() {
                       </div>
                       <div>
                         <dt>{tr("运行时长", "Uptime")}</dt>
-                        <dd>{since ? upFor(since, true) : <span className="svc-fact-none">{tr("未运行", "Not running")}</span>}</dd>
+                        <dd>
+                          {since ? (
+                            (() => {
+                              // The number carries the weight, its unit rides small beside it ("2 小时").
+                              const span = upFor(since, true);
+                              const match = /^(\d+)\s*(.*)$/.exec(span);
+                              return match ? (
+                                <span className="svc-figure">
+                                  <b>{match[1]}</b>
+                                  <span className="svc-figure-unit">{match[2]}</span>
+                                </span>
+                              ) : (
+                                <span className="svc-figure">{span}</span>
+                              );
+                            })()
+                          ) : (
+                            <span className="svc-fact-none">{tr("未运行", "Not running")}</span>
+                          )}
+                        </dd>
                       </div>
-                      {service.cwd && (
-                        <div className="is-wide">
-                          <dt>{tr("目录", "Folder")}</dt>
-                          <dd className="svc-fact-path" title={service.cwd}>
-                            {service.cwd}
-                          </dd>
-                        </div>
-                      )}
                     </dl>
-                    {hints}
-                    <div className="svc-info-foot">{serviceTools}</div>
+                    <div className="svc-info-head">
+                      <p className="svc-info-desc">{service.description}</p>
+                      {serviceTools}
+                    </div>
                   </section>
                   <section className="svc-cmd-section" aria-label={tr("命令", "Commands")}>
                     <h3 className="svc-section-title">

@@ -97,7 +97,7 @@ export const PLUGINS: PluginInfo[] = [
       return tr("一键启停常驻的服务（如 npm run dev），看它们的状态、端口和运行时长。服务独立运行，退出 MirrorMixCloud 也不会停。", "Start and stop the programs you keep running (like npm run dev) and see their state, ports and uptime. They run on their own and keep running after MirrorMixCloud quits.");
     },
     Icon: ServicesIcon,
-    render: () => <ServiceManager />,
+    render: (context) => <ServiceManager headerSlot={context.mobile ? context.headerSlot : null} />,
   },
   {
     id: "schedules",

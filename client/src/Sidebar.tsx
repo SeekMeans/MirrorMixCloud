@@ -195,6 +195,7 @@ const SessionCard = memo(function SessionCard({
   place,
   folder,
   done,
+  readAt,
   current,
   loading,
   compact = false,
@@ -206,6 +207,8 @@ const SessionCard = memo(function SessionCard({
   /** The workspace's full path, shown on hover. */
   folder?: string;
   done: boolean;
+  /** When a read reply was read (ms), for its card to say so. */
+  readAt?: number;
   current: boolean;
   loading: boolean;
   compact?: boolean;
@@ -216,7 +219,8 @@ const SessionCard = memo(function SessionCard({
   const failed = session.status === "failed" || session.status === "create_failed";
   const starting = session.status === "starting";
   // Finished and already looked at: it stays a few minutes (see useLingering) before leaving the list.
-  const read = !live && !session.asking && !done && !session.unseen;
+  // `session.unseen` reflects the native desktop app's unread flag, which viewing in MirrorMixCloud does not clear.
+  const read = !live && !session.asking && !done;
   const tone = failed ? "is-failed" : session.asking ? "is-asking" : live || starting ? "is-live" : read ? "is-read" : "is-waiting";
   const since = relativeTime(live || session.asking ? session.updatedAt : sessionTime(session));
   const title = oneLine(session.title) || tr("新会话", "New conversation");
@@ -276,7 +280,13 @@ ${folder}` : title}
           )}
         </span>
         <time className="home-card-time" dateTime={live || session.asking ? session.updatedAt : sessionTime(session)}>
-          {live ? tr(`${since}有动静`, `active ${since}`) : session.asking ? tr(`${since}开始等`, `waiting since ${since}`) : since}
+          {live
+            ? tr(`${since}有动静`, `active ${since}`)
+            : session.asking
+              ? tr(`${since}开始等`, `waiting since ${since}`)
+              : read && readAt
+                ? tr(`${relativeTime(new Date(readAt).toISOString())}看过`, `read ${relativeTime(new Date(readAt).toISOString())}`)
+                : since}
         </time>
       </span>
     </button>
@@ -316,6 +326,8 @@ export interface SidebarProps {
   finished: Set<string>;
   /** Replies already read, kept listed in 工作台 for a few minutes after the person left them (see useLingering). */
   lingering?: Set<string>;
+  /** When each of `lingering` was read (ms), shown on its card. */
+  readAt?: ReadonlyMap<string, number>;
   offline: boolean;
   selectedId: string | null;
   /** The tool of the open session, so the running list marks the right row. */
@@ -517,6 +529,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
               session={session}
               place={place}
               done={done}
+              readAt={props.readAt?.get(`${item}:${session.id}`)}
               current={item === props.selectedTool && session.id === selectedId}
               loading={item === props.selectedTool && session.id === loadingId}
               onChoose={(id) => props.onChooseIn(item, id)}
@@ -555,6 +568,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                 session={session}
                 place={place}
                 done={done}
+                readAt={props.readAt?.get(`${item}:${session.id}`)}
                 current={item === props.selectedTool && session.id === selectedId}
                 loading={item === props.selectedTool && session.id === loadingId}
                 onChoose={(id) => props.onChooseIn(item, id)}
