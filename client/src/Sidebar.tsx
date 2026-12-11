@@ -381,7 +381,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
   const myPins = useMemo(() => pinnedFolders(catalog, usableTools, pinned), [catalog, usableTools, pinned]);
 
   const liveCount = busy.reduce(
-    (total, group) => total + group.rows.filter((entry) => !entry.done).length,
+    (total, group) => total + group.rows.filter((entry) => entry.session.working).length,
     0,
   );
 

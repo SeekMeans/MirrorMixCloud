@@ -9,7 +9,7 @@ import {
   type ServiceCommandMode,
 } from "./api";
 import { tr, uiLocale } from "./i18n";
-import { Spinner } from "./icons";
+import { PlusIcon, Spinner } from "./icons";
 
 const MODE_LABEL = (): Record<ServiceCommandMode, string> => ({
   command: tr("命令行", "Command"),
@@ -63,6 +63,56 @@ function commandPreview(cmd: ServiceCommandItem): string {
   return extraLines > 0 ? `${firstLine}  (+${extraLines})` : firstLine;
 }
 
+/** Ports open from this page only when it is on this computer: from a phone, localhost is the phone itself. */
+const onThisComputer = () => ["127.0.0.1", "localhost", "[::1]"].includes(window.location.hostname);
+
+function PortChips({ ports, waiting = false }: { ports: number[]; waiting?: boolean }) {
+  const linked = !waiting && onThisComputer();
+  return (
+    <span className="svc-port-group">
+      {ports.map((port) =>
+        linked ? (
+          <a
+            key={port}
+            className="svc-ports"
+            href={`http://localhost:${port}`}
+            target="_blank"
+            rel="noreferrer"
+            title={tr(`在新标签页打开 localhost:${port}`, `Open localhost:${port} in a new tab`)}
+          >
+            :{port}
+          </a>
+        ) : (
+          <span key={port} className={waiting ? "svc-ports is-empty" : "svc-ports"}>
+            :{port}
+          </span>
+        ),
+      )}
+    </span>
+  );
+}
+
+/** One segment per command, lit while it runs: how much of the service is up, at a glance. */
+function ServiceMeter({ commands }: { commands: ServiceCommandItem[] }) {
+  const running = commands.filter((cmd) => cmd.status === "running").length;
+  return (
+    <span
+      className="svc-meter"
+      role="img"
+      aria-label={tr(`${commands.length} 个命令中 ${running} 个在运行`, `${running} of ${commands.length} commands running`)}
+    >
+      <span className="svc-meter-cells" aria-hidden="true">
+        {commands.map((cmd) => (
+          <span key={cmd.id} className={`svc-meter-cell is-${commandStatusOf(cmd).tone}`} />
+        ))}
+      </span>
+      <span className="svc-meter-count" aria-hidden="true">
+        {running}/{commands.length}
+      </span>
+    </span>
+  );
+}
+
 function ServiceForm({
   initial,
   busy,
@@ -77,7 +127,6 @@ function ServiceForm({
   const [draft, setDraft] = useState<ManagedServiceDraft>({
     name: initial.name,
     description: initial.description ?? "",
-    cwd: initial.cwd ?? "",
   });
   const set = (change: Partial<ManagedServiceDraft>) => setDraft((current) => ({ ...current, ...change }));
   return (
@@ -88,7 +137,6 @@ function ServiceForm({
         onSave({
           name: draft.name,
           ...(draft.description?.trim() ? { description: draft.description.trim() } : {}),
-          ...(draft.cwd?.trim() ? { cwd: draft.cwd.trim() } : {}),
         });
       }}
     >
@@ -104,15 +152,6 @@ function ServiceForm({
           />
         </label>
         <label className="task-span2">
-          {tr("默认执行目录（可选）", "Default working directory (optional)")}
-          <input
-            value={draft.cwd ?? ""}
-            placeholder={"E:\\project\\app"}
-            spellCheck={false}
-            onChange={(e) => set({ cwd: e.target.value })}
-          />
-        </label>
-        <label className="wide">
           {tr("备注（可选）", "Description (optional)")}
           <input
             value={draft.description ?? ""}
@@ -199,11 +238,12 @@ function CommandForm({
           />
         </label>
         <label className="task-span2">
-          {tr("执行目录", "Working directory")}
+          {tr("执行目录（必填）", "Working directory (required)")}
           <input
             value={draft.cwd}
             placeholder={"E:\\project\\api"}
             spellCheck={false}
+            required
             onChange={(e) => set({ cwd: e.target.value })}
           />
         </label>
@@ -330,6 +370,7 @@ function ServiceCommandLog({ serviceId, cmd }: { serviceId: string; cmd: Service
  */
 export function ServiceManager() {
   const [services, setServices] = useState<ManagedService[] | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [offline, setOffline] = useState(false);
   const [editingService, setEditingService] = useState<string | "new" | null>(null);
@@ -354,6 +395,8 @@ export function ServiceManager() {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
+  const activeService = services?.find((item) => item.id === activeId) ?? services?.[0] ?? null;
+
   const replaceService = (next: ManagedService) =>
     setServices((list) => (list ?? []).map((item) => (item.id === next.id ? next : item)));
 
@@ -373,6 +416,7 @@ export function ServiceManager() {
       if (editingService === "new") {
         const created = await api.createManagedService(draft);
         setServices((list) => [...(list ?? []), created]);
+        setActiveId(created.id);
       } else if (editingService) {
         replaceService(await api.updateManagedService(editingService, draft));
       }
@@ -413,7 +457,11 @@ export function ServiceManager() {
       setConfirming(null);
       if (action === "delete") {
         await api.deleteManagedService(service.id);
-        setServices((list) => (list ?? []).filter((item) => item.id !== service.id));
+        setServices((list) => {
+          const next = (list ?? []).filter((item) => item.id !== service.id);
+          if (activeId === service.id) setActiveId(next[0]?.id ?? null);
+          return next;
+        });
         return;
       }
       if (action === "start") replaceService(await api.startManagedService(service.id));
@@ -468,6 +516,15 @@ export function ServiceManager() {
     );
   }
 
+  const service = activeService;
+  const runningCount = service ? service.commands.filter((cmd) => cmd.status === "running").length : 0;
+  const totalCount = service ? service.commands.length : 0;
+  const allPorts = service
+    ? [...new Set(service.commands.flatMap((cmd) => (cmd.status === "running" ? cmd.ports ?? [] : [])))].sort((a, b) => a - b)
+    : [];
+  const serviceBusy = service ? acting === `svc:${service.id}` : false;
+  const addingCommand = Boolean(service && editingCommand?.serviceId === service.id && editingCommand.commandId === "new");
+
   return (
     <div className="svc-manager">
       {offline && (
@@ -477,275 +534,300 @@ export function ServiceManager() {
         </p>
       )}
       {error && !offline && <p className="banner is-warning">{error}</p>}
-      {services.length === 0 && editingService !== "new" && (
-        <p className="blank">
-          {tr("还没有服务。添加一个服务，再在服务下添加多个后台启动命令或脚本，就能在这里统一启停、重启并查看端口与状态。", "No services yet. Add a service and attach background startup commands or scripts to manage ports, status, start, stop, and restart here.")}
-        </p>
-      )}
-      <ul className="svc-list">
-        {services.map((service) => {
-          if (editingService === service.id) {
-            return (
-              <li key={service.id} className="svc-card">
-                <ServiceForm
-                  initial={service}
-                  busy={saving}
-                  onSave={(draft) => void saveService(draft)}
-                  onCancel={() => setEditingService(null)}
-                />
-              </li>
-            );
-          }
-          const runningCount = service.commands.filter((cmd) => cmd.status === "running").length;
-          const totalCount = service.commands.length;
-          const allPorts = [...new Set(service.commands.flatMap((cmd) => (cmd.status === "running" ? cmd.ports ?? [] : [])))].sort((a, b) => a - b);
-          const serviceBusy = acting === `svc:${service.id}`;
-          const addingCommand = editingCommand?.serviceId === service.id && editingCommand.commandId === "new";
 
-          return (
-            <li key={service.id} className={runningCount > 0 ? "svc-card is-on" : "svc-card"}>
-              <div className="svc-card-head">
-                <div className="svc-card-title">
-                  <div className="svc-card-title-row">
-                    <strong title={service.name}>{service.name}</strong>
-                    <span className={runningCount > 0 ? "task-kind-tag is-service" : "task-kind-tag"}>
-                      {totalCount === 0
-                        ? tr("暂无命令", "No commands")
-                        : tr(`${runningCount}/${totalCount} 运行中`, `${runningCount}/${totalCount} running`)}
-                    </span>
-                    {allPorts.length > 0 && (
-                      <span className="svc-ports" title={tr("当前监听端口", "Listening ports")}>
-                        {tr(`端口 ${allPorts.join(", ")}`, `Port ${allPorts.join(", ")}`)}
-                      </span>
-                    )}
-                  </div>
-                  {service.description && <p className="svc-desc">{service.description}</p>}
-                  {service.cwd && <p className="task-cwd" title={service.cwd}>{service.cwd}</p>}
-                </div>
-                <div className="svc-card-actions">
-                  {totalCount > 0 && (
-                    <>
-                      {runningCount < totalCount && (
-                        <button type="button" className="quiet-button primary" disabled={serviceBusy} onClick={() => void actService(service, "start")}>
-                          {serviceBusy && <Spinner />}
-                          {tr("全部启动", "Start all")}
-                        </button>
-                      )}
-                      {runningCount > 0 && (
-                        <>
-                          <button type="button" className="quiet-button" disabled={serviceBusy} onClick={() => void actService(service, "stop")}>
-                            {tr("全部停止", "Stop all")}
-                          </button>
-                          <button type="button" className="quiet-button" disabled={serviceBusy} onClick={() => void actService(service, "restart")}>
-                            {tr("全部重启", "Restart all")}
-                          </button>
-                        </>
-                      )}
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    className="quiet-button"
-                    onClick={() => setEditingCommand({ serviceId: service.id, commandId: "new" })}
-                  >
-                    {tr("+ 添加命令", "+ Add command")}
-                  </button>
-                  <button type="button" className="link-button" onClick={() => setEditingService(service.id)}>
-                    {tr("编辑", "Edit")}
-                  </button>
-                  {confirming === `del-svc:${service.id}` ? (
-                    <>
-                      <button type="button" className="link-button danger" disabled={serviceBusy} onClick={() => void actService(service, "delete")}>
-                        {runningCount > 0 ? tr("停止并删除", "Stop & delete") : tr("确认删除", "Confirm delete")}
-                      </button>
-                      <button type="button" className="link-button" onClick={() => setConfirming(null)}>
-                        {tr("取消", "Cancel")}
-                      </button>
-                    </>
-                  ) : (
-                    <button type="button" className="link-button" onClick={() => setConfirming(`del-svc:${service.id}`)}>
-                      {tr("删除", "Delete")}
+      <div className="svc-tabs-bar">
+        <div className="svc-tabs" role="tablist" aria-label={tr("服务列表", "Services")}>
+          {services.map((item) => {
+            const up = item.commands.filter((cmd) => cmd.status === "running").length;
+            const total = item.commands.length;
+            const selected = service?.id === item.id && editingService !== "new";
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                className={selected ? "svc-tab active" : "svc-tab"}
+                onClick={() => {
+                  setActiveId(item.id);
+                  setEditingService(null);
+                  setEditingCommand(null);
+                  setConfirming(null);
+                }}
+              >
+                <span className={up > 0 ? "svc-tab-dot is-on" : "svc-tab-dot"} aria-hidden="true" />
+                <span className="svc-tab-name" title={item.name}>{item.name}</span>
+                {total > 0 && <span className="svc-tab-count">{up}/{total}</span>}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className={editingService === "new" ? "svc-tab svc-tab-add active" : "svc-tab svc-tab-add"}
+            onClick={() => {
+              setEditingService("new");
+              setEditingCommand(null);
+              setConfirming(null);
+            }}
+          >
+            <PlusIcon />
+            {tr("添加服务", "Add service")}
+          </button>
+        </div>
+      </div>
+
+      {editingService === "new" ? (
+        <div className="svc-card">
+          <ServiceForm
+            initial={{ name: "", description: "" }}
+            busy={saving}
+            onSave={(draft) => void saveService(draft)}
+            onCancel={() => setEditingService(null)}
+          />
+        </div>
+      ) : !service ? (
+        <div className="svc-empty-state">
+          <p className="blank">
+            {tr("还没有服务。先添加一个服务标签，再在服务下以卡片形式添加多个后台启动命令或脚本。", "No services yet. Add a service tab, then add background startup commands or scripts as cards inside it.")}
+          </p>
+          <button type="button" className="quiet-button primary" onClick={() => setEditingService("new")}>
+            {tr("+ 添加服务", "+ Add service")}
+          </button>
+        </div>
+      ) : editingService === service.id ? (
+        <div className="svc-card">
+          <ServiceForm
+            initial={service}
+            busy={saving}
+            onSave={(draft) => void saveService(draft)}
+            onCancel={() => setEditingService(null)}
+          />
+        </div>
+      ) : (
+        <section className="svc-panel" role="tabpanel" aria-label={service.name}>
+          <div className="svc-panel-head">
+            <div className="svc-card-title">
+              <div className="svc-card-title-row">
+                <strong title={service.name}>{service.name}</strong>
+                {totalCount > 0 ? (
+                  <ServiceMeter commands={service.commands} />
+                ) : (
+                  <span className="task-kind-tag">{tr("暂无命令", "No commands")}</span>
+                )}
+                {allPorts.length > 0 && <PortChips ports={allPorts} />}
+              </div>
+              {service.description && <p className="svc-desc">{service.description}</p>}
+            </div>
+            <div className="svc-card-actions">
+              {totalCount > 0 && (
+                <>
+                  {runningCount < totalCount && (
+                    <button type="button" className="quiet-button primary" disabled={serviceBusy} onClick={() => void actService(service, "start")}>
+                      {serviceBusy && <Spinner />}
+                      {tr("全部启动", "Start all")}
                     </button>
                   )}
-                </div>
-              </div>
-
-              {service.commands.length === 0 && !addingCommand && (
-                <p className="svc-empty-cmds">
-                  {tr("该服务下还没有启动命令，点击“+ 添加命令”添加命令行或脚本。", "No startup commands under this service yet. Click \"+ Add command\" to add a CLI command or script.")}
-                </p>
+                  {runningCount > 0 && (
+                    <>
+                      <button type="button" className="quiet-button" disabled={serviceBusy} onClick={() => void actService(service, "stop")}>
+                        {tr("全部停止", "Stop all")}
+                      </button>
+                      <button type="button" className="quiet-button" disabled={serviceBusy} onClick={() => void actService(service, "restart")}>
+                        {tr("全部重启", "Restart all")}
+                      </button>
+                    </>
+                  )}
+                </>
               )}
+              <span className="svc-card-tools">
+                <button type="button" className="link-button" onClick={() => setEditingService(service.id)}>
+                  {tr("编辑", "Edit")}
+                </button>
+                {confirming === `del-svc:${service.id}` ? (
+                  <>
+                    <button type="button" className="link-button danger" disabled={serviceBusy} onClick={() => void actService(service, "delete")}>
+                      {runningCount > 0 ? tr("停止并删除", "Stop & delete") : tr("确认删除", "Confirm delete")}
+                    </button>
+                    <button type="button" className="link-button" onClick={() => setConfirming(null)}>
+                      {tr("取消", "Cancel")}
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="link-button" onClick={() => setConfirming(`del-svc:${service.id}`)}>
+                    {tr("删除", "Delete")}
+                  </button>
+                )}
+              </span>
+            </div>
+          </div>
 
-              <ul className="svc-cmd-list">
-                {service.commands.map((cmd) => {
-                  if (editingCommand?.serviceId === service.id && editingCommand.commandId === cmd.id) {
-                    return (
-                      <li key={cmd.id} className="svc-cmd-row">
-                        <CommandForm
-                          initial={cmd}
-                          busy={saving}
-                          onSave={(draft) => void saveCommand(service.id, draft)}
-                          onCancel={() => setEditingCommand(null)}
-                        />
-                      </li>
-                    );
-                  }
-                  const status = commandStatusOf(cmd);
-                  const running = cmd.status === "running";
-                  const cmdBusy = acting === `cmd:${cmd.id}` || serviceBusy;
-                  const logKey = `${service.id}:${cmd.id}`;
-                  return (
-                    <li key={cmd.id} className={running ? "svc-cmd-row is-on" : "svc-cmd-row"}>
-                      <div className="svc-cmd-top">
-                        <span className="svc-cmd-name" title={cmd.name}>{cmd.name}</span>
-                        <span className={cmd.mode === "script" ? "task-kind-tag is-service" : "task-kind-tag"}>
-                          {MODE_LABEL()[cmd.mode]}
-                        </span>
-                        {running && cmd.self && (
-                          <span className="task-kind-tag is-self" title={tr("该命令运行的就是当前 MirrorMixCloud 服务", "This command runs the current MirrorMixCloud server")}>
-                            {tr("MirrorMixCloud 本身", "MirrorMixCloud itself")}
-                          </span>
-                        )}
-                        <div className="svc-cmd-meta">
-                          {running && cmd.ports !== undefined ? (
-                            <>
-                              <span className={cmd.ports.length ? "svc-ports" : "svc-ports is-empty"}>
-                                {cmd.ports.length
-                                  ? tr(`端口 ${cmd.ports.join(", ")}`, `Port ${cmd.ports.join(", ")}`)
-                                  : tr("无监听端口", "No port")}
-                              </span>
-                              {(() => {
-                                const waiting = (cmd.watchPorts ?? []).filter((port) => !cmd.ports?.includes(port));
-                                return waiting.length ? (
-                                  <span className="svc-ports is-empty" title={tr("已配置监听但尚未就绪的端口", "Configured ports not listening yet")}>
-                                    {tr(`未就绪 ${waiting.join(", ")}`, `Waiting ${waiting.join(", ")}`)}
-                                  </span>
-                                ) : null;
-                              })()}
-                            </>
-                          ) : cmd.watchPorts?.length ? (
-                            <span className="svc-ports is-empty" title={tr("已配置的监听端口", "Configured listening ports")}>
-                              {tr(`端口 ${cmd.watchPorts.join(", ")}`, `Port ${cmd.watchPorts.join(", ")}`)}
-                            </span>
-                          ) : null}
-                          <span className={`task-status is-${status.tone}`} role="status">
-                            {running ? <span className="dot pulse" /> : <span className="dot" />}
-                            {status.text}
-                          </span>
-                        </div>
-                      </div>
-                      <p className="task-command" title={cmd.command}>
-                        <span aria-hidden="true">›</span> {commandPreview(cmd)}
-                      </p>
-                      <p className="task-cwd" title={cmd.cwd}>{cmd.cwd}</p>
-                      <div className="svc-cmd-ops">
-                        {running ? (
-                          <>
-                            {confirming === `stop-cmd:${cmd.id}` ? (
-                              <>
-                                <button type="button" className="quiet-button danger" disabled={cmdBusy} onClick={() => void actCommand(service.id, cmd, "stop")}>
-                                  {cmdBusy && <Spinner />}
-                                  {tr("确认停止", "Confirm stop")}
-                                </button>
-                                <button type="button" className="link-button" onClick={() => setConfirming(null)}>
-                                  {tr("取消", "Cancel")}
-                                </button>
-                                <span className="task-warn">
-                                  {tr("停止后网页会断开，需在电脑上重新启动 MirrorMixCloud。", "Stopping disconnects this page; restart MirrorMixCloud on the computer.")}
-                                </span>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                className="quiet-button"
-                                disabled={cmdBusy}
-                                onClick={() => (cmd.self ? setConfirming(`stop-cmd:${cmd.id}`) : void actCommand(service.id, cmd, "stop"))}
-                              >
-                                {cmdBusy && <Spinner />}
-                                {tr("停止", "Stop")}
-                              </button>
-                            )}
-                            <button type="button" className="quiet-button" disabled={cmdBusy} onClick={() => void actCommand(service.id, cmd, "restart")}>
-                              {tr("重启", "Restart")}
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button type="button" className="quiet-button primary" disabled={cmdBusy} onClick={() => void actCommand(service.id, cmd, "start")}>
-                              {cmdBusy && <Spinner />}
-                              {tr("启动", "Start")}
-                            </button>
-                            <button type="button" className="quiet-button" disabled={cmdBusy} onClick={() => void actCommand(service.id, cmd, "restart")}>
-                              {tr("重启", "Restart")}
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          className="quiet-button"
-                          aria-expanded={openLog === logKey}
-                          onClick={() => setOpenLog(openLog === logKey ? null : logKey)}
-                        >
-                          {openLog === logKey ? tr("收起日志", "Hide log") : tr("日志", "Log")}
-                        </button>
-                        <span className="task-actions-gap" />
-                        <button
-                          type="button"
-                          className="link-button"
-                          disabled={running}
-                          title={running ? tr("先停止再修改", "Stop before editing") : undefined}
-                          onClick={() => setEditingCommand({ serviceId: service.id, commandId: cmd.id })}
-                        >
-                          {tr("修改", "Edit")}
-                        </button>
-                        {confirming === `del-cmd:${cmd.id}` ? (
-                          <>
-                            <button type="button" className="link-button danger" disabled={cmdBusy} onClick={() => void actCommand(service.id, cmd, "delete")}>
-                              {running ? tr("停止并删除", "Stop & delete") : tr("确认删除", "Confirm delete")}
-                            </button>
-                            <button type="button" className="link-button" onClick={() => setConfirming(null)}>
-                              {tr("取消", "Cancel")}
-                            </button>
-                          </>
-                        ) : (
-                          <button type="button" className="link-button" onClick={() => setConfirming(`del-cmd:${cmd.id}`)}>
-                            {tr("删除", "Delete")}
-                          </button>
-                        )}
-                      </div>
-                      {openLog === logKey && <ServiceCommandLog serviceId={service.id} cmd={cmd} />}
-                    </li>
-                  );
-                })}
-                {addingCommand && (
-                  <li className="svc-cmd-row">
+          <ul className="svc-cmd-grid">
+            {service.commands.map((cmd) => {
+              if (editingCommand?.serviceId === service.id && editingCommand.commandId === cmd.id) {
+                return (
+                  <li key={cmd.id} className="svc-cmd-row is-wide">
                     <CommandForm
-                      initial={{ name: "", mode: "command", command: "", scriptShell: "auto", cwd: service.cwd ?? "" }}
+                      initial={cmd}
                       busy={saving}
                       onSave={(draft) => void saveCommand(service.id, draft)}
                       onCancel={() => setEditingCommand(null)}
                     />
                   </li>
-                )}
-              </ul>
-            </li>
-          );
-        })}
-        {editingService === "new" && (
-          <li className="svc-card">
-            <ServiceForm
-              initial={{ name: "", description: "", cwd: "" }}
-              busy={saving}
-              onSave={(draft) => void saveService(draft)}
-              onCancel={() => setEditingService(null)}
-            />
-          </li>
-        )}
-      </ul>
-      {editingService !== "new" && (
-        <button type="button" className="quiet-button task-add" onClick={() => setEditingService("new")}>
-          {tr("+ 添加服务", "+ Add service")}
-        </button>
+                );
+              }
+              const status = commandStatusOf(cmd);
+              const running = cmd.status === "running";
+              const cmdBusy = acting === `cmd:${cmd.id}` || serviceBusy;
+              const logKey = `${service.id}:${cmd.id}`;
+              const logOpen = openLog === logKey;
+              return (
+                <li key={cmd.id} className={`svc-cmd-row is-${status.tone}${logOpen ? " is-wide" : ""}`}>
+                  <div className="svc-cmd-top">
+                    <span className="svc-cmd-name" title={cmd.name}>{cmd.name}</span>
+                    <span className={cmd.mode === "script" ? "task-kind-tag is-service" : "task-kind-tag"}>
+                      {MODE_LABEL()[cmd.mode]}
+                    </span>
+                    {running && cmd.self && (
+                      <span className="task-kind-tag is-self" title={tr("该命令运行的就是当前 MirrorMixCloud 服务", "This command runs the current MirrorMixCloud server")}>
+                        {tr("MirrorMixCloud 本身", "MirrorMixCloud itself")}
+                      </span>
+                    )}
+                    <div className="svc-cmd-meta">
+                      {running && cmd.ports !== undefined ? (
+                        <>
+                          {cmd.ports.length ? (
+                            <PortChips ports={cmd.ports} />
+                          ) : (
+                            <span className="svc-ports is-empty">{tr("无监听端口", "No port")}</span>
+                          )}
+                          {(() => {
+                            const waiting = (cmd.watchPorts ?? []).filter((port) => !cmd.ports?.includes(port));
+                            return waiting.length ? (
+                              <span className="svc-port-wait" title={tr("已配置监听但尚未就绪的端口", "Configured ports not listening yet")}>
+                                {tr("等待", "Waiting")}
+                                <PortChips ports={waiting} waiting />
+                              </span>
+                            ) : null;
+                          })()}
+                        </>
+                      ) : cmd.watchPorts?.length ? (
+                        <span title={tr("已配置的监听端口", "Configured listening ports")}>
+                          <PortChips ports={cmd.watchPorts} waiting />
+                        </span>
+                      ) : null}
+                      <span className={`task-status is-${status.tone}`} role="status">
+                        {running ? <span className="dot pulse" /> : <span className="dot" />}
+                        {status.text}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="svc-cmd-line">
+                    <p className="svc-cmd-text" title={cmd.command}>
+                      <span className="svc-prompt" aria-hidden="true">&gt;</span>
+                      {commandPreview(cmd)}
+                    </p>
+                    <p className="svc-cmd-cwd" title={cmd.cwd}>{cmd.cwd}</p>
+                  </div>
+                  <div className="svc-cmd-ops">
+                    {running ? (
+                      <>
+                        {confirming === `stop-cmd:${cmd.id}` ? (
+                          <>
+                            <button type="button" className="quiet-button danger" disabled={cmdBusy} onClick={() => void actCommand(service.id, cmd, "stop")}>
+                              {cmdBusy && <Spinner />}
+                              {tr("确认停止", "Confirm stop")}
+                            </button>
+                            <button type="button" className="link-button" onClick={() => setConfirming(null)}>
+                              {tr("取消", "Cancel")}
+                            </button>
+                            <span className="task-warn">
+                              {tr("停止后网页会断开，需在电脑上重新启动 MirrorMixCloud。", "Stopping disconnects this page; restart MirrorMixCloud on the computer.")}
+                            </span>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="quiet-button"
+                            disabled={cmdBusy}
+                            onClick={() => (cmd.self ? setConfirming(`stop-cmd:${cmd.id}`) : void actCommand(service.id, cmd, "stop"))}
+                          >
+                            {cmdBusy && <Spinner />}
+                            {tr("停止", "Stop")}
+                          </button>
+                        )}
+                        <button type="button" className="quiet-button" disabled={cmdBusy} onClick={() => void actCommand(service.id, cmd, "restart")}>
+                          {tr("重启", "Restart")}
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" className="quiet-button primary" disabled={cmdBusy} onClick={() => void actCommand(service.id, cmd, "start")}>
+                        {cmdBusy && <Spinner />}
+                        {tr("启动", "Start")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="quiet-button"
+                      aria-expanded={logOpen}
+                      onClick={() => setOpenLog(logOpen ? null : logKey)}
+                    >
+                      {logOpen ? tr("收起日志", "Hide log") : tr("日志", "Log")}
+                    </button>
+                    <span className="task-actions-gap" />
+                    <button
+                      type="button"
+                      className="link-button"
+                      disabled={running}
+                      title={running ? tr("先停止再修改", "Stop before editing") : undefined}
+                      onClick={() => setEditingCommand({ serviceId: service.id, commandId: cmd.id })}
+                    >
+                      {tr("修改", "Edit")}
+                    </button>
+                    {confirming === `del-cmd:${cmd.id}` ? (
+                      <>
+                        <button type="button" className="link-button danger" disabled={cmdBusy} onClick={() => void actCommand(service.id, cmd, "delete")}>
+                          {running ? tr("停止并删除", "Stop & delete") : tr("确认删除", "Confirm delete")}
+                        </button>
+                        <button type="button" className="link-button" onClick={() => setConfirming(null)}>
+                          {tr("取消", "Cancel")}
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" className="link-button" onClick={() => setConfirming(`del-cmd:${cmd.id}`)}>
+                        {tr("删除", "Delete")}
+                      </button>
+                    )}
+                  </div>
+                  {logOpen && <ServiceCommandLog serviceId={service.id} cmd={cmd} />}
+                </li>
+              );
+            })}
+            {addingCommand ? (
+              <li className="svc-cmd-row is-wide">
+                <CommandForm
+                  initial={{ name: "", mode: "command", command: "", scriptShell: "auto", cwd: "" }}
+                  busy={saving}
+                  onSave={(draft) => void saveCommand(service.id, draft)}
+                  onCancel={() => setEditingCommand(null)}
+                />
+              </li>
+            ) : (
+              <li className="svc-add-card-wrap">
+                <button
+                  type="button"
+                  className="svc-add-card"
+                  onClick={() => setEditingCommand({ serviceId: service.id, commandId: "new" })}
+                >
+                  <span className="svc-add-card-icon" aria-hidden="true">
+                    <PlusIcon />
+                  </span>
+                  <strong>{tr("添加命令", "Add command")}</strong>
+                  <span>{tr("指定执行目录，支持命令行与脚本后台异步运行", "Set a working directory for a background CLI command or script")}</span>
+                </button>
+              </li>
+            )}
+          </ul>
+        </section>
       )}
     </div>
   );

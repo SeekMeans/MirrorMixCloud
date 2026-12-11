@@ -264,7 +264,8 @@ export function SettingsDialog({
           </div>
         )}
         <ul className="tool-cards">
-          {ALL_TOOLS.map((tool) => {
+          {/* On a phone the tools that are on come first, the ones turned off after them; each keeps its usual order. */}
+          {(page && prefs ? [...ALL_TOOLS].sort((a, b) => Number(!prefs.tools.includes(a)) - Number(!prefs.tools.includes(b))) : ALL_TOOLS).map((tool) => {
             const shown = prefs ? prefs.tools.includes(tool) : true;
             const running = prefs?.status[tool].running;
             return (

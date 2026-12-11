@@ -21,9 +21,30 @@ function titleFrom(text: string, fallback: string): string {
 
 const PEER_MESSAGE = /^Another Claude session sent a message:\r?\n/;
 
+/**
+ * Claude Code wraps slash commands and plugin skills in XML tags:
+ * `<command-message>…</command-message>\n<command-name>/skill</command-name>\n<command-args>…</command-args>`.
+ * Unwrap them back to what the person actually typed (`/skill …`) so the chat shows clean text and pending echo
+ * matching does not leave a duplicate "等待送达" bubble.
+ */
+function unwrapSlashCommand(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed.includes("<command-name>")) return null;
+  const rawName = trimmed.match(/<command-name>([\s\S]*?)<\/command-name>/)?.[1]?.trim();
+  if (!rawName) return null;
+  const stripped = trimmed
+    .replace(/<command-(?:message|name|args)>[\s\S]*?<\/command-(?:message|name|args)>/g, "")
+    .trim();
+  if (stripped) return null;
+  const name = rawName.startsWith("/") ? rawName : `/${rawName}`;
+  const args = trimmed.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1]?.trim() ?? "";
+  return args ? `${name} ${args}` : name;
+}
+
 function ownWords(text: string): string {
   const peer = text.match(/^Another Claude session sent a message:\r?\n([\s\S]*?)\r?\n\r?\nThis came from another Claude session\b/);
-  return (peer?.[1] ?? text).trim();
+  const raw = (peer?.[1] ?? text).trim();
+  return unwrapSlashCommand(raw) ?? raw;
 }
 
 /**
@@ -563,7 +584,7 @@ function finishRead(state: ReadState, fileName: string, updatedAt: string): Pars
 
   if (!cwd) return null;
   const firstUser =
-    messages.find((message) => message.role === "user" && !/^\s*<command-name>/.test(message.text))?.text ??
+    messages.find((message) => message.role === "user" && !/^\s*(?:<command-name>|\/(?:clear|compact|login|model|status|help)\s*$)/i.test(message.text))?.text ??
     messages.find((message) => message.role === "user")?.text ??
     "";
   const id = fileName.replace(/\.jsonl$/i, "");

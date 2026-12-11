@@ -81,6 +81,8 @@ describe("the compaction MirrorMixCloud sends", () => {
     expect(isAutoCompactCommand("<command-name>/compact</command-name>\n<command-args></command-args>")).toBe(false);
     // The note compactions carried before this change still counts.
     expect(isAutoCompactCommand("<command-name>/compact</command-name>\n<command-args>（MirrorMixCloud 闲置自动压缩）保留</command-args>")).toBe(true);
+    // Unwrapped form produced by parseClaudeJsonl also counts.
+    expect(isAutoCompactCommand(`/compact ${AUTO_COMPACT_NOTE}`)).toBe(true);
   });
 
   it("leaves the parser with the size of the context and when the last reply came", () => {

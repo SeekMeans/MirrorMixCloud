@@ -72,7 +72,9 @@ export function inputBoxEmpty(lines: string[]): boolean {
   return false;
 }
 
-/** The `/compact` record this module sent, as the transcript stores it. */
+/** The `/compact` record this module sent, as the transcript stores it (raw XML or unwrapped). */
 export function isAutoCompactCommand(text: string | undefined): boolean {
-  return Boolean(text && /<command-name>\/compact<\/command-name>/.test(text) && NOTE_MARK.test(text));
+  return Boolean(
+    text && (/<command-name>\/compact<\/command-name>/.test(text) || /^\/compact\b/i.test(text.trim())) && NOTE_MARK.test(text),
+  );
 }

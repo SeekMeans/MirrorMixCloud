@@ -109,6 +109,20 @@ describe("slash commands run in the client", () => {
     expect(parsed.title).toBe("real task title");
   });
 
+  it("unwraps plugin skill slash-command XML into what the user typed so echoes match without duplicates", () => {
+    const content = [
+      user(
+        "<command-message>frontend-design:frontend-design</command-message>\n" +
+          "<command-name>/frontend-design:frontend-design</command-name>\n" +
+          "<command-args>优化一下插件中的服务管理页面</command-args>",
+      ),
+      reply,
+    ].join("\n");
+    const parsed = parseClaudeJsonl("s.jsonl", content, at)!;
+    const users = parsed.messages.filter((m) => m.role === "user").map((m) => m.text);
+    expect(users).toEqual(["/frontend-design:frontend-design 优化一下插件中的服务管理页面"]);
+  });
+
   it("still runs when a real message follows the local command", () => {
     const content = [
       user("hello"),

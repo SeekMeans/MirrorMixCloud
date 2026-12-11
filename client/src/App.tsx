@@ -709,9 +709,12 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   // On a phone, going back to the list leaves the session even though it stays selected.
   // On a phone the last session stays chosen after going back to the list; it is only seen while its page is showing.
   const finished = useFinished(catalog, conversationShown ? sessionKey : "");
-  const lingering = useLingering(finished, conversationShown ? sessionKey : "", catalog);
-  // Today's figures only when the workbench is quiet: nothing replying and no finished reply waiting to be read.
-  const workbenchQuiet = useMemo(() => isWorkbenchQuiet(catalog, shownTools, offlineTools, finished), [catalog, shownTools, offlineTools, finished]);
+  const { lingering, remember: rememberWorkbench } = useLingering(finished, conversationShown ? sessionKey : "", catalog);
+  // Today's figures only when the workbench is quiet: nothing replying, no unread reply, and no recently viewed reply lingering.
+  const workbenchQuiet = useMemo(
+    () => isWorkbenchQuiet(catalog, shownTools, offlineTools, finished, lingering),
+    [catalog, shownTools, offlineTools, finished, lingering],
+  );
   const homeCount = useMemo(() => {
     if (!catalog) return { all: 0, live: 0 };
     let all = 0;
@@ -800,7 +803,10 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         onPinned={showPinned}
         onTool={switchTool}
         onChoose={choose}
-        onChooseIn={chooseIn}
+        onChooseIn={(item, id) => {
+          if (railView === "running") rememberWorkbench(`${item}:${id}`);
+          chooseIn(item, id);
+        }}
         today={mobile && workbenchQuiet ? <TodayStats tools={shownTools} onOpen={chooseIn} compact /> : undefined}
         onCreate={createSession}
         onDelete={(item, row) => {

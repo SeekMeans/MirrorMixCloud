@@ -11,6 +11,7 @@ describe("today's figures on the workbench", () => {
     expect(isWorkbenchQuiet(catalog([session("a"), session("b")]), ["claude", "codex"], [], new Set())).toBe(true);
     expect(isWorkbenchQuiet(catalog([session("a", true)]), ["claude"], [], new Set())).toBe(false);
     expect(isWorkbenchQuiet(catalog([session("a")]), ["claude"], [], new Set(["claude:a"]))).toBe(false);
+    expect(isWorkbenchQuiet(catalog([session("a")]), ["claude"], [], new Set(), new Set(["claude:a"]))).toBe(false);
   });
 
   it("ignores tools that are hidden or not open, and waits for the list", () => {

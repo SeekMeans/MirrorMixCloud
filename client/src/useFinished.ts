@@ -150,7 +150,7 @@ function saveLingering(until: Map<string, number>) {
 /**
  * When each read reply leaves 工作台. A reply drops out of `finished` the moment it is opened; going straight back
  * and finding it gone made it hard to pick up again, so it stays listed (as read) until LINGER_MS after the person
- * left its conversation. While it is open the clock keeps restarting, so the five minutes count from leaving.
+ * left its conversation. While it is open it never expires, and leaving it starts a fresh 5-minute countdown.
  */
 export function lingerUntil(
   previous: Map<string, number>,
@@ -158,48 +158,71 @@ export function lingerUntil(
   finished: Set<string>,
   viewing: string,
   now: number,
+  viewingBefore = "",
 ): Map<string, number> {
   const next = new Map<string, number>();
-  for (const [key, until] of previous) if (until > now && !finished.has(key)) next.set(key, until);
+  for (const [key, until] of previous) {
+    if (finished.has(key)) continue;
+    // Never drop a conversation while it is open, or on the render the person just left it.
+    if (until > now || key === viewing || (viewingBefore && key === viewingBefore)) {
+      next.set(key, until);
+    }
+  }
   // Just read: it left the unread list without a new reply taking its place.
   for (const key of finishedBefore) if (!finished.has(key)) next.set(key, Math.max(next.get(key) ?? 0, now + LINGER_MS));
+  // Leaving a viewed conversation starts a full 5-minute countdown from the moment of return.
+  if (viewingBefore && viewingBefore !== viewing && next.has(viewingBefore)) {
+    next.set(viewingBefore, now + LINGER_MS);
+  }
   if (viewing && next.has(viewing)) next.set(viewing, now + LINGER_MS);
   return next;
 }
 
-/** The read replies still shown in 工作台, keyed `tool:id`. */
-export function useLingering(finished: Set<string>, viewing: string, catalog: Catalog | null): Set<string> {
+/** The read replies still shown in 工作台, keyed `tool:id`, plus a callback to keep a session opened from 工作台. */
+export function useLingering(
+  finished: Set<string>,
+  viewing: string,
+  catalog: Catalog | null,
+): { lingering: Set<string>; remember: (key: string) => void } {
   const [until, setUntil] = useState(readLingering);
-  const before = useRef(finished);
-  // The open conversation, if it was replying while open: its reply finished in front of the person, so it never
-  // became unread, yet it should stay in 工作台 just the same once they leave it.
-  const watched = useRef("");
+  const beforeFinished = useRef(finished);
+  const beforeViewing = useRef(viewing);
+  const workingBefore = useRef<Set<string>>(readWorking() ?? new Set());
 
+  // Catch any session that was replying and finished while the user was looking right at it (so it never entered
+  // `finished`, yet still belongs on 工作台 for 5 minutes after they leave).
   useEffect(() => {
-    if (!catalog || !viewing) return;
-    const tool = viewing.slice(0, viewing.indexOf(":")) as ToolId;
-    const id = viewing.slice(viewing.indexOf(":") + 1);
-    const session = catalog[tool]?.flatMap((group) => group.sessions).find((item) => item.id === id);
-    if (!session) return;
-    if (session.working) {
-      watched.current = viewing;
-      return;
+    if (!catalog) return;
+    const nowWorking = new Set<string>();
+    const known = new Set<string>();
+    for (const tool of ALL_TOOLS) {
+      for (const group of catalog[tool]) {
+        for (const session of group.sessions) {
+          const key = `${tool}:${session.id}`;
+          known.add(key);
+          if (session.working) nowWorking.add(key);
+        }
+      }
     }
-    if (watched.current !== viewing) return;
-    watched.current = "";
-    setUntil((current) => {
-      const next = new Map(current);
-      next.set(viewing, Date.now() + LINGER_MS);
-      saveLingering(next);
-      return next;
-    });
+    const prevWorking = workingBefore.current;
+    workingBefore.current = nowWorking;
+    if (viewing && prevWorking.has(viewing) && !nowWorking.has(viewing) && known.has(viewing)) {
+      setUntil((current) => {
+        const next = new Map(current);
+        next.set(viewing, Date.now() + LINGER_MS);
+        saveLingering(next);
+        return next;
+      });
+    }
   }, [catalog, viewing]);
 
   useEffect(() => {
-    const previous = before.current;
-    before.current = finished;
+    const prevFinished = beforeFinished.current;
+    const prevViewing = beforeViewing.current;
+    beforeFinished.current = finished;
+    beforeViewing.current = viewing;
     setUntil((current) => {
-      const next = lingerUntil(current, previous, finished, viewing, Date.now());
+      const next = lingerUntil(current, prevFinished, finished, viewing, Date.now(), prevViewing);
       saveLingering(next);
       return next;
     });
@@ -212,7 +235,7 @@ export function useLingering(finished: Set<string>, viewing: string, catalog: Ca
     const timer = setTimeout(() => {
       const at = Date.now();
       setUntil((current) => {
-        const next = lingerUntil(current, finished, finished, viewing, at);
+        const next = lingerUntil(current, finished, finished, viewing, at, viewing);
         saveLingering(next);
         return next;
       });
@@ -220,5 +243,19 @@ export function useLingering(finished: Set<string>, viewing: string, catalog: Ca
     return () => clearTimeout(timer);
   }, [until, finished, viewing]);
 
-  return useMemo(() => new Set(until.keys()), [until]);
+  const remember = useMemo(
+    () => (key: string) => {
+      if (!key) return;
+      setUntil((current) => {
+        const next = new Map(current);
+        next.set(key, Date.now() + LINGER_MS);
+        saveLingering(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const lingering = useMemo(() => new Set(until.keys()), [until]);
+  return { lingering, remember };
 }
