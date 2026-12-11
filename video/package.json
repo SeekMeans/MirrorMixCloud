@@ -1,0 +1,25 @@
+{
+  "name": "mirrormixcloud-promo-videos",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "render:1": "remotion render src/index.ts Scheme1CyberDeck out/01-cyber-geek-deck.mp4",
+    "render:2": "remotion render src/index.ts Scheme2MinimalEditorial out/02-minimal-editorial.mp4",
+    "render:3": "remotion render src/index.ts Scheme3PainPointHook out/03-painpoint-hook.mp4",
+    "render:4": "remotion render src/index.ts Scheme4VisualConcept out/04-visual-concept.mp4",
+    "render:all": "npm run render:1 && npm run render:2 && npm run render:3 && npm run render:4"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.0",
+    "@remotion/transitions": "^4.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.2"
+  }
+}
