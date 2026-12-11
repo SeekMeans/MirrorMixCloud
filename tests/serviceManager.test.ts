@@ -169,6 +169,25 @@ describe("service manager store and runner", () => {
     expect(manager.commandLog(svc.id, apiCmd.id).text).toContain("npm run dev");
   });
 
+  it("treats a run from before the last reboot as ended and never kills whatever reuses its PID", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mmc-svc-boot-"));
+    const cwd = path.join(dir, "work");
+    mkdirSync(cwd, { recursive: true });
+    const { host, procs } = createFakeHost();
+    const first = createServiceManager(dir, host);
+    const svc = first.createService({ name: "开机前的服务" });
+    const cmd = first.addCommand(svc.id, { name: "dev", mode: "command", command: "npm run dev", cwd });
+    const started = first.startCommand(svc.id, cmd.id);
+    expect(started.status).toBe("running");
+
+    // The PC restarted after that run began; the PID it had now belongs to some other program.
+    const rebooted: typeof host = { ...host, bootedAt: () => Date.now() + 120_000 };
+    const after = createServiceManager(dir, rebooted);
+    expect(after.list()[0]!.commands[0]!.status).not.toBe("running");
+    await after.stopCommand(svc.id, cmd.id);
+    expect(procs.get(started.pid!)?.alive).toBe(true);
+  });
+
   it("adopts surviving descendant processes when a launcher script exits cleanly", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "mmc-svc-desc-"));
     const cwd = path.join(dir, "work");

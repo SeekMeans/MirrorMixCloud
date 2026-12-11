@@ -35,8 +35,6 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
   const [loadFailed, setLoadFailed] = useState(false);
   const [running, setRunning] = useState<ListeningPort[] | null>(null);
   const [adding, setAdding] = useState(false);
-  const [tab, setTab] = useState<"files" | "services">("files");
-  const activeTab = canPreviewServices ? tab : "files";
   const [newName, setNewName] = useState("");
   const [newPort, setNewPort] = useState("");
   const [saving, setSaving] = useState(false);
@@ -190,21 +188,7 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
         <PanelHost stage={stage}>
         <div className={stage ? "preview-menu is-docked" : "preview-menu"} role="dialog" aria-label={tr("浏览器", "Browser")} ref={menu} data-dock-panel="">
           <div className="preview-bar">
-            <div className="preview-tabs" role="tablist" aria-label={tr("浏览器列表", "Browser list")}>
-              {(["files", "services"] as const).filter((key) => key === "files" || canPreviewServices).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === key}
-                  className={activeTab === key ? "preview-tab is-on" : "preview-tab"}
-                  onClick={() => { setTab(key); setError(""); }}
-                >
-                  {key === "files" ? tr("文件", "Files") : tr("服务", "Services")}
-                  {view && <span className="preview-tab-count">{key === "files" ? fileRows.length : pickedPorts.length}</span>}
-                </button>
-              ))}
-            </div>
+            <strong className="preview-heading">{tr("浏览器", "Browser")}</strong>
             <button type="button" className="icon-button preview-close" aria-label={tr("关闭浏览器面板", "Close the browser panel")} title={tr("关闭", "Close")} onClick={() => setOpen(false)}>
               <CloseIcon />
             </button>
@@ -223,9 +207,17 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
             </div>
           ) : (
             <>
-              {activeTab === "files" && (fileRows.length === 0 ? (
-                <p className="preview-empty">{tr("还没有文件。在资源管理器里预览 HTML 或 Markdown 文件时，点右上角的 ＋ 加到这里。", "No files yet. When previewing an HTML or Markdown file in Files, click ＋ at the top right to add it here.")}</p>
-              ) : (
+              {/* One list: a group shows only when it holds something, and an empty panel says how to fill it. */}
+              {fileRows.length === 0 && (!canPreviewServices || (pickedPorts.length === 0 && !adding)) && (
+                <p className="preview-empty">
+                  {canPreviewServices
+                    ? tr("还没有可预览的内容。在资源管理器里预览 HTML 或 Markdown 文件时点右上角的 ＋ 加进来，或在下面添加本地服务。", "Nothing to preview yet. Add an HTML or Markdown file with ＋ at the top right of its preview in Files, or add a local service below.")
+                    : tr("还没有文件。在资源管理器里预览 HTML 或 Markdown 文件时，点右上角的 ＋ 加到这里。", "No files yet. When previewing an HTML or Markdown file in Files, click ＋ at the top right to add it here.")}
+                </p>
+              )}
+              {fileRows.length > 0 && (
+                <section className="preview-group" aria-label={tr("文件", "Files")}>
+                <h3 className="preview-group-title">{tr("文件", "Files")}<span className="preview-group-count">{fileRows.length}</span></h3>
                 <ul className="preview-list">
                   {fileRows.map((item) => {
                     const missing = "missing" in item;
@@ -261,11 +253,12 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
                     );
                   })}
                 </ul>
-              ))}
+                </section>
+              )}
 
-              {activeTab === "services" && (pickedPorts.length === 0 && !adding ? (
-                <p className="preview-empty">{tr("还没有服务。添加一个，填上名字和端口。", "No services yet. Add one with a name and a port.")}</p>
-              ) : (
+              {canPreviewServices && pickedPorts.length > 0 && (
+                <section className="preview-group" aria-label={tr("服务", "Services")}>
+                <h3 className="preview-group-title">{tr("服务", "Services")}<span className="preview-group-count">{pickedPorts.length}</span></h3>
                 <ul className="preview-list">
                   {pickedPorts.map((item) => {
                     const key = `port:${item.port}`;
@@ -302,8 +295,9 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
                     );
                   })}
                 </ul>
-              ))}
-              {activeTab === "services" && (adding ? (
+                </section>
+              )}
+              {canPreviewServices && (adding ? (
                 <form className="preview-add" onSubmit={(event) => void addService(event)}>
                   <strong className="preview-add-title">{tr("添加服务", "Add service")}</strong>
                   <label className="preview-field">

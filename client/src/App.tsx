@@ -1036,6 +1036,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                 filesOpen={filesOpen}
                 onCmd={isMember() ? undefined : () => { setCmdMode("cmd"); setCmdOpen((open) => cmdMode === "cmd" ? !open : true); }}
                 onFiles={() => setFilesOpen((open) => !open)}
+                mobile={mobile}
               />
 
               {filesOpen && target && workspacePath && (

@@ -1,12 +1,34 @@
 // Runs one managed service command asynchronously in the background.
-// Detached from MirrorMixCloud so long-running services survive server restarts; child processes run with a hidden
+// Detached from MirrorMixCloud, and parentless (see --detach), so long-running services outlive it; child processes run with a hidden
 // console and inherit the log file descriptor for stdout/stderr, writing the exit code to exitFile when done.
 const { spawn } = require("node:child_process");
 const { writeFileSync } = require("node:fs");
 const path = require("node:path");
 
-const [payloadArg] = process.argv.slice(2);
-const spec = JSON.parse(Buffer.from(payloadArg, "base64").toString("utf8"));
+const args = process.argv.slice(2);
+
+// "--detach": started by MirrorMixCloud only to start the real runner and leave at once. The runner's parent is then
+// gone, so no process tree that holds MirrorMixCloud holds the service: quitting MirrorMixCloud, "taskkill /T" on it,
+// or its own tsx watch restart leave the service running. stderr here is the service's log file; the runner gets it
+// as its stdout and stderr.
+if (args[0] === "--detach") {
+  const detachSpec = JSON.parse(Buffer.from(args[1], "base64").toString("utf8"));
+  const runnerChild = spawn(process.execPath, [__filename, args[1]], {
+    cwd: detachSpec.cwd,
+    detached: true,
+    windowsHide: true,
+    stdio: ["ignore", 2, 2],
+  });
+  runnerChild.unref();
+  try {
+    writeFileSync(detachSpec.pidFile, String(runnerChild.pid ?? ""));
+  } catch {
+    /* MirrorMixCloud reads no PID and reports the start as failed */
+  }
+  process.exit(0);
+}
+
+const spec = JSON.parse(Buffer.from(args[0], "base64").toString("utf8"));
 const env = { ...process.env, FORCE_COLOR: "0" };
 
 function quoteCmd(value) {
