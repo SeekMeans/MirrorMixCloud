@@ -681,6 +681,8 @@ export function SettingsDialog({
     </button>
   );
 
+  const marketOnly = activeSection === "market";
+
   return (
     <div
       className="modal-backdrop"
@@ -689,21 +691,23 @@ export function SettingsDialog({
       }}
     >
       {restoreDialog}
-      <section className="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-        <nav className="settings-nav" aria-label={tr("设置分类", "Settings sections")}>
-          <div className="brand">
-            <Mark />
-            <span>MirrorMixCloud</span>
-          </div>
-          {member ? tab("wechat", () => <WeChatIcon />, HEADINGS().wechat.title) : (
-            <>
-              {tab("tools", ComputerIcon, tr("AI 工具", "AI tools"))}
-              {tab("general", SlidersIcon, tr("通用设置", "General"))}
-              {tab("remote", GlobeIcon, tr("外网访问", "Remote access"))}
-              {WORKFLOWS_SHOWN && tab("models", ModelIcon, tr("模型管理", "Models"))}
-            </>
-          )}
-        </nav>
+      <section className={marketOnly ? "settings is-market" : "settings"} role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        {!marketOnly && (
+          <nav className="settings-nav" aria-label={tr("设置分类", "Settings sections")}>
+            <div className="brand">
+              <Mark />
+              <span>MirrorMixCloud</span>
+            </div>
+            {member ? tab("wechat", () => <WeChatIcon />, HEADINGS().wechat.title) : (
+              <>
+                {tab("tools", ComputerIcon, tr("AI 工具", "AI tools"))}
+                {tab("general", SlidersIcon, tr("通用设置", "General"))}
+                {tab("remote", GlobeIcon, tr("外网访问", "Remote access"))}
+                {WORKFLOWS_SHOWN && tab("models", ModelIcon, tr("模型管理", "Models"))}
+              </>
+            )}
+          </nav>
+        )}
 
         <div className="settings-main">
           <header className="settings-head">
@@ -711,7 +715,13 @@ export function SettingsDialog({
               <h2 id="settings-title">{HEADINGS()[activeSection].title}</h2>
               {HEADINGS()[activeSection].lead && <p>{HEADINGS()[activeSection].lead}</p>}
             </div>
-            <button type="button" className="icon-button" aria-label={tr("关闭设置", "Close settings")} ref={closeButton} onClick={onClose}>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={marketOnly ? tr("关闭插件市场", "Close plugin market") : tr("关闭设置", "Close settings")}
+              ref={closeButton}
+              onClick={onClose}
+            >
               <CloseIcon />
             </button>
           </header>

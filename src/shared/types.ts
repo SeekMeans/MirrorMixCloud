@@ -149,6 +149,8 @@ export interface SessionSummary {
   unseen: boolean;
   /** The reply is waiting on the person: a permission, a plan or a question. Shown as “等你确认”. */
   asking?: boolean;
+  /** Rounds of conversation started today (this PC's day), shown on the 工作台 card. Absent when there were none. */
+  todayTurns?: number;
   /** Started from this page, so it can be deleted here. */
   deletable?: boolean;
 }

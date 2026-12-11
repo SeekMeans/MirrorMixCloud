@@ -494,7 +494,22 @@ export function repliedAtOf(messages: ParsedSession["messages"]): string | undef
   return undefined;
 }
 
+/** How many rounds began today: each round of a session closes with a `turn` that says when it started. */
+function todayTurnsOf(messages: TranscriptMessage[], now = new Date()): number {
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  let count = 0;
+  // Newest last: walk back and stop at the first round from before today.
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role !== "turn" || !message.startedAt) continue;
+    if (Date.parse(message.startedAt) < midnight) break;
+    count++;
+  }
+  return count;
+}
+
 function summaryOf(tool: ToolId, session: StoredSession, pinned: Set<string>, unseen: Set<string>): SessionSummary {
+  const todayTurns = todayTurnsOf(session.messages);
   const working = !session.turnComplete;
   const repliedAt = repliedAtOf(session.messages);
   return {
@@ -508,6 +523,7 @@ function summaryOf(tool: ToolId, session: StoredSession, pinned: Set<string>, un
     working,
     unseen: working ? false : unseen.has(session.id.toLowerCase()),
     ...(asksInTranscript(session) ? { asking: true } : {}),
+    ...(todayTurns ? { todayTurns } : {}),
   };
 }
 
@@ -595,22 +611,7 @@ function group(tool: ToolId, sessions: StoredSession[], pinned: Set<string>, uns
       // Newest reply first, by the same time the list shows beside each session (a reply still going counts as now).
       const listedAt = (session: StoredSession) => repliedAtOf(session.messages) ?? session.updatedAt;
       const ordered = [...entry.sessions].sort((a, b) => (listedAt(a) < listedAt(b) ? 1 : -1));
-      const summaries: SessionSummary[] = ordered.map((session) => {
-        const working = !session.turnComplete;
-        const repliedAt = repliedAtOf(session.messages);
-        return {
-          tool,
-          id: session.id,
-          title: session.title,
-          updatedAt: session.updatedAt,
-          ...(repliedAt ? { repliedAt } : {}),
-          status: "idle" as const,
-          pinned: pinned.has(session.id.toLowerCase()),
-          working,
-          unseen: working ? false : unseen.has(session.id.toLowerCase()),
-          ...(asksInTranscript(session) ? { asking: true } : {}),
-        };
-      });
+      const summaries: SessionSummary[] = ordered.map((session) => summaryOf(tool, session, pinned, unseen));
       return {
         path: entry.path,
         missing: false,

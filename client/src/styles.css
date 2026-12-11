@@ -2115,6 +2115,7 @@ body.is-resizing-x iframe { pointer-events: none; }
 .plugins-empty-icon svg { width: 24px; height: 24px; }
 
 /* ---------- plugin market: one card per plugin ---------- */
+.settings.is-market { width: min(820px, 100%); grid-template-columns: minmax(0, 1fr); }
 .plugin-cards {
   list-style: none;
   margin: 18px 0 0;
@@ -2239,6 +2240,7 @@ body.is-resizing-x iframe { pointer-events: none; }
 @media (max-width: 720px) {
   .modal-backdrop { padding: 0; }
   .settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: 100%; border-radius: 0; }
+  .settings.is-market { grid-template-rows: minmax(0, 1fr); }
   .settings-nav { flex-direction: row; align-items: center; padding: 10px 14px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
   .settings-nav .brand { padding: 0; margin-right: auto; }
   .settings-head { padding: 16px 14px 14px 18px; }
@@ -4883,8 +4885,23 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
 .home-card-tool svg { flex: none; color: var(--muted); }
 .home-card-tool[data-tool="claude"] svg { color: #d97757; }
 .home-card-tool[data-tool="deepseek"] svg { color: #4d6bfe; }
-.home-card-place { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--faint); }
-.home-card-pin { flex: none; display: inline-flex; margin-left: auto; color: var(--signal); }
+
+.home-card-count {
+  flex: none;
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--rail);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 19px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.home-card.is-live .home-card-count, .home-card.is-waiting .home-card-count { background: var(--signal-soft); color: var(--signal); }
+/* The project leads the title, quieter than it, a dot between the two. */
+.home-card-title .home-card-place { color: var(--muted); font-weight: 500; }
+.home-card-sep { margin: 0 0.35em; color: var(--faint); font-weight: 400; }
 .home-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
 .home-card-time { flex: none; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 

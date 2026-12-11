@@ -11,9 +11,10 @@ beforeAll(async () => {
   ({ SettingsDialog } = await import("../client/src/Settings"));
 });
 
-const settings = (variant: "dialog" | "page") => renderToStaticMarkup(
+const settings = (variant: "dialog" | "page", startAt?: "market") => renderToStaticMarkup(
   createElement(SettingsDialog, {
     variant,
+    startAt,
     prefs: {
       tools: [],
       pinned: [],
@@ -94,5 +95,13 @@ describe("settings", () => {
     expect(remote).toBeGreaterThan(tools);
     expect(page.indexOf('<span class="pref-title">恢复默认</span>')).toBeGreaterThan(remote);
     expect(settings("dialog")).toContain(">恢复默认<");
+  });
+
+  it("hides the left navigation menu when opened directly on the plugin market", () => {
+    const market = settings("dialog", "market");
+    expect(market).toContain('class="settings is-market"');
+    expect(market).not.toContain('class="settings-nav"');
+    expect(market).toContain("插件市场");
+    expect(settings("dialog")).toContain('class="settings-nav"');
   });
 });

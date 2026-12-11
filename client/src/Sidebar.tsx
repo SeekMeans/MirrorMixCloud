@@ -185,8 +185,8 @@ const SessionRow = memo(function SessionRow({
 
 /**
  * 工作台: one card per session that is replying, waiting on the person, or finished and not yet out of the list. The
- * tool and workspace sit on top, the title gets the room, and the foot says what the session is doing and since
- * when. The state also colours the card's left edge, so a column of cards reads at a glance before any word does.
+ * tool and how many rounds it had today sit on top, the project and title get the room, and the foot says what the
+ * session is doing and since when. The state also colours the card's left edge, so a column of cards reads at a glance before any word does.
  * `compact` is the computer's sidebar, where the cards are narrower and the type a step smaller.
  */
 const SessionCard = memo(function SessionCard({
@@ -235,14 +235,21 @@ ${folder}` : title}
           <ToolIcon tool={tool} size={compact ? 14 : 15} />
           {toolName[tool]}
         </span>
-        {place && <span className="home-card-place">{place}</span>}
-        {session.pinned && (
-          <span className="home-card-pin" title={tr("已置顶", "Pinned")}>
-            <PushpinIcon size={13} filled />
+        {session.todayTurns ? (
+          <span className="home-card-count" title={tr("今天在这个会话里对话的次数", "Rounds of conversation in this session today")}>
+            {tr(`今日 ${session.todayTurns} 次`, `${session.todayTurns} today`)}
           </span>
-        )}
+        ) : null}
       </span>
-      <span className="home-card-title">{title}</span>
+      <span className="home-card-title">
+        {place && (
+          <>
+            <span className="home-card-place">{place}</span>
+            <span className="home-card-sep" aria-hidden="true">·</span>
+          </>
+        )}
+        {title}
+      </span>
       <span className="home-card-foot">
         <span className="home-card-state">
           {loading ? (
