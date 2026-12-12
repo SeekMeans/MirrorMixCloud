@@ -148,33 +148,21 @@ function saveLingering(until: Map<string, number>) {
 }
 
 /**
- * When each read reply leaves 工作台. A reply drops out of `finished` the moment it is opened; going straight back
- * and finding it gone made it hard to pick up again, so it stays listed (as read) until LINGER_MS after the person
- * left its conversation. While it is open it never expires, and leaving it starts a fresh 5-minute countdown.
+ * When each read reply leaves 工作台: LINGER_MS after it was read, and not a moment later. Reading it means opening
+ * it once its reply is done (it leaves `finished`), or watching the reply finish with it open. Keeping it open, or
+ * leaving it, does not start the clock again: by the owner's decision a reply read more than 5 minutes ago is not
+ * shown, even while it is still the conversation on screen.
  */
 export function lingerUntil(
   previous: Map<string, number>,
   finishedBefore: Set<string>,
   finished: Set<string>,
-  viewing: string,
   now: number,
-  viewingBefore = "",
 ): Map<string, number> {
   const next = new Map<string, number>();
-  for (const [key, until] of previous) {
-    if (finished.has(key)) continue;
-    // Never drop a conversation while it is open, or on the render the person just left it.
-    if (until > now || key === viewing || (viewingBefore && key === viewingBefore)) {
-      next.set(key, until);
-    }
-  }
+  for (const [key, until] of previous) if (!finished.has(key) && until > now) next.set(key, until);
   // Just read: it left the unread list without a new reply taking its place.
   for (const key of finishedBefore) if (!finished.has(key)) next.set(key, Math.max(next.get(key) ?? 0, now + LINGER_MS));
-  // Leaving a viewed conversation starts a full 5-minute countdown from the moment of return.
-  if (viewingBefore && viewingBefore !== viewing && next.has(viewingBefore)) {
-    next.set(viewingBefore, now + LINGER_MS);
-  }
-  if (viewing && next.has(viewing)) next.set(viewing, now + LINGER_MS);
   return next;
 }
 
@@ -183,10 +171,9 @@ export function useLingering(
   finished: Set<string>,
   viewing: string,
   catalog: Catalog | null,
-): { lingering: Set<string>; remember: (key: string) => void } {
+): { lingering: Set<string>; readAt: Map<string, number>; remember: (key: string) => void } {
   const [until, setUntil] = useState(readLingering);
   const beforeFinished = useRef(finished);
-  const beforeViewing = useRef(viewing);
   const workingBefore = useRef<Set<string>>(readWorking() ?? new Set());
 
   // Catch any session that was replying and finished while the user was looking right at it (so it never entered
@@ -218,15 +205,13 @@ export function useLingering(
 
   useEffect(() => {
     const prevFinished = beforeFinished.current;
-    const prevViewing = beforeViewing.current;
     beforeFinished.current = finished;
-    beforeViewing.current = viewing;
     setUntil((current) => {
-      const next = lingerUntil(current, prevFinished, finished, viewing, Date.now(), prevViewing);
+      const next = lingerUntil(current, prevFinished, finished, Date.now());
       saveLingering(next);
       return next;
     });
-  }, [finished, viewing]);
+  }, [finished]);
 
   // Wakes when the next one is due, so it leaves on time without anything else changing.
   useEffect(() => {
@@ -235,13 +220,13 @@ export function useLingering(
     const timer = setTimeout(() => {
       const at = Date.now();
       setUntil((current) => {
-        const next = lingerUntil(current, finished, finished, viewing, at, viewing);
+        const next = lingerUntil(current, finished, finished, at);
         saveLingering(next);
         return next;
       });
     }, Math.max(0, due - Date.now()) + 50);
     return () => clearTimeout(timer);
-  }, [until, finished, viewing]);
+  }, [until, finished]);
 
   const remember = useMemo(
     () => (key: string) => {
@@ -257,5 +242,7 @@ export function useLingering(
   );
 
   const lingering = useMemo(() => new Set(until.keys()), [until]);
-  return { lingering, remember };
+  // When each was read, for the card to say so.
+  const readAt = useMemo(() => new Map([...until].map(([key, at]) => [key, at - LINGER_MS])), [until]);
+  return { lingering, readAt, remember };
 }

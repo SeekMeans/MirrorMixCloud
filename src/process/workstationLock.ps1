@@ -9,24 +9,22 @@ public static class AimissLock {
   public static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
   [DllImport("user32.dll")]
   public static extern bool CloseDesktop(IntPtr hDesktop);
-  [DllImport("wtsapi32.dll", SetLastError=true)]
-  public static extern bool WTSQuerySessionInformation(IntPtr server, int session, int klass, out IntPtr buffer, out int bytes);
-  [DllImport("wtsapi32.dll")]
-  public static extern void WTSFreeMemory(IntPtr memory);
+  // A locked session shows its lock screen through LogonUI.exe, running in that same session. The WTS
+  // SessionFlags value used here before is not trustworthy: it read 1 ("locked" by the old reading, but
+  // WTS_SESSIONSTATE_UNLOCK in Microsoft's definition) in an unlocked Remote Desktop session, which sent every
+  // Codex message to the daemon queue, and that queue refuses to start from an elevated process.
+  public static bool LockScreenShown() {
+    int mine = System.Diagnostics.Process.GetCurrentProcess().SessionId;
+    foreach (var process in System.Diagnostics.Process.GetProcessesByName("LogonUI")) {
+      try { if (process.SessionId == mine) return true; } catch { } finally { process.Dispose(); }
+    }
+    return false;
+  }
   public static bool IsLocked() {
     IntPtr desk = OpenInputDesktop(0, false, 0x0001);
     if (desk == IntPtr.Zero) return true;
     CloseDesktop(desk);
-    IntPtr buffer;
-    int bytes;
-    if (!WTSQuerySessionInformation(IntPtr.Zero, -1, 25, out buffer, out bytes) || buffer == IntPtr.Zero) return false;
-    try {
-      if (bytes < 20) return false;
-      // On this Windows 11 build the flag at offset 16 is 0 while the session is in use and 1 while it is locked.
-      return Marshal.ReadInt32(buffer, 16) == 1;
-    } finally {
-      WTSFreeMemory(buffer);
-    }
+    return LockScreenShown();
   }
 }
 "@

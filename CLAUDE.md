@@ -79,6 +79,11 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
   found (`cliReady` in `main.ts`), not whether its app is open; `detectTools` stays for reading the apps' meters.
   Window automation lives in `src/process/*.ps1` next to the `.ts` that spawns it (`desktopComposer`,
   `cursorComposer`, `windowPrompt`, `workstationLock`).
+- **服务管理 services outlive MirrorMixCloud**: `windowsServiceHost.spawn` starts `serviceRunner.cjs --detach`, a
+  launcher that starts the real runner and exits, so the runner has no living parent and is in no process tree that
+  holds the server (`taskkill /T`, quitting, `tsx watch` restarts leave it alone). Its PID comes back through a file,
+  not a pipe (an inherited pipe would hold `spawnSync` open for the service's lifetime); exit is noticed by polling.
+  Runs recorded before the last boot are treated as ended (`bootedAt`), so a reused PID is never reported or killed.
 - **Security model** (do not loosen): bind is `127.0.0.1` only; `sameDesk`/`originAllowed` check Origin on both HTTP
   and WebSocket upgrades (extra origins only via `MIRRORMIX_ALLOWED_ORIGINS`); requests not made on this PC need the
   login gate (`src/server/loginSessions.ts`), which authenticates against the Windows account; secrets go through

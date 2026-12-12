@@ -1472,32 +1472,6 @@ h1, h2, p { margin: 0; }
 .shortcut-buttons button:last-child { color: var(--signal); border-color: var(--signal); }
 .shortcut-error { margin: 0; padding: 8px 12px; color: #9b452c; font-size: 12px; line-height: 1.6; }
 .shortcut-remove { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 12px; color: var(--muted); font-size: 12px; }
-/* Project services (前端 / 后端): started and restarted from the terminal header, each in its own tab. */
-.service-menu .service-list { margin: 0; padding: 4px 0; list-style: none; max-height: 260px; overflow-y: auto; }
-.service-row { display: flex; align-items: center; gap: 6px; padding: 4px 10px 4px 12px; }
-.service-row + .service-row { border-top: 1px solid var(--line-soft); }
-.service-row .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
-.service-row.is-on .dot { background: var(--signal); }
-.service-row .dot.pulse { animation: task-pulse 1.6s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .service-row .dot.pulse { animation: none; } }
-.service-name { flex: 1; min-width: 0; display: grid; gap: 1px; padding: 5px 4px; border: 0; background: transparent; color: var(--ink); text-align: left; }
-.service-name:disabled { opacity: 1 !important; cursor: default; }
-.service-name:hover:not(:disabled) strong { color: var(--signal); }
-.service-name strong { font-size: 13px; font-weight: 600; }
-.service-name small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-family: var(--mono); font-size: 11.5px; }
-.service-menu .shortcut-action { gap: 4px; }
-.service-menu .shortcut-action.is-go { color: var(--signal); border-color: var(--signal); }
-.service-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--page); }
-.service-gap { flex: 1; }
-.service-empty { display: grid; gap: 10px; padding: 12px; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
-.service-empty p { margin: 0; }
-.service-edit { display: grid; grid-template-columns: 5.5em 7em minmax(0, 1fr) auto; gap: 6px; align-items: center; }
-.service-form .shortcut-buttons { flex-wrap: wrap; align-items: center; }
-.service-form .shortcut-buttons button { display: inline-flex; align-items: center; gap: 4px; }
-.service-form .shortcut-buttons svg { width: 12px; height: 12px; }
-.service-form p { overflow: hidden; text-overflow: ellipsis; }
-.cmd-box.is-sheet .service-edit { grid-template-columns: 1fr 1fr; }
-.cmd-box.is-sheet .service-edit input.mono { grid-column: 1 / -1; }
 .cmd-box.is-sheet .shortcut-form input, .cmd-box.is-sheet .shortcut-form textarea { font-size: 16px; }
 
 .cmd-grip {
@@ -2115,6 +2089,7 @@ body.is-resizing-x iframe { pointer-events: none; }
 .plugins-empty-icon svg { width: 24px; height: 24px; }
 
 /* ---------- plugin market: one card per plugin ---------- */
+.settings.is-market { width: min(820px, 100%); grid-template-columns: minmax(0, 1fr); }
 .plugin-cards {
   list-style: none;
   margin: 18px 0 0;
@@ -2239,6 +2214,7 @@ body.is-resizing-x iframe { pointer-events: none; }
 @media (max-width: 720px) {
   .modal-backdrop { padding: 0; }
   .settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: 100%; border-radius: 0; }
+  .settings.is-market { grid-template-rows: minmax(0, 1fr); }
   .settings-nav { flex-direction: row; align-items: center; padding: 10px 14px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
   .settings-nav .brand { padding: 0; margin-right: auto; }
   .settings-head { padding: 16px 14px 14px 18px; }
@@ -3195,6 +3171,62 @@ body.is-resizing-x iframe { pointer-events: none; }
 .cmd-line form button:disabled { opacity: 0.5; }
 .cmd-box.is-sheet .cmd-screen { padding-bottom: 0; }
 
+/* Command suggestions. On a computer a strip hangs under the panel: the first one is what → takes. */
+.cmd-suggest {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border: 1px solid rgba(215, 230, 236, 0.16);
+  border-radius: 8px;
+  background: var(--term);
+  box-shadow: 0 8px 22px rgba(15, 31, 38, 0.28);
+}
+.cmd-suggest.is-inside { top: auto; bottom: 8px; left: 8px; right: 8px; }
+.cmd-suggest-item {
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid rgba(215, 230, 236, 0.2);
+  border-radius: 6px;
+  background: rgba(215, 230, 236, 0.05);
+  color: var(--term-ink);
+  font: 12.5px/1.5 "Cascadia Mono", Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.cmd-suggest-item:hover { background: rgba(215, 230, 236, 0.14); }
+.cmd-suggest-item.is-first { border-color: #5cc4b8; background: rgba(92, 196, 184, 0.14); }
+.cmd-suggest-text mark { background: none; color: #5cc4b8; font-weight: 700; }
+.cmd-suggest-hint { flex: none; color: rgba(215, 230, 236, 0.5); font-size: 11.5px; white-space: nowrap; }
+
+/* On a phone the list sits over the input line, a tap fills the line without running it. */
+.cmd-line-suggest { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid rgba(215, 230, 236, 0.16); border-radius: 8px; overflow: hidden; }
+.cmd-line-suggest li + li { border-top: 1px solid rgba(215, 230, 236, 0.1); }
+.cmd-line-suggest button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--term-ink);
+  text-align: left;
+  font: 14px/1.3 "Cascadia Mono", Consolas, monospace;
+}
+.cmd-line-suggest button:active { background: rgba(215, 230, 236, 0.12); }
+.cmd-line-suggest .cmd-suggest-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cmd-suggest-source { flex: none; color: rgba(215, 230, 236, 0.5); font-family: var(--sans); font-size: 11.5px; }
+
 /* ---------- browser button: pages running on this PC, opened in a new tab ---------- */
 
 .preview { position: relative; flex: none; }
@@ -3494,196 +3526,347 @@ button.model-chip:hover,
 .is-mobile .task-status { margin-left: 0; flex-basis: 100%; }
 
 /* ---------- service manager plugin ---------- */
-/* A switchboard for this computer's processes: each command carries a status rail on its left edge, so what is up,
-   what failed and what is idle reads at a glance before any text does. */
-.svc-manager { display: grid; gap: 16px; }
-.svc-tabs-bar { border-bottom: 1px solid var(--line); }
-.svc-tabs {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  padding-bottom: 0;
+/* A switchboard: every service is one breaker row, its state carried by the rail on its left edge and by the power
+   switch on its right. The switch is the one loud thing on the page; everything else stays quiet so it can be. */
+.svc-manager { display: grid; gap: 14px; }
+
+.svc-board-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px 16px; }
+.svc-board-sum { display: grid; gap: 3px; min-width: 0; }
+.svc-board-count { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.005em; font-variant-numeric: tabular-nums; }
+.svc-board-note { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.svc-empty-state {
+  margin: 0;
+  padding: 22px 20px;
+  border: 1.5px dashed var(--line);
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.6;
+  max-width: 62ch;
 }
+
+.svc-board { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+
+/* Computer: one tab per service, its dot the same colour as its rail; the chosen service fills the panel below. */
+.svc-tabs { display: flex; align-items: flex-end; gap: 2px; overflow-x: auto; scrollbar-width: thin; border-bottom: 1px solid var(--line); }
 .svc-tab {
-  position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 7px;
   height: 38px;
+  margin-bottom: -1px;
   padding: 0 14px;
   border: 0;
   border-bottom: 2px solid transparent;
-  border-radius: 8px 8px 0 0;
   background: none;
   color: var(--muted);
   font-size: 13.5px;
   font-weight: 500;
-  cursor: pointer;
   white-space: nowrap;
-  transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
-}
-.svc-tab:hover { color: var(--ink); background: var(--rail); }
-.svc-tab.active {
-  color: var(--ink);
-  font-weight: 600;
-  border-bottom-color: var(--signal);
-  background: var(--surface);
-}
-.svc-tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line); flex: none; }
-.svc-tab-dot.is-on { background: var(--signal); animation: svc-rail 2.4s ease-in-out infinite; }
-.svc-tab-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.svc-tab-count {
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--rail);
-  color: var(--muted);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-}
-.svc-tab.active .svc-tab-count { background: var(--signal-soft); color: var(--signal); }
-.svc-tab-add { color: var(--signal); gap: 5px; }
-.svc-tab-add:hover { background: var(--signal-soft); color: var(--signal); }
-.svc-empty-state { display: grid; justify-items: start; gap: 12px; }
-.svc-panel { display: grid; gap: 14px; min-width: 0; }
-.svc-panel-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px 16px;
-  padding: 12px 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface);
-}
-.svc-cmd-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  align-items: start;
-}
-.svc-cmd-row.is-wide { grid-column: 1 / -1; }
-.svc-add-card-wrap { display: flex; min-height: 152px; }
-.svc-add-card {
-  width: 100%;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 6px;
-  padding: 20px 18px;
-  border: 1.5px dashed var(--line);
-  border-radius: 10px;
-  background: transparent;
-  color: var(--muted);
-  text-align: center;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
-.svc-add-card:hover {
-  border-color: var(--signal);
-  background: var(--signal-soft);
-  color: var(--signal);
-}
-.svc-add-card:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
-.svc-add-card-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  background: var(--rail);
-  color: inherit;
-}
-.svc-add-card:hover .svc-add-card-icon { background: var(--surface); }
-.svc-add-card strong { font-size: 14px; font-weight: 600; color: var(--ink); }
-.svc-add-card:hover strong { color: var(--signal); }
-.svc-add-card span { font-size: 12.5px; line-height: 1.45; }
-.svc-list { display: grid; gap: 16px; margin: 0; padding: 0; list-style: none; }
-.svc-card {
-  display: grid;
-  gap: 12px;
+.svc-tab:hover { color: var(--ink); }
+.svc-tab:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; border-radius: 6px; }
+.svc-tab.is-active { color: var(--ink); font-weight: 600; border-bottom-color: var(--signal); }
+.svc-tab-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.svc-tab.is-on .svc-tab-dot { background: var(--signal); }
+.svc-tab.is-partial .svc-tab-dot { background: linear-gradient(90deg, var(--signal) 50%, var(--line) 50%); }
+.svc-tab.is-bad .svc-tab-dot { background: var(--amber); }
+.svc-tab-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.svc-tab-count { padding: 0 6px; border-radius: 999px; background: var(--rail); color: var(--muted); font-size: 11.5px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.svc-tab.is-active .svc-tab-count { background: var(--signal-soft); color: var(--signal); }
+.svc-tab-add { gap: 5px; color: var(--signal); }
+.svc-tab-add:hover { color: var(--signal); }
+
+/* The chosen tab: what the service is and how it stands on top, then the commands it is made of as cards. */
+.svc-detail { display: grid; gap: 18px; list-style: none; }
+/* The service's own facts open the page as plain text, no box: the commands below are the cards. */
+.svc-info { display: grid; gap: 12px; min-width: 0; padding: 2px 2px 16px; border-bottom: 1px solid var(--line); }
+.svc-info-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 30px; }
+.svc-info-head .svc-info-desc:empty { visibility: hidden; }
+.svc-tools .svc-icon-button.is-small { width: 30px; height: 30px; }
+.svc-icon-button.is-danger:hover:not(:disabled) { border-color: var(--amber); color: var(--amber); }
+.svc-icon-button.is-small:disabled { opacity: 0.35; }
+.svc-icon-button.is-on { border-color: var(--signal); background: var(--signal-soft); color: var(--signal); }
+.svc-info-title { display: grid; gap: 4px; min-width: 0; }
+.svc-info-name { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.25; overflow-wrap: anywhere; }
+.svc-info-desc { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.55; max-width: 70ch; }
+/* Facts read left to right, each a small label over its value, divided by hairlines rather than boxed. */
+/* Three facts in three equal columns, each centred in its own, hairlines between. */
+.svc-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding: 2px 0 12px; border-bottom: 1px solid var(--line-soft); }
+.svc-facts > div { display: grid; justify-items: center; align-content: start; gap: 4px; min-width: 0; padding: 0 8px; border-left: 1px solid var(--line-soft); text-align: center; }
+.svc-facts > div:first-child { border-left: 0; }
+.svc-facts dt { color: var(--faint); font-size: 12px; }
+.svc-facts dd { margin: 0; min-height: 22px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.svc-facts dd .svc-port-group { justify-content: center; }
+.svc-facts dd { min-height: 34px; }
+/* The figures are what the page is read for: a large number, its unit small beside it. */
+.svc-figure { display: inline-flex; align-items: baseline; gap: 2px; color: var(--ink); font-weight: 600; }
+.svc-figure b { font-size: 26px; font-weight: 700; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.svc-figure-of { font-size: 16px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.svc-figure-unit { margin-left: 4px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+.svc-figure.is-on b { color: var(--signal); }
+.svc-figure.is-partial b, .svc-figure.is-bad b { color: var(--amber); }
+.svc-figure.is-off b { color: var(--faint); }
+
+/* Ports that open the running app: solid, the one thing on a card you tap to reach it. */
+a.svc-ports { background: var(--signal); color: var(--signal-ink); font-weight: 600; }
+a.svc-ports:hover { text-decoration: none; filter: brightness(1.08); }
+/* A port that should be listening and is not yet: amber, dashed, waiting. */
+.svc-port-wait { color: var(--amber); }
+.svc-port-wait .svc-ports.is-empty { background: transparent; border: 1px dashed color-mix(in srgb, var(--amber) 60%, transparent); color: var(--amber); }
+
+/* A stopped command steps back so the running ones stand out; a failed one says so in amber. */
+.svc-cmd.is-off { background: var(--page); border-color: var(--line-soft); }
+.svc-cmd.is-off .svc-cmd-name { color: var(--muted); }
+.svc-cmd.is-off .svc-cmd-line { background: transparent; border: 1px dashed var(--line); }
+.svc-cmd.is-off .svc-cmd-text { color: var(--muted); }
+.svc-cmd.is-off .svc-prompt { color: var(--faint); }
+.svc-cmd.is-bad { background: color-mix(in srgb, var(--amber-soft) 35%, var(--surface)); border-color: color-mix(in srgb, var(--amber) 35%, var(--line)); }
+.svc-cmd.is-bad .svc-cmd-status { font-weight: 600; }
+.svc-cmd.is-on .svc-cmd-name { font-weight: 650; }
+.svc-cmd .svc-tag { background: transparent; border: 1px solid var(--line); color: var(--faint); line-height: 17px; }
+.svc-cmd-cwd { color: var(--faint); }
+.svc-cmd-ops .svc-icon-button { border-color: transparent; background: transparent; }
+.svc-cmd-ops .svc-icon-button:hover:not(:disabled) { border-color: var(--line); background: var(--surface); }
+.svc-cmd-ops .svc-icon-button.is-on { border-color: var(--signal); background: var(--signal-soft); }
+.svc-fact-none { color: var(--faint); font-weight: 400; }
+.svc-info .svc-row-hint { margin: 0; }
+.svc-info-foot { display: flex; justify-content: flex-end; }
+.svc-tools { flex: none; display: inline-flex; align-items: center; gap: 8px; }
+.svc-cmd-section { display: grid; gap: 10px; }
+.svc-section-title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; }
+.svc-row {
+  position: relative;
   min-width: 0;
-  padding: 16px 18px 18px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
-}
-.svc-card-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; }
-.svc-card-title { display: grid; gap: 4px; min-width: 0; flex: 1 1 220px; }
-.svc-card-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-.svc-card-title-row strong { font-size: 16px; font-weight: 600; letter-spacing: -0.005em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.svc-desc { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
-.svc-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.svc-card-tools { display: inline-flex; align-items: center; gap: 2px 12px; margin-left: 6px; font-size: 13px; }
-
-/* How much of the service is up: one cell per command. */
-.svc-meter { display: inline-flex; align-items: center; gap: 8px; }
-.svc-meter-cells { display: inline-flex; gap: 3px; }
-.svc-meter-cell { width: 10px; height: 10px; border-radius: 3px; background: var(--line); }
-.svc-meter-cell.is-on { background: var(--signal); }
-.svc-meter-cell.is-bad { background: var(--amber); }
-.svc-meter-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-
-.svc-cmd-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.svc-cmd-row {
-  position: relative;
-  display: grid;
-  gap: 8px;
-  padding: 12px 14px 12px 18px;
-  border: 1px solid var(--line-soft);
-  border-radius: 8px;
-  background: var(--page);
   overflow: hidden;
 }
-.svc-cmd-row::before {
+.svc-row::before {
   content: "";
   position: absolute;
   inset: 0 auto 0 0;
   width: 4px;
   background: var(--line);
 }
-.svc-cmd-row.is-on { border-color: color-mix(in srgb, var(--signal) 45%, var(--line-soft)); background: var(--surface); }
-.svc-cmd-row.is-on::before { background: var(--signal); animation: svc-rail 2.4s ease-in-out infinite; }
-.svc-cmd-row.is-bad::before { background: var(--amber); }
-@keyframes svc-rail { 50% { opacity: 0.45; } }
-@media (prefers-reduced-motion: reduce) { .svc-cmd-row.is-on::before { animation: none; } }
+.svc-row.is-on { border-color: color-mix(in srgb, var(--signal) 40%, var(--line)); }
+.svc-row.is-on::before { background: var(--signal); }
+.svc-row.is-partial::before { background: linear-gradient(var(--signal) 50%, var(--line) 50%); }
+.svc-row.is-bad::before { background: var(--amber); }
 
-.svc-cmd-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
-.svc-cmd-name { font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.svc-cmd-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-left: auto; }
-
-/* The command as it would be typed, with the folder it runs in under it. */
-.svc-cmd-line {
+.svc-row-head {
   display: grid;
-  gap: 2px;
-  min-width: 0;
-  padding: 7px 10px;
-  border-radius: 6px;
-  background: var(--rail);
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 12px 14px 12px 18px;
 }
-.svc-cmd-text {
-  display: flex;
-  gap: 8px;
-  margin: 0;
+.svc-row-title {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 1px 6px;
   min-width: 0;
+  padding: 4px 6px 4px 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
   color: var(--ink);
-  font-family: var(--mono);
+  text-align: left;
+  cursor: pointer;
+}
+.svc-row-title:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+.svc-row-chevron { display: inline-flex; justify-content: center; color: var(--faint); transition: transform 160ms ease; }
+.svc-row.is-open .svc-row-chevron { transform: rotate(90deg); }
+.svc-row-name { min-width: 0; font-size: 15.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-row-sub { grid-column: 2; min-width: 0; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-row-title:hover .svc-row-name { color: var(--signal); }
+.svc-row-live { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 12px; min-width: 0; }
+.svc-uptime { display: inline-flex; align-items: baseline; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.svc-pid { margin-left: 8px; color: var(--faint); font-family: var(--mono); font-size: 11.5px; }
+.svc-row-power { display: flex; align-items: center; gap: 8px; }
+
+/* The power switch. Its knob slides with the state; half-way while only some commands run. */
+.svc-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 38px;
+  padding: 0 14px 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--page);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+.svc-switch:hover:not(:disabled) { border-color: var(--faint); }
+.svc-switch:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+.svc-switch:disabled { cursor: progress; }
+.svc-switch-track {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--line);
+  transition: background 180ms ease;
+}
+.svc-switch-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--signal);
+  box-shadow: 0 1px 3px rgba(20, 24, 33, 0.25);
+  transition: transform 200ms cubic-bezier(0.3, 0.7, 0.4, 1);
+}
+.svc-switch-knob .spinner, .svc-switch-knob svg { width: 12px; height: 12px; }
+.svc-switch-text { min-width: 4.5em; text-align: left; font-variant-numeric: tabular-nums; }
+.svc-switch.is-on { border-color: color-mix(in srgb, var(--signal) 45%, var(--line)); background: var(--signal-soft); color: var(--signal); }
+.svc-switch.is-on .svc-switch-track { background: var(--signal); }
+.svc-switch.is-on .svc-switch-knob { transform: translateX(18px); }
+.svc-switch.is-partial { border-color: color-mix(in srgb, var(--signal) 30%, var(--line)); color: var(--signal); }
+.svc-switch.is-partial .svc-switch-track { background: linear-gradient(90deg, var(--signal) 50%, var(--line) 50%); }
+.svc-switch.is-partial .svc-switch-knob { transform: translateX(9px); }
+.svc-switch.is-bad { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); background: var(--amber-soft); color: var(--amber); }
+.svc-switch.is-small { height: 32px; padding: 0 4px; border: 0; background: none; }
+.svc-switch.is-small.is-on, .svc-switch.is-small.is-bad { background: none; }
+.svc-switch.is-small.is-bad .svc-switch-track { background: color-mix(in srgb, var(--amber) 55%, var(--line)); }
+.svc-switch.is-small .svc-switch-track { width: 40px; height: 24px; }
+.svc-switch.is-small .svc-switch-knob { top: 3px; left: 3px; width: 18px; height: 18px; }
+.svc-switch.is-small.is-on .svc-switch-knob { transform: translateX(16px); }
+@media (prefers-reduced-motion: reduce) {
+  .svc-switch, .svc-switch-track, .svc-switch-knob, .svc-row-chevron { transition: none; }
+}
+
+.svc-icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--muted);
+}
+.svc-icon-button:hover:not(:disabled) { border-color: var(--faint); color: var(--ink); }
+.svc-icon-button:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+.svc-icon-button:disabled { opacity: 0.45; }
+
+.svc-row-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: -4px 14px 12px 42px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.svc-row-hint.is-warn { margin-left: 18px; padding: 8px 12px; border-radius: 8px; background: var(--amber-soft); color: var(--amber); }
+.svc-cmd .svc-row-hint { grid-column: 1 / -1; margin: 0; }
+
+.svc-row-body { display: grid; gap: 10px; padding: 12px 14px 12px 18px; border-top: 1px solid var(--line-soft); background: var(--page); }
+.svc-cmds { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; align-items: start; margin: 0; padding: 0; list-style: none; }
+/* One command, one card. Its state runs along the top edge: the service rail, turned on its side. */
+.svc-cmd {
+  position: relative;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 15px 14px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.svc-cmd::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--line); }
+.svc-cmd.is-on { border-color: color-mix(in srgb, var(--signal) 35%, var(--line)); }
+.svc-cmd.is-on::before { background: var(--signal); }
+.svc-cmd.is-bad::before { background: var(--amber); }
+.svc-cmd.is-wide, .svc-cmd-edit { grid-column: 1 / -1; }
+.svc-cmd-edit { padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.svc-cmd-head { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; }
+.svc-cmd-head .svc-tag { flex: none; }
+.svc-cmd-name { min-width: 0; font-size: 14.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-cmd-switch { margin-left: auto; }
+.svc-cmd-line {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--rail);
   font-size: 12.5px;
   line-height: 1.5;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
-.svc-prompt { flex: none; color: var(--signal); font-weight: 600; }
-.svc-cmd-cwd { margin: 0; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.svc-prompt { flex: none; color: var(--signal); font-family: var(--mono); font-weight: 600; }
+.svc-cmd-text { flex: 0 1 auto; min-width: 0; color: var(--ink); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; }
+.svc-cmd-cwd { flex: 1 1 0; min-width: 3em; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.svc-cmd-foot { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; min-width: 0; }
+.svc-cmd-state { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.svc-cmd-state .svc-port-group { flex-wrap: nowrap; }
+.svc-cmd-status { color: var(--faint); font-size: 12.5px; white-space: nowrap; }
+.svc-cmd-status.is-bad { color: var(--amber); }
+.svc-cmd-status.is-ok { color: var(--muted); }
+.svc-cmd-ops { flex: none; display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.svc-icon-button.is-small { width: 28px; height: 28px; }
+.svc-icon-button.is-small svg { width: 14px; height: 14px; }
+.svc-cmd > .task-log, .svc-cmd > .task-log.is-loading { margin: 0; }
+.svc-cmd .svc-row-hint { margin: 0; }
+.svc-cmd-add-wrap { display: flex; min-height: 64px; align-self: stretch; }
+.svc-cmd-add {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1.5px dashed var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.svc-cmd-add:hover { border-color: var(--signal); color: var(--signal); }
+.svc-cmd-add:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+.svc-row-body .svc-cmd-add-wrap { min-height: 52px; }
+
+.svc-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--rail);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 19px;
+  white-space: nowrap;
+}
+.svc-tag.is-self { background: var(--amber-soft); color: var(--amber); }
+
+.svc-row-foot { display: flex; justify-content: flex-end; }
+.svc-row-foot .link-button { display: inline-flex; align-items: center; gap: 4px; }
+.link-button.is-quiet { color: var(--muted); }
+.link-button.is-quiet:hover { color: var(--ink); }
 
 .svc-port-group { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .svc-ports {
@@ -3698,14 +3881,22 @@ button.model-chip:hover,
   font-variant-numeric: tabular-nums;
   text-decoration: none;
 }
-a.svc-ports:hover { text-decoration: underline; text-underline-offset: 2px; }
+a.svc-ports:hover { text-decoration: none; }
 a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
 .svc-ports.is-empty { background: var(--rail); color: var(--muted); }
 .svc-port-wait { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 
-.svc-cmd-ops { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.svc-cmd-ops .link-button { font-size: 13px; }
-.svc-empty-cmds { margin: 0; padding: 10px 14px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 13px; }
+/* Forms for a service or a command, opened in place. */
+.svc-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px 18px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  list-style: none;
+}
 .svc-form textarea.mono {
   width: 100%;
   min-height: 92px;
@@ -3730,14 +3921,57 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
   color: var(--ink);
   font-size: 12.5px;
 }
-@media (max-width: 640px) {
-  .svc-cmd-grid { grid-template-columns: minmax(0, 1fr); }
-  .svc-cmd-meta { margin-left: 0; flex-basis: 100%; }
-  .svc-card-tools { margin-left: 0; flex-basis: 100%; }
+
+/* Narrow screens and the phone layout: the switch keeps its place at the right of the name, everything live drops
+   under the name, and every control grows to a thumb's size. */
+@media (max-width: 720px) {
+  .svc-row-head { grid-template-columns: minmax(0, 1fr) auto; padding: 12px 12px 12px 16px; }
+  .svc-row-title { grid-column: 1; grid-row: 1; }
+  .svc-row-power { grid-column: 2; grid-row: 1; align-self: center; }
+  .svc-row-live { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; padding-left: 24px; }
+  .svc-row-live:empty { display: none; }
+  .svc-switch { height: 44px; }
+  .svc-icon-button { width: 40px; height: 40px; }
+  .svc-row-hint { margin-left: 40px; }
+  .svc-row-body { padding: 0 12px 12px 16px; }
+  .svc-switch.is-small { height: 40px; }
+  .svc-cmds { grid-template-columns: minmax(0, 1fr); }
+  .svc-cmd-ops .link-button, .svc-row-foot .link-button { min-height: 40px; padding: 0 6px; font-size: 14px; }
+  .svc-cmd-ops { gap: 2px; }
 }
-.is-mobile .svc-cmd-grid { grid-template-columns: minmax(0, 1fr); }
-.is-mobile .svc-cmd-meta { margin-left: 0; flex-basis: 100%; }
-.is-mobile .svc-card-tools { margin-left: 0; flex-basis: 100%; }
+.is-mobile .svc-row-head { grid-template-columns: minmax(0, 1fr) auto; padding: 12px 12px 12px 16px; }
+.is-mobile .svc-row-title { grid-column: 1; grid-row: 1; }
+.is-mobile .svc-row-power { grid-column: 2; grid-row: 1; align-self: center; }
+.is-mobile .svc-row-live { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; padding-left: 24px; }
+.is-mobile .svc-row-live:empty { display: none; }
+.is-mobile .svc-switch { height: 44px; }
+.is-mobile .svc-icon-button { width: 40px; height: 40px; }
+.is-mobile .svc-row-hint { margin-left: 40px; }
+.is-mobile .svc-row-body { padding: 0 12px 12px 16px; }
+.is-mobile .svc-switch.is-small { height: 40px; }
+.is-mobile .svc-cmds { grid-template-columns: minmax(0, 1fr); }
+.is-mobile .svc-cmd-ops .link-button, .is-mobile .svc-row-foot .link-button { min-height: 40px; padding: 0 6px; font-size: 14px; }
+.is-mobile .svc-cmd-ops { gap: 2px; }
+/* Phone: the tabs scroll sideways under the thumb, the page keeps room at its end for the add button, and the
+   service's switch drops under its name when the name needs the width. */
+.svc-manager.is-phone { padding-bottom: 96px; max-width: 100%; overflow-x: clip; }
+.svc-manager.is-phone .svc-cmd { padding: 13px 12px 10px; }
+.svc-manager.is-phone .svc-info { padding-top: 14px; }
+.settings-body:has(> .svc-manager.is-phone) { overflow-x: hidden; overscroll-behavior: contain; }
+/* iOS zooms the whole page into any field set smaller than 16px when it takes focus, and stays zoomed after the
+   form is saved: on a phone every field of these forms is 16px, the code-like ones included. */
+.is-mobile .svc-form input,
+.is-mobile .svc-form textarea,
+.is-mobile .svc-form textarea.mono,
+.is-mobile .svc-form select,
+.is-mobile .svc-shell-pick select { font-size: 16px; }
+.svc-manager.is-phone .svc-cmd-ops .link-button { min-height: 36px; padding: 0 5px; font-size: 13.5px; }
+.svc-manager.is-phone .svc-cmd-ops .svc-icon-button { width: 34px; height: 34px; }
+.svc-manager.is-phone .svc-tabs { margin: 0 -4px; padding: 0 4px; touch-action: pan-x; overscroll-behavior-x: contain; scrollbar-width: none; }
+.svc-manager.is-phone .svc-tabs::-webkit-scrollbar { display: none; }
+.svc-manager.is-phone .svc-tab { height: 44px; padding: 0 12px; font-size: 14.5px; }
+.svc-manager.is-phone .svc-info-head { flex-wrap: wrap; }
+.svc-manager.is-phone .svc-info-name { font-size: 18px; }
 
 /* ---------- phone settings: a menu, each entry a page ---------- */
 .settings-menu {
@@ -3951,6 +4185,10 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
   border-radius: 50%;
   background: var(--signal);
 }
+/* Computer: always unfolded, the column itself centred on the right edge (128px tall for three tools). Still no
+   transform, for the same reason as above. */
+.dock.is-pinned { top: calc(50% - 64px); }
+.dock.is-pinned .dock-items { position: static; animation: none; }
 /* Phone: bottom right, just above the message box, inside the conversation area so it rides up with the keyboard.
    While the box is open (two rows, keyboard up) it moves higher still so the two never overlap. */
 .is-mobile .dock { position: absolute; right: 10px; top: auto; bottom: 100px; }
@@ -3979,7 +4217,7 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
 .preview-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .preview-dot.is-on { background: var(--signal); }
 .preview-dot.is-checking { background: var(--line); }
-/* Adding a service: a small card with labelled fields, the name over the port. */
+/* Adding a service: a small card listing what 服务管理 runs. */
 .preview-add {
   display: grid;
   gap: 10px;
@@ -3990,20 +4228,35 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
   background: var(--page);
 }
 .preview-add-title { font-size: 13.5px; font-weight: 650; color: var(--ink); }
-.preview-field { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
-.preview-field input {
-  min-width: 0;
-  height: 36px;
+/* Adding a service: 服务管理's services and their commands, each command's ports as the buttons that add it. */
+.preview-add-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.preview-add-note { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+.preview-pick { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; max-height: 320px; overflow-y: auto; }
+.preview-pick ul { display: grid; margin: 4px 0 0; padding: 0; list-style: none; }
+.preview-pick-service { color: var(--muted); font-size: 12px; font-weight: 600; }
+.preview-pick-cmd { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; padding: 2px 0 2px 2px; }
+.preview-pick-cmd + .preview-pick-cmd { border-top: 1px solid var(--line-soft); }
+.preview-pick-name { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--ink); font-size: 13.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.preview-pick-ports { flex: none; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.preview-pick-port {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
   padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 14px;
+  border: 1px solid color-mix(in srgb, var(--signal) 45%, var(--line));
+  border-radius: 14px;
+  background: var(--signal-soft);
+  color: var(--signal);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
 }
-.preview-field input:focus { outline: 2px solid var(--signal); outline-offset: 0; border-color: transparent; }
-.preview-add-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.preview-add-actions .quiet-button { min-width: 72px; justify-content: center; }
+.preview-pick-port:hover:not(:disabled) { background: var(--signal); color: var(--signal-ink); }
+.preview-pick-port.is-added { border-color: var(--line); background: none; color: var(--faint); }
+.preview-pick-port.is-added span { font-family: var(--sans); font-weight: 400; font-size: 11.5px; }
+.preview-pick-none { flex: none; color: var(--faint); font-size: 12px; }
+.is-mobile .preview-pick-port { height: 34px; padding: 0 12px; }
 /* 添加服务: centred, a dashed outline that reads as "a new row goes here". */
 .preview-add-open {
   display: flex;
@@ -4021,10 +4274,6 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
   font-weight: 600;
 }
 .preview-add-open:hover:not(:disabled) { border-color: var(--signal); background: var(--signal-soft); }
-/* Phone: bigger touch targets, 16px text so the keyboard does not zoom the page, buttons sharing the row. */
-.is-mobile .preview-field { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-.is-mobile .preview-field input { height: 44px; font-size: 16px; }
-.is-mobile .preview-add-actions .quiet-button { flex: 1; height: 42px; }
 .is-mobile .preview-add-open { height: 44px; }
 
 /* Asking before a file joins the browser list. */
@@ -4048,29 +4297,15 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
 .add-browser-status.is-bad { color: var(--cc-err, var(--amber)); }
 .add-browser-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
-/* Browser menu: 文件 and 服务 as tabs. */
-.preview-tabs { display: flex; gap: 4px; margin: 0 0 8px; padding: 3px; border-radius: 8px; background: var(--page); }
-.preview-tab {
-  flex: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 30px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 600;
-}
-.preview-tab:hover { color: var(--ink); }
-.preview-tab.is-on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(15, 31, 38, 0.12); }
-.preview-tab-count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--rail); color: var(--muted); font-size: 11px; line-height: 18px; }
-.preview-tab.is-on .preview-tab-count { background: var(--signal-soft); color: var(--signal); }
+/* Browser menu: 文件 and 服务 in one list, each group shown only when it holds something. */
+.preview-heading { padding-left: 4px; font-size: 13.5px; font-weight: 600; }
+.preview-group + .preview-group { margin-top: 12px; }
+.preview-group-title { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; padding: 0 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.preview-group-count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--rail); color: var(--muted); font-size: 11px; line-height: 18px; text-align: center; }
+.preview-group + .preview-add-open, .preview-group + .preview-add { margin-top: 10px; }
 
 /* The browser panel opens where the command line does: flush in the top right of the conversation, under the
-   header, as tall as what it holds (never taller than the area). A bar on top: tabs left, close right. */
+   header, as tall as what it holds (never taller than the area). A bar on top: title left, close right. */
 .preview-menu.is-docked {
   position: absolute;
   z-index: 26;
@@ -4097,8 +4332,6 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
   padding: 6px 6px 6px 8px;
   border-bottom: 1px solid var(--line);
 }
-.preview-bar .preview-tabs { flex: none; margin: 0; }
-.preview-bar .preview-tab { flex: none; padding: 0 12px; }
 .preview-close { flex: none; width: 30px; height: 30px; }
 .preview-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px; }
 .preview-menu.is-docked > .preview-error { margin: 0 10px 10px; }
@@ -4106,7 +4339,7 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
 .preview-menu:not(.is-docked) .preview-body { padding: 0; }
 .is-mobile .preview-menu.is-docked { left: 0; width: auto; border-left: 0; border-radius: 0 0 12px 12px; }
 .is-mobile .preview-close { width: 40px; height: 40px; }
-.is-mobile .preview-bar .preview-tab { height: 36px; padding: 0 16px; }
+.is-mobile .preview-heading { font-size: 15px; }
 .preview-menu.is-docked .preview-list { max-height: none; overflow: visible; }
 
 /* Files named in a reply open in the file browser. */
@@ -4707,10 +4940,12 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
 
 .home-cards { display: grid; gap: 10px; margin: 0; padding: 4px 4px 0; list-style: none; }
 .home-card {
+  position: relative;
   width: 100%;
   display: grid;
   gap: 6px;
-  padding: 13px 15px 12px;
+  padding: 13px 15px 12px 18px;
+  overflow: hidden;
   border: 1px solid var(--rail-line, var(--line));
   border-radius: 14px;
   background: var(--surface);
@@ -4723,14 +4958,40 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
 .home-card:active { transform: scale(0.985); }
 .home-card:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
 .home-card.is-current { border-color: var(--signal); box-shadow: inset 0 0 0 1px var(--signal); }
+.home-card:disabled { cursor: progress; }
+/* The state, before any word of it: a rail down the left edge. */
+.home-card::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--line); }
+.home-card.is-live::before { background: var(--signal); }
+.home-card.is-waiting::before { background: color-mix(in srgb, var(--signal) 45%, var(--surface)); }
+.home-card.is-asking::before { background: var(--amber); }
+.home-card.is-failed::before { background: var(--amber); }
+.home-card.is-read { background: color-mix(in srgb, var(--surface) 60%, transparent); }
+.home-card.is-read .home-card-title { color: var(--muted); }
 
 .home-card-top { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; line-height: 1.3; }
 .home-card-tool { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--ink); font-weight: 600; }
 .home-card-tool svg { flex: none; color: var(--muted); }
 .home-card-tool[data-tool="claude"] svg { color: #d97757; }
 .home-card-tool[data-tool="deepseek"] svg { color: #4d6bfe; }
-.home-card-place { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--faint); }
-.home-card-time { flex: none; margin-left: auto; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+.home-card-count {
+  flex: none;
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--rail);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 19px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.home-card.is-live .home-card-count, .home-card.is-waiting .home-card-count { background: var(--signal-soft); color: var(--signal); }
+/* The project leads the title, quieter than it, a dot between the two. */
+.home-card-title .home-card-place { color: var(--muted); font-weight: 500; }
+.home-card-sep { margin: 0 0.35em; color: var(--faint); font-weight: 400; }
+.home-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.home-card-time { flex: none; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .home-card-title {
   display: -webkit-box;
@@ -4744,7 +5005,9 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
   overflow-wrap: anywhere;
 }
 
-.home-card-state { display: inline-flex; align-items: center; gap: 7px; min-height: 20px; font-size: 13px; }
+.home-card-state { display: inline-flex; align-items: center; gap: 7px; min-width: 0; min-height: 20px; font-size: 13px; white-space: nowrap; overflow: hidden; }
+.home-card.is-read .home-card-state { color: var(--faint); }
+.home-card.is-failed .home-card-state { color: var(--amber); font-weight: 600; }
 .home-card.is-live .home-card-state { color: var(--signal); font-weight: 600; }
 .home-card.is-live .home-card-state .busy { height: 13px; }
 .home-card.is-waiting .home-card-state { color: var(--muted); }
@@ -5698,6 +5961,38 @@ button.pref-row:active { background: var(--rail); }
 /* Phone: a plugin's main button at the right end of its top bar (SSH 连接 … 新建任务). */
 .is-mobile .settings-page .settings-subhead > .plugin-head-actions { flex: none; display: flex; align-items: center; gap: 6px; }
 .is-mobile .settings-page .settings-subhead > .plugin-head-actions:empty { display: none; }
+/* 服务管理 on a phone: one bar, the title on top and the service tabs as its second row, a hairline between them. */
+.is-mobile .settings-page .settings-subhead:has(.plugin-head-actions .svc-tabs) { flex-wrap: wrap; row-gap: 0; padding-bottom: 0; }
+/* The slot steps aside so its two parts land in the bar's own rows: the add button beside the title, the tabs under. */
+.is-mobile .settings-page .settings-subhead > .plugin-head-actions:has(.svc-tabs) { display: contents; }
+.is-mobile .settings-page .settings-subhead .plugin-head-actions > .svc-tabs {
+  order: 3;
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 4px -12px 0 -4px !important;
+  padding: 0 8px !important;
+  border-top: 1px solid var(--line-soft);
+  border-bottom: 0;
+}
+.plugin-head-actions .svc-tab { height: 42px !important; }
+.svc-head-add {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--signal) 45%, var(--line));
+  border-radius: 17px;
+  background: var(--signal-soft);
+  color: var(--signal);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.svc-head-add svg { width: 14px; height: 14px; }
+.svc-head-add:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
 .plugin-head-actions .ssh-new-task { height: 34px; padding: 0 12px; border-radius: 17px; font-size: 14px; white-space: nowrap; }
 .plugin-head-actions .ssh-new-task svg { width: 14px; height: 14px; }
 
@@ -5941,5 +6236,13 @@ button.pref-row:active { background: var(--rail); }
 
 /* 工作台 running sessions: one flat list, each row led by its tool icon. */
 .running-list { list-style: none; margin: 2px 0 0; padding: 0; }
+/* The computer's sidebar: the same cards, a step smaller, without the phone's press-in. */
+.home-cards.is-compact { gap: 8px; padding: 2px 0 0; }
+.home-card.is-compact { gap: 4px; padding: 10px 11px 9px 14px; border-radius: 10px; transition: border-color 0.12s ease; }
+.home-card.is-compact:hover:not(:disabled) { border-color: var(--faint); }
+.home-card.is-compact:active { transform: none; }
+.home-card.is-compact .home-card-top { font-size: 12px; gap: 6px; }
+.home-card.is-compact .home-card-title { font-size: 14px; line-height: 1.4; }
+.home-card.is-compact .home-card-state { font-size: 12.5px; gap: 6px; }
+.home-card.is-compact .home-card-time { font-size: 11.5px; }
 /* A little air between the sessions in 工作台, so each one reads as its own row. */
-.running-list > li + li { margin-top: 4px; }

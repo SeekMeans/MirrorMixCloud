@@ -74,6 +74,8 @@ export interface SessionSummary {
   unseen: boolean;
   /** The reply waits on the person: a permission, a plan or a question. */
   asking?: boolean;
+  /** Rounds of conversation started today, shown on the 工作台 card. Absent when there were none. */
+  todayTurns?: number;
   /** Started from this page, so it can be deleted here. */
   deletable?: boolean;
 }

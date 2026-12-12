@@ -1,6 +1,7 @@
-import { execFile, spawn as nodeSpawn } from "node:child_process";
+import { execFile, spawn as nodeSpawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describePorts, describeTrees, readSnapshot, type TreeInfo } from "../tasks/processTree";
@@ -85,6 +86,11 @@ export interface ServiceHost {
   describe(roots: number[]): Promise<Map<number, TreeInfo>>;
   describePorts?(ports: number[]): Promise<Map<number, { pids: number[]; self: boolean }>>;
   handOffRestart(job: ServiceRestartJob): void;
+  /**
+   * When this PC last started (ms since epoch). A run recorded before then cannot still be going, whatever now holds
+   * its PID: Windows hands PIDs out again after a reboot, and stopping that stranger would kill someone else's program.
+   */
+  bootedAt?(): number;
 }
 
 interface RunState {
@@ -100,32 +106,67 @@ interface RunState {
 const runner = fileURLToPath(new URL("./serviceRunner.cjs", import.meta.url));
 const restarter = fileURLToPath(new URL("./serviceRestart.cjs", import.meta.url));
 
+const alivePid = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
 export const windowsServiceHost: ServiceHost = {
+  /**
+   * The runner is started by a short-lived launcher that exits at once, so its parent is gone and it belongs to no
+   * MirrorMixCloud process tree: quitting MirrorMixCloud, `taskkill /T` on it or a `tsx watch` restart leaves the
+   * service running. The launcher reports the runner's PID through a file, not a pipe: a pipe handle would be
+   * inherited by the runner on Windows and keep spawnSync waiting for as long as the service lives.
+   */
   spawn(launch, logFd, exitFile) {
-    const payload = Buffer.from(JSON.stringify({ ...launch, exitFile }), "utf8").toString("base64");
-    const child = nodeSpawn(process.execPath, [runner, payload], {
+    const pidFile = `${exitFile}.pid`;
+    try {
+      unlinkSync(pidFile);
+    } catch {
+      /* none */
+    }
+    const payload = Buffer.from(JSON.stringify({ ...launch, exitFile, pidFile }), "utf8").toString("base64");
+    spawnSync(process.execPath, [runner, "--detach", payload], {
       cwd: launch.cwd,
-      detached: true,
       windowsHide: true,
-      stdio: ["ignore", logFd, logFd],
+      stdio: ["ignore", "ignore", logFd],
+      timeout: 15_000,
     });
-    child.unref();
+    let pid: number | undefined;
+    try {
+      const text = readFileSync(pidFile, "utf8").trim();
+      pid = /^\d+$/.test(text) ? Number(text) : undefined;
+      unlinkSync(pidFile);
+    } catch {
+      pid = undefined;
+    }
     return {
-      pid: child.pid,
+      pid,
+      // Not our child any more, so no exit event: watch the PID and read the code the runner leaves behind.
       onExit(callback) {
-        child.once("exit", (code) => callback(code));
-        child.once("error", () => callback(null));
+        if (!pid) return;
+        const timer = setInterval(() => {
+          if (alivePid(pid!)) return;
+          clearInterval(timer);
+          let code: number | null = null;
+          try {
+            const text = readFileSync(exitFile, "utf8").trim();
+            code = /^-?\d+$/.test(text) ? Number(text) : null;
+          } catch {
+            /* killed before it could write one */
+          }
+          callback(code);
+        }, 1000);
+        timer.unref();
       },
     };
   },
-  alive(pid) {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "EPERM";
-    }
-  },
+  bootedAt: () => Date.now() - os.uptime() * 1000,
+  alive: alivePid,
   killTree(pid) {
     return new Promise((resolve) => {
       execFile("taskkill.exe", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, () => resolve());
@@ -394,7 +435,13 @@ export function createServiceManager(dir: string, host: ServiceHost = windowsSer
     return [...new Set(all.filter((pid) => Number.isInteger(pid) && pid > 0))];
   };
 
-  const anyAlive = (run: RunState): boolean => trackedPids(run).some((pid) => host.alive(pid));
+  /** A minute of slack, because the boot time is worked out from an uptime counter rather than read. */
+  const beforeBoot = (run: RunState): boolean => {
+    const booted = host.bootedAt?.();
+    return booted !== undefined && Date.parse(run.startedAt) < booted - 60_000;
+  };
+
+  const anyAlive = (run: RunState): boolean => !beforeBoot(run) && trackedPids(run).some((pid) => host.alive(pid));
 
   const settle = (cmdId: string): RunState | undefined => {
     const run = runs.get(cmdId);
@@ -440,7 +487,8 @@ export function createServiceManager(dir: string, host: ServiceHost = windowsSer
   };
 
   const stopRun = async (cmdId: string, watchPorts?: number[]) => {
-    const run = runs.get(cmdId);
+    // Settled first, so a run that already ended (or ended with a reboot) never sends taskkill to a reused PID.
+    const run = settle(cmdId);
     if (run && !run.endedAt) {
       runs.set(cmdId, { ...run, stopped: true });
       for (const pid of trackedPids(run)) {

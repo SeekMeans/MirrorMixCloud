@@ -184,67 +184,110 @@ const SessionRow = memo(function SessionRow({
 });
 
 /**
- * 首页 on a phone: one card per session that is replying or has a reply waiting. The tool, its workspace and when it
- * last moved sit on top; the title gets the room; the state line under it is the card's only colour.
+ * 工作台: one card per session that is replying, waiting on the person, or finished and not yet out of the list. The
+ * tool and how many rounds it had today sit on top, the project and title get the room, and the foot says what the
+ * session is doing and since when. The state also colours the card's left edge, so a column of cards reads at a glance before any word does.
+ * `compact` is the computer's sidebar, where the cards are narrower and the type a step smaller.
  */
 const SessionCard = memo(function SessionCard({
   tool,
   session,
   place,
+  folder,
   done,
+  readAt,
   current,
   loading,
+  compact = false,
   onChoose,
 }: {
   tool: ToolId;
   session: SessionSummary;
   place: string;
+  /** The workspace's full path, shown on hover. */
+  folder?: string;
   done: boolean;
+  /** When a read reply was read (ms), for its card to say so. */
+  readAt?: number;
   current: boolean;
   loading: boolean;
+  compact?: boolean;
   onChoose: (id: string) => void;
 }) {
   useLanguage();
   const live = session.working;
+  const failed = session.status === "failed" || session.status === "create_failed";
+  const starting = session.status === "starting";
+  // Finished and already looked at: it stays a few minutes (see useLingering) before leaving the list.
+  // `session.unseen` reflects the native desktop app's unread flag, which viewing in MirrorMixCloud does not clear.
+  const read = !live && !session.asking && !done;
+  const tone = failed ? "is-failed" : session.asking ? "is-asking" : live || starting ? "is-live" : read ? "is-read" : "is-waiting";
+  const since = relativeTime(live || session.asking ? session.updatedAt : sessionTime(session));
+  const title = oneLine(session.title) || tr("新会话", "New conversation");
   return (
     <button
       type="button"
-      className={`home-card${session.asking ? " is-asking" : live ? " is-live" : " is-waiting"}${current ? " is-current" : ""}`}
+      className={`home-card ${tone}${compact ? " is-compact" : ""}${current ? " is-current" : ""}`}
       aria-current={current ? "true" : undefined}
+      title={folder ? `${title}
+${folder}` : title}
+      disabled={starting}
       onClick={() => onChoose(session.id)}
     >
       <span className="home-card-top">
         <span className="home-card-tool" data-tool={tool}>
-          <ToolIcon tool={tool} size={15} />
+          <ToolIcon tool={tool} size={compact ? 14 : 15} />
           {toolName[tool]}
         </span>
-        {place && <span className="home-card-place">{place}</span>}
-        <time className="home-card-time">
-          {relativeTime(live ? session.updatedAt : sessionTime(session))}
-        </time>
+        {session.todayTurns ? (
+          <span className="home-card-count" title={tr("今天在这个会话里对话的次数", "Rounds of conversation in this session today")}>
+            {tr(`今日 ${session.todayTurns} 次`, `${session.todayTurns} today`)}
+          </span>
+        ) : null}
       </span>
       <span className="home-card-title">
-        {oneLine(session.title) || tr("新会话", "New conversation")}
-      </span>
-      <span className="home-card-state">
-        {loading ? (
-          <Spinner />
-        ) : session.asking ? (
+        {place && (
           <>
-            <span className="asking-dot" aria-hidden="true" />
-            {tr("等你确认，点开回答", "Needs you; open to answer")}
-          </>
-        ) : live ? (
-          <>
-            <BusyIcon label={tr("正在回复", "Replying")} />
-            {tr("正在回复", "Replying")}
-          </>
-        ) : (
-          <>
-            <BoltIcon />
-            {done || session.unseen ? tr("回复完了，等你查看", "Replied; waiting for you") : tr("回复完了", "Replied")}
+            <span className="home-card-place">{place}</span>
+            <span className="home-card-sep" aria-hidden="true">·</span>
           </>
         )}
+        {title}
+      </span>
+      <span className="home-card-foot">
+        <span className="home-card-state">
+          {loading ? (
+            <Spinner />
+          ) : failed || starting ? (
+            statusText[session.status]
+          ) : session.asking ? (
+            <>
+              <span className="asking-dot" aria-hidden="true" />
+              {tr("等你确认，点开回答", "Needs you; open to answer")}
+            </>
+          ) : live ? (
+            <>
+              <BusyIcon label={tr("正在回复", "Replying")} />
+              {tr("正在回复", "Replying")}
+            </>
+          ) : read ? (
+            tr("已查看", "Seen")
+          ) : (
+            <>
+              <BoltIcon />
+              {tr("回复完了，等你查看", "Replied; waiting for you")}
+            </>
+          )}
+        </span>
+        <time className="home-card-time" dateTime={live || session.asking ? session.updatedAt : sessionTime(session)}>
+          {live
+            ? tr(`${since}有动静`, `active ${since}`)
+            : session.asking
+              ? tr(`${since}开始等`, `waiting since ${since}`)
+              : read && readAt
+                ? tr(`${relativeTime(new Date(readAt).toISOString())}看过`, `read ${relativeTime(new Date(readAt).toISOString())}`)
+                : since}
+        </time>
       </span>
     </button>
   );
@@ -283,6 +326,8 @@ export interface SidebarProps {
   finished: Set<string>;
   /** Replies already read, kept listed in 工作台 for a few minutes after the person left them (see useLingering). */
   lingering?: Set<string>;
+  /** When each of `lingering` was read (ms), shown on its card. */
+  readAt?: ReadonlyMap<string, number>;
   offline: boolean;
   selectedId: string | null;
   /** The tool of the open session, so the running list marks the right row. */
@@ -484,6 +529,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
               session={session}
               place={place}
               done={done}
+              readAt={props.readAt?.get(`${item}:${session.id}`)}
               current={item === props.selectedTool && session.id === selectedId}
               loading={item === props.selectedTool && session.id === loadingId}
               onChoose={(id) => props.onChooseIn(item, id)}
@@ -494,12 +540,12 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
   );
 
   /**
-   * The running sessions as one flat list, whichever tool each is in: the tool's icon before the title says which.
+   * The running sessions as one flat column of cards, whichever tool each is in: each card names its tool.
    * Waiting on the person first, then what is replying, then the most recent.
    */
   const runningList = (rows: Array<{ tool: ToolId; session: SessionSummary; place: string; done: boolean }>, key: string) =>
     rows.length ? (
-      <ul className="running-list" key={key}>
+      <ul className="running-list home-cards is-compact" key={key}>
         {[...rows]
           .sort((a, b) =>
             Boolean(a.session.asking) !== Boolean(b.session.asking)
@@ -516,11 +562,13 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
           )
           .map(({ tool: item, session, place, done }) => (
             <li key={`${item}:${session.id}`}>
-              <SessionRow
+              <SessionCard
+                compact
+                tool={item}
                 session={session}
-                toolMark={item}
                 place={place}
                 done={done}
+                readAt={props.readAt?.get(`${item}:${session.id}`)}
                 current={item === props.selectedTool && session.id === selectedId}
                 loading={item === props.selectedTool && session.id === loadingId}
                 onChoose={(id) => props.onChooseIn(item, id)}

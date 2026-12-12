@@ -6,7 +6,8 @@ import { PreviewButton } from "./PreviewButton";
 import { tr } from "./i18n";
 /**
  * The session's tools (command line, files, browser preview), floating at the right edge of the conversation.
- * Folded into one round button by default; pressing it unfolds the three upward.
+ * On a phone it folds into one round button, pressing it unfolds the three upward; on a computer there is room, so
+ * the three stay out as a floating column at the right edge with no button to fold them.
  */
 export function ActionDock({
   tool,
@@ -16,6 +17,7 @@ export function ActionDock({
   filesOpen,
   onCmd,
   onFiles,
+  mobile = false,
 }: {
   tool: ToolId;
   id: string;
@@ -25,12 +27,16 @@ export function ActionDock({
   /** Absent for a user of 用户管理: the command line is the PC owner's alone. */
   onCmd?: () => void;
   onFiles: () => void;
+  /** Phone layout: fold the tools behind one button. */
+  mobile?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [folded, setOpen] = useState(false);
+  const pinned = !mobile;
+  const open = pinned || folded;
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!folded || pinned) return;
     const onPointer = (event: PointerEvent) => {
       const target = event.target as Element | null;
       // A tool's panel opens elsewhere on the page (the browser panel, under the header); using it is not leaving.
@@ -46,7 +52,7 @@ export function ActionDock({
       window.removeEventListener("pointerdown", onPointer);
       window.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [folded, pinned]);
 
   // Another session starts folded.
   useEffect(() => setOpen(false), [tool, id]);
@@ -55,7 +61,7 @@ export function ActionDock({
   const anyOpen = cmdOpen || filesOpen;
 
   return (
-    <div className={open ? "dock is-open" : "dock"} ref={box}>
+    <div className={pinned ? "dock is-pinned" : open ? "dock is-open" : "dock"} ref={box}>
       {open && (
         <div className="dock-items" role="group" aria-label={tr("会话工具", "Conversation tools")}>
           {onCmd && <button
@@ -87,7 +93,7 @@ export function ActionDock({
           )}
         </div>
       )}
-      <button
+      {!pinned && <button
         type="button"
         className="dock-toggle"
         aria-expanded={open}
@@ -106,7 +112,7 @@ export function ActionDock({
           </svg>
         )}
         {!open && anyOpen && <span className="dock-dot" aria-hidden="true" />}
-      </button>
+      </button>}
     </div>
   );
 }

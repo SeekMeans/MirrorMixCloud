@@ -94,10 +94,10 @@ export const PLUGINS: PluginInfo[] = [
       return tr("服务管理", "Service manager");
     },
     get lead() {
-      return tr("按服务分组管理多个异步后台启动命令（支持命令行和脚本），可指定目录、查看端口与状态，并一键启停或重启。", "Manage background startup commands (CLI or script) grouped by service with custom directories, live ports, status, and start/stop/restart controls.");
+      return tr("一键启停常驻的服务（如 npm run dev），看它们的状态、端口和运行时长。服务独立运行，退出 MirrorMixCloud 也不会停。", "Start and stop the programs you keep running (like npm run dev) and see their state, ports and uptime. They run on their own and keep running after MirrorMixCloud quits.");
     },
     Icon: ServicesIcon,
-    render: () => <ServiceManager />,
+    render: (context) => <ServiceManager headerSlot={context.mobile ? context.headerSlot : null} />,
   },
   {
     id: "schedules",
