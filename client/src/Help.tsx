@@ -104,6 +104,10 @@ function HelpZh() {
             Claude 或 Codex 第一次在一个文件夹里以命令行运行时，会先问<strong>是否信任这个文件夹</strong>。页面上会出现提示，点“信任并继续”即可，以后不会再问。
           </li>
           <li>Codex 的新会话发出第一条消息后才有正式的编号，页面会自动跟过去，不用管。</li>
+          <li>
+            Antigravity 的会话分两种。在这里点“+”新建的，走 <code>agy</code> 命令行，电脑<strong>锁屏时也能发</strong>。在 Antigravity
+            桌面端里建的，<code>agy</code> 续不上，只能往桌面端窗口里输入，所以电脑锁屏时发不出去，解锁后才能发。要在手机上接着聊的对话，请在这里新建。
+          </li>
         </ul>
       </Topic>
 

@@ -84,6 +84,12 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
             The first time Claude or Codex runs from the command line in a folder, it asks <strong>whether to trust the folder</strong>. Click Trust and continue on the page; it will not ask again.
           </li>
           <li>A new Codex conversation gets its real ID after the first message; the page follows it by itself.</li>
+          <li>
+            Antigravity conversations come in two kinds. One made here with + runs through the <code>agy</code> command line and
+            <strong> can send while the computer is locked</strong>. One made in the Antigravity desktop app cannot be continued by{" "}
+            <code>agy</code>, so it is typed into the desktop window instead, which cannot happen while the computer is locked: unlock it
+            first. Start conversations you want to continue from your phone here.
+          </li>
         </ul>
       </Topic>
 
