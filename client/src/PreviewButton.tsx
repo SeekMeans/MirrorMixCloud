@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, type HtmlFile, type ListeningPort, type PreviewPickView, type PreviewRequest, type ToolId } from "./api";
+import { api, type HtmlFile, type ListeningPort, type ManagedService, type PreviewPickView, type PreviewRequest, type ToolId } from "./api";
 import { CloseIcon, GlobeIcon, PlusIcon, Spinner, TrashIcon } from "./icons";
 import { isMember } from "./role";
 
@@ -35,8 +35,9 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
   const [loadFailed, setLoadFailed] = useState(false);
   const [running, setRunning] = useState<ListeningPort[] | null>(null);
   const [adding, setAdding] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newPort, setNewPort] = useState("");
+  /** 服务管理's services, read when the person starts adding one; null while loading, [] when there are none. */
+  const [managed, setManaged] = useState<ManagedService[] | null>(null);
+  const [managedFailed, setManagedFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [fallback, setFallback] = useState<string | null>(null);
@@ -141,26 +142,21 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
     }
   };
 
-  const addService = async (event: FormEvent) => {
-    event.preventDefault();
-    const name = newName.trim();
-    const text = newPort.trim();
-    const port = Number(text);
-    if (!name) {
-      setError(tr("请给服务起个名字，比如“前端页面”。", "Give the service a name, such as \"Front end\"."));
-      return;
-    }
-    if (!/^\d{4,5}$/.test(text) || port < 1024 || port > 65535) {
-      setError(tr("端口要在 1024 到 65535 之间，比如 5173。", "The port must be between 1024 and 65535, such as 5173."));
-      return;
-    }
+  /** The services and commands of 服务管理 are the choices: a preview is a command's port, not a number typed in. */
+  const openPicker = () => {
+    setAdding(true);
+    setError("");
+    setManaged(null);
+    setManagedFailed(false);
+    api.managedServices()
+      .then((result) => setManaged(result.services))
+      .catch(() => setManagedFailed(true));
+  };
+
+  const addPort = async (name: string, port: number) => {
     // The same port again takes the new name.
     const ports = [...pickedPorts.filter((item) => item.port !== port), { port, name }].sort((a, b) => a.port - b.port);
-    if (await save(pickedFiles, ports)) {
-      setAdding(false);
-      setNewName("");
-      setNewPort("");
-    }
+    if (await save(pickedFiles, ports)) setAdding(false);
   };
 
   const live = new Set((running ?? []).map((item) => item.port));
@@ -298,35 +294,70 @@ export function PreviewButton({ tool, id }: { tool: ToolId; id: string }) {
                 </section>
               )}
               {canPreviewServices && (adding ? (
-                <form className="preview-add" onSubmit={(event) => void addService(event)}>
-                  <strong className="preview-add-title">{tr("添加服务", "Add service")}</strong>
-                  <label className="preview-field">
-                    <span>{tr("名字", "Name")}</span>
-                    <input placeholder={tr("比如 前端页面", "e.g. Front end")} maxLength={80} value={newName} autoFocus enterKeyHint="next" onChange={(event) => setNewName(event.target.value)} />
-                  </label>
-                  <label className="preview-field">
-                    <span>{tr("端口", "Port")}</span>
-                    <input
-                      placeholder={tr("比如 5173", "e.g. 5173")}
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={5}
-                      enterKeyHint="done"
-                      value={newPort}
-                      onChange={(event) => setNewPort(event.target.value.replace(/\D/g, ""))}
-                    />
-                  </label>
-                  <div className="preview-add-actions">
-                    <button type="button" className="quiet-button" disabled={saving} onClick={() => { setAdding(false); setError(""); }}>
+                <div className="preview-add">
+                  <div className="preview-add-head">
+                    <strong className="preview-add-title">{tr("从服务管理里选", "Choose from Service manager")}</strong>
+                    <button type="button" className="link-button" disabled={saving} onClick={() => { setAdding(false); setError(""); }}>
                       {tr("取消", "Cancel")}
                     </button>
-                    <button type="submit" className="quiet-button is-primary" disabled={saving || !newName.trim() || !newPort.trim()}>
-                      {saving ? tr("保存中…", "Saving…") : tr("保存", "Save")}
-                    </button>
                   </div>
-                </form>
+                  {managedFailed ? (
+                    <p className="preview-add-note">{tr("没有读到服务管理里的服务。确认 MirrorMixCloud 还在运行。", "Could not read the services in Service manager. Check that MirrorMixCloud is still running.")}</p>
+                  ) : managed === null ? (
+                    <Spinner />
+                  ) : managed.every((service) => service.commands.length === 0) ? (
+                    <p className="preview-add-note">{tr("服务管理里还没有命令。先在插件“服务管理”里添加服务和启动命令，再回来选。", "Service manager has no commands yet. Add a service and its start command in the Service manager plugin first.")}</p>
+                  ) : (
+                    <ul className="preview-pick">
+                      {managed.filter((service) => service.commands.length > 0).map((service) => (
+                        <li key={service.id}>
+                          <span className="preview-pick-service">{service.name}</span>
+                          <ul>
+                            {service.commands.map((cmd) => {
+                              // The ports it is set to listen on, and any it is listening on right now.
+                              const ports = [...new Set([...(cmd.watchPorts ?? []), ...(cmd.status === "running" ? cmd.ports ?? [] : [])])].sort((a, b) => a - b);
+                              const name = `${service.name} ${cmd.name}`;
+                              return (
+                                <li key={cmd.id} className="preview-pick-cmd">
+                                  <span className="preview-pick-name">
+                                    <span className={cmd.status === "running" ? "preview-dot is-on" : "preview-dot"} aria-hidden="true" />
+                                    {cmd.name}
+                                  </span>
+                                  {ports.length ? (
+                                    <span className="preview-pick-ports">
+                                      {ports.map((port) => {
+                                        const added = pickedPorts.some((item) => item.port === port);
+                                        return (
+                                          <button
+                                            key={port}
+                                            type="button"
+                                            className={added ? "preview-pick-port is-added" : "preview-pick-port"}
+                                            disabled={saving || added}
+                                            title={added ? tr("已经在列表里", "Already in the list") : tr(`添加 ${name}（localhost:${port}）`, `Add ${name} (localhost:${port})`)}
+                                            onClick={() => void addPort(name, port)}
+                                          >
+                                            :{port}
+                                            {added && <span>{tr("已添加", "added")}</span>}
+                                          </button>
+                                        );
+                                      })}
+                                    </span>
+                                  ) : (
+                                    <span className="preview-pick-none" title={tr("在服务管理里给这个命令填上监听端口，或先启动它", "Give this command a listening port in Service manager, or start it")}>
+                                      {tr("没有端口", "No port")}
+                                    </span>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               ) : (
-                <button type="button" className="preview-add-open" disabled={busy} onClick={() => { setAdding(true); setError(""); }}>
+                <button type="button" className="preview-add-open" disabled={busy} onClick={openPicker}>
                   <PlusIcon />
                   {tr("添加服务", "Add service")}
                 </button>

@@ -1,12 +1,12 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { COMMON_COMMANDS, LineTracker, readHistory, rememberCommand, scriptCommands, suggest, type Suggestion } from "./cmdSuggest";
 import { api, liveUrl, type ShortcutLibrary, type TerminalInfo, type TerminalList, type TerminalProject, type ToolId } from "./api";
 import { workspaceTerminalKey } from "../../src/shared/terminalScope";
 import { ChevronIcon, CloseIcon, PlusIcon } from "./icons";
 import { ShortcutMenu } from "./ShortcutMenu";
-import { ServiceMenu } from "./ServiceMenu";
 import type { RunRequest } from "./runCommand";
 
 import { tr } from "./i18n";
@@ -54,6 +54,8 @@ function TermScreen({
   windowsPty,
   onSocket,
   onGone,
+  onTyped,
+  onKey,
 }: {
   tool: ToolId;
   id: string;
@@ -64,12 +66,20 @@ function TermScreen({
   windowsPty?: TerminalProject["windowsPty"];
   onSocket: (socket: WebSocket | null, ready: boolean) => void;
   onGone: () => void;
+  /** Everything typed on the screen, as sent to cmd.exe, so the panel can follow the current line. */
+  onTyped?: (data: string) => void;
+  /** Sees each key first; returning true keeps it from the command line (it was used for a suggestion). */
+  onKey?: (event: KeyboardEvent) => boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const goneRef = useRef(onGone);
   goneRef.current = onGone;
   const socketRef = useRef(onSocket);
   socketRef.current = onSocket;
+  const typedRef = useRef(onTyped);
+  typedRef.current = onTyped;
+  const keyRef = useRef(onKey);
+  keyRef.current = onKey;
 
   useEffect(() => {
     const element = host.current;
@@ -153,8 +163,11 @@ function TermScreen({
       sendSize();
       term.refresh(0, term.rows - 1);
     }, 260);
+    term.attachCustomKeyEventHandler((event) => !(event.type === "keydown" && keyRef.current?.(event)));
     const typed = term.onData((data) => {
-      if (socket?.readyState === WebSocket.OPEN) socket.send(data);
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      socket.send(data);
+      typedRef.current?.(data);
     });
     const observer = new ResizeObserver(resize);
     observer.observe(element);
@@ -172,6 +185,27 @@ function TermScreen({
   }, [tool, id, tid, mode, mobile, windowsPty?.backend, windowsPty?.buildNumber]);
 
   return <div className="cmd-screen" ref={host} />;
+}
+
+const SOURCE_LABEL = (): Record<Suggestion["source"], string> => ({
+  history: tr("执行过", "Run before"),
+  script: tr("项目脚本", "Project script"),
+  shortcut: tr("快捷命令", "Shortcut"),
+  common: tr("常用", "Common"),
+});
+
+/** A suggestion with the part already typed set apart from what it would add. */
+function SuggestText({ command, typed }: { command: string; typed: string }) {
+  const text = typed.trimStart();
+  const at = text ? command.toLowerCase().indexOf(text.toLowerCase()) : -1;
+  if (at < 0) return <span className="cmd-suggest-text">{command}</span>;
+  return (
+    <span className="cmd-suggest-text">
+      {command.slice(0, at)}
+      <mark>{command.slice(at, at + text.length)}</mark>
+      {command.slice(at + text.length)}
+    </span>
+  );
 }
 
 /** Project command lines. The AI process's own terminal (mode=terminal) remains session-bound. */
@@ -207,12 +241,17 @@ export function CmdBox({
   const [starting, setStarting] = useState(false);
   const [line, setLine] = useState("");
   const [size, setSize] = useState<PanelSize>(readSize);
-  /** Which header menu is open: the shortcut list or the project's services. */
+  /** Whether the shortcut list in the header is open. */
   const [open, setOpen] = useState(false);
-  const [servicesOpen, setServicesOpen] = useState(false);
   const [chosen, setChosen] = useState<string | null>(null);
   const [project, setProject] = useState<TerminalProject | null>(null);
   const [closingTid, setClosingTid] = useState<string | null>(null);
+  // Suggestions: this folder's history, the project's scripts, and on a computer the line being typed on screen.
+  const [history, setHistory] = useState<string[]>(() => readHistory(cwd));
+  const [scripts, setScripts] = useState<string[]>([]);
+  const [typed, setTyped] = useState({ line: "", lost: false });
+  const [lineFocused, setLineFocused] = useState(false);
+  const tracker = useRef(new LineTracker());
   // The shortcut list is read again each time the panel opens, so edits made elsewhere show without a refresh.
   const [shortcuts, setShortcuts] = useState<ShortcutLibrary | null>(null);
   useEffect(() => {
@@ -335,29 +374,18 @@ export function CmdBox({
 
   useEffect(() => {
     setOpen(false);
-    setServicesOpen(false);
     setChosen(null);
   }, [cwd]);
 
-  /** A service was started: its tab may be new, so take the list the server sent and show that tab. */
-  const adopt = useCallback((result: TerminalList, focus?: string) => {
-    if (contextRef.current !== context) return;
-    readSequence.current += 1;
-    applyList(result, focus);
-    if (focus) setServicesOpen(false);
-  }, [context, applyList]);
-
   useEffect(() => {
-    if (!open && !servicesOpen) return;
+    if (!open) return;
     const onPointer = (event: PointerEvent) => {
       if (keysRef.current?.contains(event.target as Node)) return;
       setOpen(false);
-      setServicesOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       setOpen(false);
-      setServicesOpen(false);
     };
     window.addEventListener("pointerdown", onPointer);
     window.addEventListener("keydown", onKey);
@@ -365,7 +393,7 @@ export function CmdBox({
       window.removeEventListener("pointerdown", onPointer);
       window.removeEventListener("keydown", onKey);
     };
-  }, [open, servicesOpen]);
+  }, [open]);
 
   const sendRaw = (data: string) => {
     const socket = socketRef.current;
@@ -376,6 +404,9 @@ export function CmdBox({
 
   const run = (command: string) => {
     if (!sendRaw(`${command}\r`)) return false;
+    if (mode === "cmd") setHistory(rememberCommand(cwd, command));
+    tracker.current.reset();
+    setTyped({ line: "", lost: false });
     if (mobile) lineRef.current?.focus();
     else panel.current?.querySelector<HTMLElement>(".xterm-helper-textarea")?.focus();
     return true;
@@ -396,8 +427,78 @@ export function CmdBox({
   const submitLine = (event: FormEvent) => {
     event.preventDefault();
     if (!sendRaw(`${line}\r`)) return;
+    if (mode === "cmd") setHistory(rememberCommand(cwd, line));
     setLine("");
   };
+
+  useEffect(() => {
+    setHistory(readHistory(cwd));
+    tracker.current.reset();
+    setTyped({ line: "", lost: false });
+  }, [cwd]);
+
+  // The project's package.json scripts, read once per session folder; a folder without one simply offers none.
+  useEffect(() => {
+    if (mode !== "cmd") return;
+    let stale = false;
+    setScripts([]);
+    fetch(api.fileUrl(tool, id, "package.json"))
+      .then((response) => (response.ok ? response.text() : ""))
+      .then((text) => !stale && setScripts(scriptCommands(text)))
+      .catch(() => undefined);
+    return () => {
+      stale = true;
+    };
+  }, [tool, id, mode]);
+
+  const shortcutLines = useMemo(
+    () => (shortcuts?.commands ?? []).map((item) => item.command).filter((command) => !command.includes("{{") && !/[\r\n]/.test(command)),
+    [shortcuts],
+  );
+  const sources = { history, scripts, shortcuts: shortcutLines, common: COMMON_COMMANDS };
+  // A phone suggests for its input line while it is focused; a computer for the line it watched being typed.
+  const suggestions: Suggestion[] =
+    mode !== "cmd" || !ready
+      ? []
+      : mobile
+        ? lineFocused ? suggest(line, sources) : []
+        : typed.lost ? [] : suggest(typed.line, sources);
+
+  /** The screen sent keys to cmd.exe: follow the line, and keep what was entered for next time. */
+  const onTyped = (data: string) => {
+    const ran = tracker.current.feed(data);
+    if (ran && ran.trim()) setHistory(rememberCommand(cwd, ran));
+    setTyped({ line: tracker.current.line, lost: tracker.current.lost });
+  };
+
+  /** Puts a suggestion on the computer's command line: the missing end when it continues the line, else a new line. */
+  const accept = (command: string) => {
+    const current = tracker.current.line;
+    const rest = command.startsWith(current) ? command.slice(current.length) : null;
+    // Esc clears what cmd.exe holds on its line before the whole suggestion is typed in.
+    if (!sendRaw(rest ?? `\u001b${command}`)) return;
+    if (rest === null) tracker.current.reset();
+    tracker.current.feed(rest ?? command);
+    setTyped({ line: tracker.current.line, lost: tracker.current.lost });
+    panel.current?.querySelector<HTMLElement>(".xterm-helper-textarea")?.focus();
+  };
+  const roomBelow = () => {
+    const box = panel.current?.getBoundingClientRect();
+    const area = panel.current?.parentElement?.getBoundingClientRect();
+    return !box || !area || area.bottom - box.bottom > 56;
+  };
+  const acceptRef = useRef(accept);
+  acceptRef.current = accept;
+  const firstRef = useRef<string | null>(null);
+  firstRef.current = suggestions[0]?.command ?? null;
+  /** → at the end of a line takes the first suggestion, as a shell's own suggestions do. */
+  const onKey = useCallback((event: KeyboardEvent) => {
+    if (event.key !== "ArrowRight" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+    const first = firstRef.current;
+    if (!first) return false;
+    acceptRef.current(first);
+    return true;
+  }, []);
 
   const drag = (axis: "x" | "y" | "both") => (event: ReactPointerEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -479,20 +580,9 @@ export function CmdBox({
           className={open ? "cmd-pick is-open" : "cmd-pick"}
           aria-expanded={open}
           aria-controls={open ? "global-shortcut-menu" : undefined}
-          onClick={() => { setServicesOpen(false); setOpen((value) => !value); }}
+          onClick={() => setOpen((value) => !value)}
         >
           <span>{chosen ?? tr("快捷命令", "Shortcuts")}</span>
-          <span className="cmd-chevron"><ChevronIcon /></span>
-        </button>
-        <button
-          type="button"
-          className={servicesOpen ? "cmd-pick is-open" : "cmd-pick"}
-          aria-expanded={servicesOpen}
-          aria-controls={servicesOpen ? "project-service-menu" : undefined}
-          title={tr("一键启动、重启项目的前端和后端", "Start or restart the project's front and back end in one click")}
-          onClick={() => { setOpen(false); setServicesOpen((value) => !value); }}
-        >
-          <span>{tr("启动服务", "Services")}</span>
           <span className="cmd-chevron"><ChevronIcon /></span>
         </button>
           </>
@@ -509,9 +599,6 @@ export function CmdBox({
         {open && mode === "cmd" && (
           <ShortcutMenu key={`${tool}:${id}:${active}`} cwd={cwd} ready={ready} initial={shortcuts} onRun={run} onChoose={name => { setChosen(name); setOpen(false); }} />
         )}
-        {servicesOpen && mode === "cmd" && (
-          <ServiceMenu key={`${tool}:${id}`} tool={tool} id={id} onTerminals={adopt} onShow={tid => { choose(tid); setServicesOpen(false); }} />
-        )}
       </div>
       {closingTid && mode === "cmd" && <div className="cmd-close-confirm" role="alert">
         <p>{tr(`关闭项目终端 ${terminals?.find(item => item.tid === closingTid)?.label ?? ""}？会停止其中的程序，并影响此项目其他会话。`, `Close project terminal ${terminals?.find(item => item.tid === closingTid)?.label ?? ""}? It stops the programs in it and affects this project's other conversations.`)}</p>
@@ -524,7 +611,43 @@ export function CmdBox({
         <TermScreen key="terminal" tool={tool} id={id} tid="" mode="terminal" mobile={mobile} onSocket={scopedSocket} onGone={() => {}} />
       )}
       {mode === "cmd" && active && (
-        <TermScreen key={active} tool={tool} id={id} tid={active} mobile={mobile} windowsPty={project?.windowsPty} onSocket={scopedSocket} onGone={() => void load()} />
+        <TermScreen
+          key={active}
+          tool={tool}
+          id={id}
+          tid={active}
+          mobile={mobile}
+          windowsPty={project?.windowsPty}
+          onSocket={scopedSocket}
+          onGone={() => void load()}
+          onTyped={mobile ? undefined : onTyped}
+          onKey={mobile ? undefined : onKey}
+        />
+      )}
+      {!mobile && suggestions.length > 0 && (
+        <div
+          // Under the panel when the conversation leaves room for it, so it never covers the line being typed;
+          // tucked inside the panel's foot when the panel reaches the bottom.
+          className={roomBelow() ? "cmd-suggest" : "cmd-suggest is-inside"}
+          role="listbox"
+          aria-label={tr("联想的命令", "Suggested commands")}
+        >
+          <span className="cmd-suggest-hint">{tr("→ 补全", "→ completes")}</span>
+          {suggestions.map((item, index) => (
+            <button
+              type="button"
+              role="option"
+              aria-selected={index === 0}
+              key={item.command}
+              className={index === 0 ? "cmd-suggest-item is-first" : "cmd-suggest-item"}
+              title={SOURCE_LABEL()[item.source]}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => accept(item.command)}
+            >
+              <SuggestText command={item.command} typed={typed.line} />
+            </button>
+          ))}
+        </div>
       )}
       {mobile && (mode === "terminal" || (active && !problem)) && (
         <div className="cmd-line">
@@ -535,6 +658,28 @@ export function CmdBox({
               </button>
             ))}
           </div>
+          {suggestions.length > 0 && (
+            <ul className="cmd-line-suggest" role="listbox" aria-label={tr("联想的命令", "Suggested commands")}>
+              {suggestions.map((item) => (
+                <li key={item.command}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={false}
+                    // Keeps the keyboard up: the tap fills the line without taking focus from it.
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setLine(item.command);
+                      lineRef.current?.focus();
+                    }}
+                  >
+                    <SuggestText command={item.command} typed={line} />
+                    <span className="cmd-suggest-source">{SOURCE_LABEL()[item.source]}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           <form onSubmit={submitLine}>
             <input
               ref={lineRef}
@@ -547,6 +692,8 @@ export function CmdBox({
               autoComplete="off"
               spellCheck={false}
               onChange={(event) => setLine(event.target.value)}
+              onFocus={() => setLineFocused(true)}
+              onBlur={() => setLineFocused(false)}
             />
             <button type="submit" disabled={!ready}>
               {tr("执行", "Run")}
