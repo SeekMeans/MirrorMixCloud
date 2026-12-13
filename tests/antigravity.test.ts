@@ -449,6 +449,85 @@ console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", respo
     }
   });
 
+  it("continues a desktop-app conversation with agy in the app's data folder when the window cannot take it", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aimiss-agy-locked-"));
+    const ws = path.join(root, "proj");
+    mkdirSync(ws, { recursive: true });
+    const uri = `file:///${ws.replace(/\\/g, "/").replace(/^([a-zA-Z]):/, "$1%3A")}`;
+    createSummaryDb(root, [
+      {
+        conversation_id: "desk-2",
+        title: "MMC",
+        last_modified_time: "2026-12-07 06:45:00.000+00:00",
+        workspace_uris: JSON.stringify([uri]),
+        status: "CASCADE_RUN_STATUS_IDLE",
+        app_data_dir: "antigravity",
+      },
+    ]);
+    writeTranscript(root, "desk-2", [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-07T06:44:00Z", content: "<USER_REQUEST>\nhi\n</USER_REQUEST>" },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-07T06:45:00Z", content: "hello" },
+    ]);
+
+    let locked = true;
+    let desktopOpen = true;
+    let windowError: Error | null = null;
+    const typed: string[] = [];
+    const runs: Array<{ text: string; sessionId?: string; appDataDir?: string }> = [];
+    const supervisor = createSupervisor({
+      bins: { claudeExe: "", nodeExe: process.execPath, codexJs: "" },
+      roots: { claudeProjectsDir: path.join(root, "c"), codexSessionsDir: path.join(root, "x"), claudeDataDir: "", antigravityDirs: [root] },
+      listProcesses: () => [],
+      cursorStartWaitMs: 20,
+      spawn: () => {
+        throw new Error("should not spawn pty");
+      },
+      workstationLocked: () => locked,
+      antigravityDesktopOpen: () => desktopOpen,
+      submitAntigravityDesktop: async (_title, text) => {
+        if (windowError) throw windowError;
+        typed.push(text);
+      },
+      startAntigravity: (_cwd, text, sessionId, onExit, appDataDir) => {
+        runs.push({ text, sessionId, appDataDir });
+        setTimeout(() => onExit({ code: 0 }), 5);
+        return { session: Promise.resolve(sessionId ?? "x"), kill: () => {} };
+      },
+    });
+
+    try {
+      supervisor.open("antigravity", "desk-2");
+      // Screen locked: straight to agy, the window is not tried.
+      await supervisor.send("antigravity", "desk-2", "锁屏时发送");
+      expect(typed).toEqual([]);
+      expect(runs).toEqual([{ text: "锁屏时发送", sessionId: "desk-2", appDataDir: "antigravity" }]);
+
+      // Unlocked: the window again; when it turns out it cannot be typed into, the same words go through agy.
+      locked = false;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await supervisor.send("antigravity", "desk-2", "窗口发送");
+      expect(typed).toEqual(["窗口发送"]);
+      windowError = new Error("locked");
+      await supervisor.send("antigravity", "desk-2", "窗口失败");
+      expect(runs.at(-1)).toEqual({ text: "窗口失败", sessionId: "desk-2", appDataDir: "antigravity" });
+      // Typed but not submitted reached the window: not sent a second time.
+      windowError = new Error("unsent");
+      await expect(supervisor.send("antigravity", "desk-2", "没提交")).rejects.toMatchObject({ code: "antigravity_desktop_unsent" });
+      expect(runs).toHaveLength(2);
+
+      // The app closed: still writable, through agy.
+      windowError = null;
+      desktopOpen = false;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const view = supervisor.getSession("antigravity", "desk-2");
+      expect(view.readOnlyReason).toBeUndefined();
+      await supervisor.send("antigravity", "desk-2", "应用已关");
+      expect(runs.at(-1)).toEqual({ text: "应用已关", sessionId: "desk-2", appDataDir: "antigravity" });
+    } finally {
+      supervisor.dispose();
+    }
+  });
+
   it("parses agy usage --json into 5-hour and weekly quotas", () => {
     const now = Date.parse("2026-12-07T11:00:00Z");
     const sample = JSON.stringify({

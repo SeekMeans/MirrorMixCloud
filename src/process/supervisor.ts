@@ -250,6 +250,13 @@ export interface SupervisorOptions {
   madeHere?: import("../settings/hiddenSessions").HiddenSessions;
   /** Names given to sessions when they were created on the page; shown in place of the tool's own title. */
   names?: import("../settings/sessionNames").SessionNames;
+  /**
+   * The model picked on the page for a session of a tool that has no terminal to type `/model` into. Antigravity's
+   * CLI takes the model per run, so the choice is kept here and passed again on every reply.
+   */
+  sessionModels?: import("../settings/sessionModels").SessionModels;
+  /** The models `agy` offers this account (`agy models`), for the 切换模型 menu. */
+  antigravityModels?: () => Promise<ModelChoice[]>;
   /** Moves a deleted session's files somewhere they can still be restored from. */
   trash?: (paths: string[]) => Promise<void>;
   /** Clicks Stop in the Claude or Codex window for the session titled so. Throws "idle" when nothing runs there. */
@@ -302,6 +309,8 @@ export interface SupervisorOptions {
     text: string,
     sessionId: string | undefined,
     onExit: (result: AntigravityRunResult) => void,
+    /** `antigravity`: continue a conversation of the desktop app, in the app's own data folder. */
+    appDataDir?: string,
   ) => AntigravityRun;
   /** Whether the Antigravity CLI (`agy`) is currently available on this computer. */
   antigravityReady?: () => boolean;
@@ -775,7 +784,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     // An Antigravity session made in its desktop app lives in ~/.gemini/antigravity: sent through the desktop window while open.
     const agyDesktopAvailable = Boolean(options.submitAntigravityDesktop) && (options.antigravityDesktopOpen ? options.antigravityDesktopOpen() : true);
     const dshAppOnly = runtime.tool === "deepseek" && Boolean(stored?.agentPreset) && !options.deepseekApp?.available();
-    const agyAppOnly = runtime.tool === "antigravity" && Boolean(stored?.antigravityAppOnly) && !agyDesktopAvailable;
+    const agyAppOnly = runtime.tool === "antigravity" && Boolean(stored?.antigravityAppOnly) && !agyDesktopAvailable && !options.startAntigravity;
     const appOnly = dshAppOnly || agyAppOnly;
     const sendEnabled = runtime.status === "running" && screenReady && !runtime.binding && !appOnly &&
       !runtime.codexSending && !runtime.codexStartupPrompt;
@@ -1613,7 +1622,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         throw new ApiError(502, "deepseek_failed");
       }
     };
-    const startAntigravityReply = async (target: Runtime, reply: string) => {
+    const startAntigravityReply = async (target: Runtime, reply: string, appDataDir?: string) => {
       if (!options.startAntigravity) throw new ApiError(500, "failed");
       target.stop?.();
       target.takenOver = true;
@@ -1633,7 +1642,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           console.warn(`[antigravity] reply failed (${result.errorCode || result.code}): ${(result.error ?? "").slice(-400)}`);
         }
         emit("antigravity", standIn ?? target.id);
-      });
+      }, appDataDir);
       target.stop = run.kill;
       run.started?.then(() => {
         clearTimeout(wait);
@@ -1667,18 +1676,37 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       }
       const stored = runtime.filePath ? readSession("antigravity", runtime.filePath, undefined, runtime.cwd) : null;
       if (stored?.antigravityAppOnly) {
-        if (!options.submitAntigravityDesktop) {
-          throw new ApiError(409, "antigravity_app_session");
+        // The app's window is the way in while it can be used, so the reply shows there as it is written. With the
+        // screen locked (no window can be typed into), the app closed, or its window not to be found, agy continues
+        // the same conversation in the app's own data folder instead, and the page follows it from there.
+        const viaCli = () => {
+          if (!options.startAntigravity) throw new ApiError(409, "antigravity_app_session");
+          console.warn(`[antigravity] ${runtime.id}: the desktop window cannot take it; continuing with agy in the app's data folder`);
+          return startAntigravityReply(runtime, text, "antigravity");
+        };
+        const windowUsable = Boolean(options.submitAntigravityDesktop) &&
+          (options.antigravityDesktopOpen ? options.antigravityDesktopOpen() : true) && !options.workstationLocked?.();
+        if (!windowUsable) {
+          remember();
+          await viaCli();
+          emit(tool, id);
+          return;
         }
         remember();
         try {
-          await options.submitAntigravityDesktop(stored.title || runtime.title, text, sendOptions.replaceDraft === true);
+          await options.submitAntigravityDesktop!(stored.title || runtime.title, text, sendOptions.replaceDraft === true);
           runtime.takenOver = false;
           emit(tool, id);
           return;
         } catch (error) {
-          forget();
           const reason = error instanceof Error ? error.message : "failed";
+          // Nothing reached the window: the same words go through agy. ("unsent" did reach it, so it is not sent twice.)
+          if ((reason === "locked" || reason === "missing" || reason === "unavailable") && options.startAntigravity) {
+            await viaCli();
+            emit(tool, id);
+            return;
+          }
+          forget();
           if (reason === "draft") throw new ApiError(409, "desktop_draft");
           // Typed into the window but never submitted: the words are on the computer, so say that rather than
           // letting the page believe the message went.
@@ -2349,7 +2377,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     const readOnlyReason = tool === "deepseek"
       ? (stored.agentPreset && !options.deepseekApp?.available() ? "deepseek_app_session" : undefined)
       : tool === "antigravity"
-        ? (stored.antigravityAppOnly && !agyDesktopAvailable ? "antigravity_app_session" : undefined)
+        ? (stored.antigravityAppOnly && !agyDesktopAvailable && !options.startAntigravity ? "antigravity_app_session" : undefined)
         : options.desktopOnly && tool !== "cursor" && !desktopRow(tool, id)
           ? (tool === "codex" ? "codex_history_only" : "claude_history_only") : undefined;
     return {

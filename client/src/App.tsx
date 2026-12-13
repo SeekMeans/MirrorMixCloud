@@ -577,6 +577,16 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     }
   }
 
+  /** `/model` sent from the message box, handed to the model chip: it opens its list, or switches to a named model. */
+  const [modelCommand, setModelCommand] = useState<{ seq: number; args: string } | null>(null);
+  const handleModelCommand = (args: string) => {
+    if (!meta?.modelSwitch || !meta.sendEnabled) return false;
+    // Claude Code takes `/model <name>` itself; only the bare command (its terminal picker) is answered here.
+    if (meta.tool === "claude" && args) return false;
+    setModelCommand((current) => ({ seq: (current?.seq ?? 0) + 1, args }));
+    return true;
+  };
+
   const [stopping, setStopping] = useState(false);
   async function interrupt() {
     if (!meta || stopping) return;
@@ -1080,11 +1090,15 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               onStop={() => void interrupt()}
               onSendNow={target.tool === "cursor" ? sendNow : undefined}
               loadCommands={() => api.slashCommands(target.tool, target.id).then((result) => result.commands)}
+              onModelCommand={handleModelCommand}
               tools={
                 meta && (
                   <>
                     <ModelChip
+                      key={`${meta.tool}:${meta.id}`}
                       tool={meta.tool}
+                      sessionId={meta.id}
+                      command={modelCommand}
                       model={meta.model}
                       effort={meta.effort}
                       canSwitch={Boolean(meta.modelSwitch && meta.sendEnabled)}

@@ -181,7 +181,7 @@ export interface SessionView {
   effort?: string;
   /** Current conversation context size, in tokens, from the latest turn. */
   contextTokens?: number;
-  /** The page can switch the model by sending `/model <name>`. */
+  /** The page can switch the model: Claude through `/model <name>`, Codex by starting its command line again on it. */
   modelSwitch?: boolean;
   /** Created from this page, so it can be deleted here. Sessions the AI tools made themselves cannot. */
   deletable?: boolean;
@@ -672,4 +672,21 @@ export const api = {
     request<{ ok: true; returned?: string[] }>("/api/sessions/interrupt", { method: "POST", body: JSON.stringify({ tool, id }) }),
   sendNow: (tool: ToolId, id: string, text: string) =>
     request<{ ok: true }>("/api/sessions/send-now", { method: "POST", body: JSON.stringify({ tool, id, text }) }),
+  /** The models the installed Codex offers in its own /model list. */
+  codexModels: () => request<{ models: CodexModel[] }>("/api/codex-models"),
+  /** 切换模型 for a Codex session: its command line is started again on the model (`codex resume <id> -m …`). */
+  switchModel: (tool: ToolId, id: string, model: string, effort: string) =>
+    request<{ model: string; effort: string }>("/api/sessions/model", { method: "POST", body: JSON.stringify({ tool, id, model, effort }) }),
 };
+
+/** A model the installed Codex offers (mirrors `CodexModel` in src/settings/modelChoices.ts). */
+export interface CodexModel {
+  /** What `codex -m` takes, e.g. `gpt-6.2-sol`. */
+  id: string;
+  name: string;
+  /** Codex's own one-line description, in English. */
+  description: string;
+  /** Reasoning efforts it accepts, lightest first. */
+  efforts: string[];
+  defaultEffort: string;
+}

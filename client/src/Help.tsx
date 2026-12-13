@@ -80,7 +80,7 @@ function HelpZh() {
           </li>
           <li>
             在输入框开头输入 <code>/</code> 会弹出<strong>斜杠命令</strong>：工具自带的命令（如 /compact、/model），加上你和项目里自定义的命令、技能。接着打字可以筛选，↑↓
-            选择，回车或 Tab 填入，Esc 关闭；手机上直接点。填好后可以补上参数再发送。
+            选择，回车或 Tab 填入，Esc 关闭；手机上直接点。填好后可以补上参数再发送。<code>/model</code> 会打开模型列表：Claude 和 Codex 会话都能在这里切换模型，Codex 还能选推理强度（切换时用 codex resume -m 重新接上会话，对话记录不变）。
           </li>
           <li>
             消息一律通过 MirrorMixCloud 自己启动的命令行发出去，桌面版开着与否都一样。所以锁屏、人不在电脑前、只有手机在手，都能照常发。

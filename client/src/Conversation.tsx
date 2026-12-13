@@ -438,6 +438,7 @@ export function Composer({
   onSend,
   onSendNow,
   loadCommands,
+  onModelCommand,
   tools,
   busy = false,
   stopping = false,
@@ -472,6 +473,11 @@ export function Composer({
   onSendNow?: (text: string) => Promise<boolean>;
   /** The session's slash commands, asked for the first time a message starts with "/". */
   loadCommands?: () => Promise<SlashCommand[]>;
+  /**
+   * `/model`, picked from the menu or sent, with what follows it. True when the page handled it (the model list
+   * opened, or a Codex session is switching); false sends it to the tool as written.
+   */
+  onModelCommand?: (args: string) => boolean;
 }) {
   const [draft, setDraft] = useState(() => drafts.get(sessionKey) ?? "");
   const [attachments, setAttachmentsState] = useState<Attachment[]>(() => attached.get(sessionKey) ?? []);
@@ -552,6 +558,12 @@ export function Composer({
   }, [picked]);
 
   const choose = (command: SlashCommand) => {
+    // `/model` opens the page's own model list rather than going into the box to be sent.
+    if (command.name === "model" && onModelCommand?.("")) {
+      change("");
+      setDismissed(null);
+      return;
+    }
     change(`/${command.name} `);
     setDismissed(null);
     field.current?.focus();
@@ -639,6 +651,11 @@ export function Composer({
     void clearOnSend;
     const text = draft;
     const sent = ready;
+    const modelCommand = sent.length ? null : /^\/model(?:\s+([\s\S]*))?$/.exec(text.trim());
+    if (modelCommand && onModelCommand?.(modelCommand[1]?.trim() ?? "")) {
+      change("");
+      return;
+    }
     const message = withAttachments(text, sent.map((item) => ({ path: item.path!, image: item.image })));
     change("");
     setAttachments((current) => current.filter((item) => !sent.includes(item)));

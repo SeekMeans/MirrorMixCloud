@@ -251,6 +251,12 @@ export function CmdBox({
   const [scripts, setScripts] = useState<string[]>([]);
   const [typed, setTyped] = useState({ line: "", lost: false });
   const [lineFocused, setLineFocused] = useState(false);
+  /**
+   * Leaving the line hides its suggestions a moment later, not at once: on an iPhone a tap on a suggestion takes the
+   * focus from the line before the tap lands, and a list hidden at that instant would swallow the tap.
+   */
+  const lineBlur = useRef(0);
+  useEffect(() => () => window.clearTimeout(lineBlur.current), []);
   const tracker = useRef(new LineTracker());
   // The shortcut list is read again each time the panel opens, so edits made elsewhere show without a refresh.
   const [shortcuts, setShortcuts] = useState<ShortcutLibrary | null>(null);
@@ -666,8 +672,9 @@ export function CmdBox({
                     type="button"
                     role="option"
                     aria-selected={false}
-                    // Keeps the keyboard up: the tap fills the line without taking focus from it.
+                    // Keeps the keyboard up where the browser allows it: the tap fills the line without taking focus.
                     onPointerDown={(event) => event.preventDefault()}
+                    onMouseDown={(event) => event.preventDefault()}
                     onClick={() => {
                       setLine(item.command);
                       lineRef.current?.focus();
@@ -692,8 +699,14 @@ export function CmdBox({
               autoComplete="off"
               spellCheck={false}
               onChange={(event) => setLine(event.target.value)}
-              onFocus={() => setLineFocused(true)}
-              onBlur={() => setLineFocused(false)}
+              onFocus={() => {
+                window.clearTimeout(lineBlur.current);
+                setLineFocused(true);
+              }}
+              onBlur={() => {
+                window.clearTimeout(lineBlur.current);
+                lineBlur.current = window.setTimeout(() => setLineFocused(false), 300);
+              }}
             />
             <button type="submit" disabled={!ready}>
               {tr("执行", "Run")}

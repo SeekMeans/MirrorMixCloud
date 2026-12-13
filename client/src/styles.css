@@ -3380,6 +3380,50 @@ button.model-chip:hover,
 .model-option { flex: none; width: 72px; font-size: 13px; font-weight: 600; }
 .model-tick { flex: none; color: var(--signal); font-weight: 700; }
 .model-foot { margin: 8px 2px 0; }
+/* Codex: models with Codex's own note, the reasoning effort as a segmented row, then one button that switches. */
+.model-menu.is-codex { width: 340px; }
+.model-list.is-codex { display: grid; gap: 2px; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }
+.model-list.is-codex button { min-height: 48px; padding: 7px 10px; }
+.model-list.is-codex button.is-current { background: transparent; }
+.model-list.is-codex button.is-picked { background: var(--signal-soft); }
+.model-codex-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.model-codex-name { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; }
+.model-now { padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--signal) 12%, transparent); color: var(--signal); font-size: 11px; font-weight: 600; }
+.model-codex-note { overflow: hidden; color: var(--muted); font-size: 12px; white-space: nowrap; text-overflow: ellipsis; }
+.model-radio { flex: none; width: 16px; height: 16px; border: 1.5px solid var(--faint); border-radius: 50%; }
+.model-list.is-codex button.is-picked .model-radio { border-color: var(--signal); background: var(--signal); box-shadow: inset 0 0 0 3px var(--surface); }
+.model-effort-row { display: grid; gap: 6px; margin: 6px 0 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.model-effort-title { color: var(--muted); font-size: 12px; font-weight: 600; }
+.model-effort-options { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; padding: 2px; border-radius: 9px; background: var(--rail); }
+.model-effort-options button { height: 28px; padding: 0 4px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12.5px; white-space: nowrap; cursor: pointer; }
+.model-effort-options button.is-on { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(15, 31, 38, 0.12); }
+.model-apply {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
+  margin-bottom: 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--signal);
+  color: var(--signal-ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.model-apply:disabled { background: var(--rail); color: var(--faint); cursor: default; }
+.model-error { margin: 0 0 8px; color: #c4472f; font-size: 12.5px; }
+.model-cli { font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
+.model-loading { display: flex; align-items: center; gap: 8px; margin: 6px 2px 10px; color: var(--muted); font-size: 12.5px; }
+.model-sheet .model-list.is-codex { max-height: 42vh; }
+.model-sheet .model-list.is-codex button { min-height: 58px; }
+.model-sheet .model-codex-name { font-size: 15px; }
+.model-sheet .model-codex-note { font-size: 12.5px; }
+.model-sheet .model-effort-title { font-size: 13px; }
+.model-sheet .model-effort-options button { height: 34px; font-size: 13.5px; }
+.model-sheet .model-apply { height: 46px; border-radius: 12px; font-size: 15px; }
 .is-mobile .model-chip { max-width: 120px; }
 /* On a phone the model list comes up from the bottom of the page, over a dimmed backdrop, above the dock and the tab bar. */
 .model-sheet { position: fixed; z-index: 95; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; }
@@ -3548,14 +3592,25 @@ button.model-chip:hover,
 .svc-board { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
 
 /* Computer: one tab per service, its dot the same colour as its rail; the chosen service fills the panel below. */
-.svc-tabs { display: flex; align-items: flex-end; gap: 2px; overflow-x: auto; scrollbar-width: thin; border-bottom: 1px solid var(--line); }
+/* Scrolls sideways only: the line under the tabs is a shadow drawn inside the bar, so the tabs reach no lower than
+   the bar does and there is nothing to scroll up or down. */
+.svc-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior: contain;
+  touch-action: pan-x;
+  scrollbar-width: thin;
+  box-shadow: inset 0 -1px 0 var(--line);
+}
 .svc-tab {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 7px;
   height: 38px;
-  margin-bottom: -1px;
   padding: 0 14px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -5972,7 +6027,7 @@ button.pref-row:active { background: var(--rail); }
   margin: 4px -12px 0 -4px !important;
   padding: 0 8px !important;
   border-top: 1px solid var(--line-soft);
-  border-bottom: 0;
+  box-shadow: none;
 }
 .plugin-head-actions .svc-tab { height: 42px !important; }
 .svc-head-add {

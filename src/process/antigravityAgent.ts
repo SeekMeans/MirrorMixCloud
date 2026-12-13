@@ -145,9 +145,16 @@ export function startAntigravityRun(
   text: string,
   sessionId: string | undefined,
   onExit: (result: AntigravityRunResult) => void,
+  /**
+   * Which of agy's data folders under ~/.gemini holds the conversation. A conversation made in the Antigravity desktop
+   * app lives in `antigravity`, beside the CLI's own `antigravity-cli`, and agy continues it there without the app's
+   * window, which is what makes it reachable while the screen is locked.
+   */
+  appDataDir?: string,
 ): AntigravityRun {
   const args = [
     ...(bins.args ?? []),
+    ...(appDataDir ? [`--app_data_dir=${appDataDir}`] : []),
     "-p",
     text,
     "--output-format",

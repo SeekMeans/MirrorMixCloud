@@ -262,10 +262,10 @@ const supervisor = createSupervisor({
     const key = readDeepseekKey(path.join(process.env.DSH_HOME || path.join(home, ".dsh"), ".credentials.yaml"));
     return startDeepseekRun(found, cwd, text, sessionId, onExit, key);
   },
-  startAntigravity: (cwd, text, sessionId, onExit) => {
+  startAntigravity: (cwd, text, sessionId, onExit, appDataDir) => {
     const found = antigravityBins();
     if (!found) throw new Error("Antigravity CLI (agy) is not installed");
-    return startAntigravityRun(found, cwd, text, sessionId, onExit);
+    return startAntigravityRun(found, cwd, text, sessionId, onExit, appDataDir);
   },
   antigravityReady: () => Boolean(antigravityBins()),
   submitAntigravityDesktop: (title, text, replaceDraft) => antigravityDesktop.submit(title, text, replaceDraft),

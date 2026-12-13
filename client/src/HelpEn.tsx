@@ -60,7 +60,7 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
             A conversation started on this page has a bin at the top right to <strong>delete</strong> it, after you confirm. One used only from the command line has its record moved to the Windows Recycle Bin, where it can be restored; one handed to the Claude or Codex desktop app or to Cursor is only removed from this list. A conversation that is replying can be deleted once it finishes. Conversations started in an AI tool have no delete button; delete them in their own app.
           </li>
           <li>
-            Typing <code>/</code> at the start of the input box opens <strong>slash commands</strong>: the tool&apos;s own commands (such as /compact, /model) plus your and the project&apos;s custom commands and skills. Keep typing to filter, ↑↓ to choose, Enter or Tab to fill it in, Esc to close; on a phone, tap. Add arguments, then send.
+            Typing <code>/</code> at the start of the input box opens <strong>slash commands</strong>: the tool&apos;s own commands (such as /compact, /model) plus your and the project&apos;s custom commands and skills. Keep typing to filter, ↑↓ to choose, Enter or Tab to fill it in, Esc to close; on a phone, tap. Add arguments, then send. <code>/model</code> opens the model list: Claude and Codex sessions switch models there, and Codex also takes a reasoning effort (it reconnects the session with codex resume -m; the conversation stays).
           </li>
           <li>
             Every message goes out through the command line MirrorMixCloud starts itself, whether or not the tool&apos;s desktop app is open. A locked screen, being away from the computer, or having only a phone to hand all work the same.
