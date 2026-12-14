@@ -532,6 +532,9 @@ export const api = {
     request<{ ok: true; reply: string; ms: number } | { ok: false; message: string; reply?: undefined; ms?: undefined }>(`/api/models/${id}/test`, { method: "POST" }),
   writeScript: (id: string, input: { kind: "linux" | "windows" | "python"; description: string; current?: string }) =>
     request<{ ok: true; label: string; command: string } | { ok: false; message: string }>(`/api/models/${id}/script`, { method: "POST", body: JSON.stringify(input) }),
+  /** 设置 → 工作流: the root folder every workflow gets a folder of its own in ("" while not set). */
+  workflowSettings: () => request<{ root: string }>("/api/workflows/settings"),
+  setWorkflowSettings: (root: string) => request<{ root: string }>("/api/workflows/settings", { method: "PUT", body: JSON.stringify({ root }) }),
   workflows: () => request<{ workflows: Workflow[] }>("/api/workflows"),
   saveWorkflow: (flow: Partial<Workflow>, id?: string) =>
     request<Workflow>(id ? `/api/workflows/${id}` : "/api/workflows", { method: id ? "PUT" : "POST", body: JSON.stringify(flow) }),

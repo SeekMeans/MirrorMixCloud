@@ -662,6 +662,12 @@ export function createApp(
       if (workflows && (url.pathname === "/api/workflows" || url.pathname.startsWith("/api/workflows/"))) {
         response.setHeader("Cache-Control", "no-store");
         try {
+          // 设置 → 工作流: the root folder. Matched before ids, which it would otherwise look like.
+          if (url.pathname === "/api/workflows/settings") {
+            if (request.method === "GET") return sendJson(response, 200, workflows.settings());
+            if (request.method === "PUT") return sendJson(response, 200, workflows.setSettings(await readJson<unknown>(request, 8_000)));
+            return sendJson(response, 405, { error: "bad_request" });
+          }
           const runMatch = url.pathname.match(/^\/api\/workflows\/runs\/([\w-]{1,64})(\/stop)?$/);
           if (runMatch) {
             const [, runId, stop] = runMatch;

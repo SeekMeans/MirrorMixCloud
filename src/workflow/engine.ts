@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ToolId } from "../shared/types";
+import { folderNameOf } from "./folder";
 import type {
   RunSummary,
   StepRun,
@@ -11,6 +12,8 @@ import type {
   WorkflowRun,
   WorkflowStep,
 } from "./types";
+
+export { folderNameOf };
 
 export class WorkflowError extends Error {
   constructor(
@@ -93,18 +96,24 @@ function steps(value: unknown, count: { n: number }): WorkflowStep[] {
 export function normalizeWorkflow(value: unknown, existing?: Workflow): Workflow {
   const raw = (value ?? {}) as Record<string, unknown>;
   const name = text(raw.name, 60).trim();
-  const workspace = text(raw.workspace, 1_000).trim();
   if (!name) throw new WorkflowError(400, "name_required");
-  if (!workspace) throw new WorkflowError(400, "workspace_required");
   const now = new Date().toISOString();
   return {
     id: existing?.id ?? randomUUID().replace(/-/g, "").slice(0, 16),
     name,
-    workspace,
     steps: steps(raw.steps, { n: 0 }),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
+}
+
+/** The root as it is kept: an absolute folder, without a trailing separator; empty clears it. */
+export function cleanRoot(value: unknown): string {
+  const raw = typeof value === "string" ? value.trim().replace(/^"(.*)"$/, "$1").trim() : "";
+  if (!raw) return "";
+  if (!path.isAbsolute(raw) || raw.length > 400) throw new WorkflowError(400, "root_invalid");
+  const resolved = path.resolve(raw);
+  return resolved.length > path.parse(resolved).root.length ? resolved.replace(/[\\/]+$/, "") : resolved;
 }
 
 // ---------- References: {{输入}}, {{步骤名.输出}}, {{步骤名.退出码}}, {{步骤名.字段}} (from a JSON reply), {{循环.当前项}}. ----------
@@ -210,7 +219,16 @@ export interface WorkflowDeps {
   model?: (request: ModelRequest) => Promise<string>;
 }
 
+/** 设置 → 工作流: the folder every workflow gets a folder of its own in. */
+export interface WorkflowSettings {
+  /** Absolute; empty while not set, and then nothing can run. */
+  root: string;
+}
+
 export interface WorkflowEngine {
+  settings(): WorkflowSettings;
+  /** Sets the root (made if it is not there yet); an empty one clears it. */
+  setSettings(value: unknown): WorkflowSettings;
   list(): Workflow[];
   get(id: string): Workflow;
   save(value: unknown, id?: string): Workflow;
@@ -292,6 +310,36 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
     return id;
   };
   const flowFile = (id: string) => path.join(flowsDir, `${safeId(id)}.json`);
+  const settingsFile = path.join(deps.dir, "workflow-settings.json");
+
+  const settings = (): WorkflowSettings => {
+    const stored = readJson<Partial<WorkflowSettings>>(settingsFile);
+    try {
+      return { root: cleanRoot(stored?.root) };
+    } catch {
+      return { root: "" };
+    }
+  };
+  const setSettings = (value: unknown): WorkflowSettings => {
+    const root = cleanRoot((value as Partial<WorkflowSettings> | null)?.root);
+    if (root) {
+      try {
+        mkdirSync(root, { recursive: true });
+      } catch {
+        throw new WorkflowError(400, "root_unusable");
+      }
+    }
+    writeJson(settingsFile, { root });
+    return { root };
+  };
+  /** `<root>\<folder name>`, or "" while there is no root. */
+  const folderOf = (name: string, root = settings().root) => (root ? path.join(root, folderNameOf(name)) : "");
+  /** A workflow as the page gets it: with its folder, and without what older versions kept (`workspace`). */
+  const shown = (flow: Workflow & { workspace?: string }, root = settings().root): Workflow => {
+    const { workspace: _old, ...rest } = flow;
+    void _old;
+    return { ...rest, folder: folderOf(flow.name, root) };
+  };
   const runFile = (id: string) => path.join(runsDir, `${safeId(id)}.json`);
 
   const allRuns = (): WorkflowRun[] => {
@@ -312,7 +360,7 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
     writeJson(runFile(run.id), run);
   }
 
-  const list = (): Workflow[] => {
+  const stored = (): Workflow[] => {
     if (!existsSync(flowsDir)) return [];
     return readdirSync(flowsDir)
       .filter((name) => name.endsWith(".json"))
@@ -320,17 +368,39 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
       .filter((flow): flow is Workflow => Boolean(flow))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   };
+  const list = (): Workflow[] => {
+    const root = settings().root;
+    return stored().map((flow) => shown(flow, root));
+  };
 
-  const get = (id: string): Workflow => {
+  const read = (id: string): Workflow => {
     const flow = readJson<Workflow>(flowFile(id));
     if (!flow) throw new WorkflowError(404, "not_found");
     return flow;
   };
+  const get = (id: string): Workflow => shown(read(id));
 
   const save = (value: unknown, id?: string): Workflow => {
-    const flow = normalizeWorkflow(value, id ? get(id) : undefined);
+    const before = id ? read(id) : undefined;
+    const flow = normalizeWorkflow(value, before);
+    // Two workflows in one folder would write over each other's files.
+    const folder = folderNameOf(flow.name).toLowerCase();
+    if (stored().some((other) => other.id !== flow.id && folderNameOf(other.name).toLowerCase() === folder)) {
+      throw new WorkflowError(409, "name_taken");
+    }
+    // Renamed: its folder goes along, when there is one and the new name's folder is not taken by something else.
+    const root = settings().root;
+    if (before && root && folderNameOf(before.name) !== folderNameOf(flow.name)) {
+      const from = folderOf(before.name, root);
+      const to = folderOf(flow.name, root);
+      try {
+        if (existsSync(from) && (!existsSync(to) || from.toLowerCase() === to.toLowerCase())) renameSync(from, to);
+      } catch {
+        /* a file open in the old folder keeps it there; the next run starts the new one */
+      }
+    }
     writeJson(flowFile(flow.id), flow);
-    return flow;
+    return shown(flow, root);
   };
 
   const remove = (id: string) => {
@@ -351,6 +421,14 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
     const flow = get(id);
     for (const entry of live.values()) if (entry.run.workflowId === id) throw new WorkflowError(409, "running");
     if (!flow.steps.length) throw new WorkflowError(400, "no_steps");
+    // Every run works in the workflow's own folder under the root, made the first time it is needed.
+    const workspace = flow.folder ?? "";
+    if (!workspace) throw new WorkflowError(400, "root_required");
+    try {
+      mkdirSync(workspace, { recursive: true });
+    } catch {
+      throw new WorkflowError(400, "root_unusable");
+    }
     const record: WorkflowRun = {
       id: randomUUID().replace(/-/g, "").slice(0, 16),
       workflowId: flow.id,
@@ -402,7 +480,7 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
             const reply = await deps.ai({
               tool: step.tool,
               sessionId,
-              workspace: flow.workspace,
+              workspace,
               prompt,
               timeoutMs: (step.timeoutMin ?? 30) * 60_000,
               signal: abort.signal,
@@ -439,7 +517,7 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
             const line = fillIn(step.command, scope).trim();
             entry.input = line;
             if (!line) throw new Error("命令为空");
-            const cwd = step.cwd ? path.resolve(flow.workspace, fillIn(step.cwd, scope)) : flow.workspace;
+            const cwd = step.cwd ? path.resolve(workspace, fillIn(step.cwd, scope)) : workspace;
             const result = await command({ command: line, cwd, timeoutMs: (step.timeoutMin ?? 30) * 60_000, signal: abort.signal });
             if (abort.signal.aborted) throw new Stopped();
             entry.output = result.output;
@@ -541,6 +619,8 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
   };
 
   return {
+    settings,
+    setSettings,
     list,
     get,
     save,

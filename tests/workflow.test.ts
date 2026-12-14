@@ -1,9 +1,9 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { replyAfter } from "../src/workflow/aiBridge";
-import { createWorkflowEngine, fillIn, holds, type AiRequest, type CommandRequest } from "../src/workflow/engine";
+import { createWorkflowEngine, fillIn, folderNameOf, holds, type AiRequest, type CommandRequest } from "../src/workflow/engine";
 import type { TranscriptMessage } from "../src/shared/types";
 
 const tempDir = () => mkdtempSync(path.join(os.tmpdir(), "mm-flow-"));
@@ -14,6 +14,7 @@ function engineWith(options: {
 }) {
   const asked: AiRequest[] = [];
   const ran: string[] = [];
+  const root = path.join(tempDir(), "flows");
   const engine = createWorkflowEngine({
     dir: tempDir(),
     ai: async (request) => {
@@ -26,7 +27,8 @@ function engineWith(options: {
       return options.command ? options.command(request) : { output: "ok", exitCode: 0 };
     },
   });
-  return { engine, asked, ran };
+  engine.setSettings({ root });
+  return { engine, asked, ran, root };
 }
 
 describe("workflow references", () => {
@@ -54,10 +56,9 @@ describe("workflow references", () => {
 
 describe("workflow runs", () => {
   it("runs steps in order and passes one step's output to the next", async () => {
-    const { engine, asked, ran } = engineWith({ command: async () => ({ output: "3 passed", exitCode: 0 }) });
+    const { engine, asked, ran, root } = engineWith({ command: async () => ({ output: "3 passed", exitCode: 0 }) });
     const flow = engine.save({
       name: "实现并测试",
-      workspace: "E:/proj",
       steps: [
         { id: "a", kind: "ai", name: "实现", tool: "claude", session: "new", prompt: "实现 {{输入}}" },
         { id: "b", kind: "command", name: "测试", command: "npm test" },
@@ -70,7 +71,8 @@ describe("workflow runs", () => {
     expect(done.status).toBe("ok");
     expect(asked.map((request) => request.prompt)).toEqual(["实现 登录", "测试结果：3 passed"]);
     expect(asked[0].sessionId).toBeNull();
-    expect(asked[0].workspace).toBe("E:/proj");
+    expect(asked[0].workspace).toBe(path.join(root, "实现并测试"));
+    expect(existsSync(path.join(root, "实现并测试"))).toBe(true);
     expect(ran).toEqual(["npm test"]);
     expect(done.steps.map((step) => step.status)).toEqual(["ok", "ok", "ok"]);
     expect(done.steps[0].session).toEqual({ tool: "claude", id: "s1" });
@@ -81,7 +83,6 @@ describe("workflow runs", () => {
     const { engine, ran } = engineWith({ command: async (request) => ({ output: "", exitCode: request.command === "check" ? 1 : 0 }) });
     const flow = engine.save({
       name: "分支",
-      workspace: "E:/proj",
       steps: [
         { id: "a", kind: "command", name: "检查", command: "check", failOnError: false },
         {
@@ -110,7 +111,6 @@ describe("workflow runs", () => {
     });
     const flow = engine.save({
       name: "修到通过",
-      workspace: "E:/proj",
       steps: [
         { id: "a", kind: "ai", name: "实现", tool: "claude", session: "new", prompt: "实现" },
         {
@@ -147,7 +147,6 @@ describe("workflow runs", () => {
     const { engine, asked } = engineWith({});
     const flow = engine.save({
       name: "逐项",
-      workspace: "E:/proj",
       steps: [
         { id: "l", kind: "loop", name: "每个", mode: "each", max: 10, list: "{{输入}}", body: [{ id: "a", kind: "ai", name: "处理", tool: "claude", session: "new", prompt: "处理 {{循环.当前项}}" }] },
       ],
@@ -161,7 +160,6 @@ describe("workflow runs", () => {
     const { engine, ran } = engineWith({ command: async () => ({ output: "boom", exitCode: 2 }) });
     const flow = engine.save({
       name: "失败",
-      workspace: "E:/proj",
       steps: [
         { id: "a", kind: "command", name: "构建", command: "build" },
         { id: "b", kind: "command", name: "部署", command: "deploy" },
@@ -176,7 +174,7 @@ describe("workflow runs", () => {
       ai: (request) =>
         new Promise((_, reject) => request.signal.addEventListener("abort", () => reject(new Error("已停止")))),
     });
-    const slow = waiting.engine.save({ name: "慢", workspace: "E:/proj", steps: [{ id: "a", kind: "ai", name: "等", tool: "claude", session: "new", prompt: "hi" }] });
+    const slow = waiting.engine.save({ name: "慢", steps: [{ id: "a", kind: "ai", name: "等", tool: "claude", session: "new", prompt: "hi" }] });
     const going = waiting.engine.run(slow.id, "");
     expect(() => waiting.engine.run(slow.id, "")).toThrow("running");
     waiting.engine.stop(going.id);
@@ -185,10 +183,55 @@ describe("workflow runs", () => {
     expect(waiting.engine.getRun(going.id).steps[0].status).toBe("stopped");
   });
 
-  it("rejects a workflow without a name or workspace", () => {
-    const { engine } = engineWith({});
-    expect(() => engine.save({ name: "", workspace: "E:/p" })).toThrow("name_required");
-    expect(() => engine.save({ name: "x", workspace: "" })).toThrow("workspace_required");
+  it("needs only a name, and a name only one workflow has", () => {
+    const { engine, root } = engineWith({});
+    expect(() => engine.save({ name: "" })).toThrow("name_required");
+    const flow = engine.save({ name: "日报" });
+    expect(flow.folder).toBe(path.join(root, "日报"));
+    expect(flow).not.toHaveProperty("workspace");
+    // The same folder, told apart only by case or by what becomes a dash.
+    expect(() => engine.save({ name: "日报" })).toThrow("name_taken");
+    engine.save({ name: "a/b" });
+    expect(() => engine.save({ name: "A:B" })).toThrow("name_taken");
+    expect(engine.save({ name: "日报" }, flow.id).name).toBe("日报");
+  });
+
+  it("works in <root>\<name> and will not run without a root", async () => {
+    let cwd = "";
+    const { engine, root } = engineWith({
+      command: async (request) => {
+        cwd = request.cwd;
+        return { output: "", exitCode: 0 };
+      },
+    });
+    const flow = engine.save({ name: "需求分派：Claude / Codex", steps: [{ id: "c", kind: "command", name: "看", command: "dir", cwd: "src" }] });
+    expect(flow.folder).toBe(path.join(root, "需求分派：Claude - Codex"));
+    const run = engine.run(flow.id, "");
+    await engine.settled(run.id);
+    expect(cwd).toBe(path.join(root, "需求分派：Claude - Codex", "src"));
+
+    engine.setSettings({ root: "" });
+    expect(engine.get(flow.id).folder).toBe("");
+    expect(() => engine.run(flow.id, "")).toThrow("root_required");
+    expect(() => engine.setSettings({ root: "relative/path" })).toThrow("root_invalid");
+  });
+
+  it("takes the folder along when a workflow is renamed", () => {
+    const { engine, root } = engineWith({});
+    const flow = engine.save({ name: "旧名" });
+    mkdirSync(path.join(root, "旧名"), { recursive: true });
+    writeFileSync(path.join(root, "旧名", "out.md"), "x");
+    engine.save({ name: "新名" }, flow.id);
+    expect(existsSync(path.join(root, "新名", "out.md"))).toBe(true);
+    expect(existsSync(path.join(root, "旧名"))).toBe(false);
+  });
+
+  it("makes names Windows can hold as folder names", () => {
+    expect(folderNameOf("需求分派：Claude / Codex")).toBe("需求分派：Claude - Codex");
+    expect(folderNameOf('a<b>c"d|e?f*g')).toBe("a-b-c-d-e-f-g");
+    expect(folderNameOf("结尾的点. ")).toBe("结尾的点");
+    expect(folderNameOf("CON")).toBe("CON_");
+    expect(folderNameOf("...")).toBe("workflow");
   });
 });
 

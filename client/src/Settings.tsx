@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { tr, uiLocale, useLanguage, type UiLanguage } from "./i18n";
 import { ALL_TOOLS, type Catalog, type ToolId, type ToolPrefs, type ToolQuota } from "./api";
-import { ModelManager } from "./Models";
+import { WorkflowSettings } from "./WorkflowSettings";
 import {
   BackIcon,
   ChevronIcon,
@@ -11,7 +11,7 @@ import {
   GlobeIcon,
   LeaveIcon,
   Mark,
-  ModelIcon,
+  FlowIcon,
   PuzzleIcon,
   RefreshIcon,
   ShieldIcon,
@@ -110,7 +110,8 @@ const HEADINGS = (): Record<Section, { title: string; lead: string }> => ({
   },
   tools: { title: tr("AI 工具", "AI tools"), lead: "" },
   remote: { title: tr("外网访问", "Remote access"), lead: "" },
-  models: { title: tr("模型管理", "Models"), lead: "" },
+  // Kept as "models" (other pages open it by that key): the workflow root and 模型管理 together.
+  models: { title: tr("工作流", "Workflows"), lead: "" },
   market: { title: tr("插件市场", "Plugin market"), lead: tr("把需要的插件添加到“我的插件”，从左下角的菜单打开使用。", "Add the plugins you need to My plugins, then open them from the menu at the bottom left.") },
   wechat: { title: tr("绑定微信", "Bind WeChat"), lead: "" },
 });
@@ -128,7 +129,7 @@ const PAGES = (): Record<MenuPage, { title: string; lead: string; Icon: () => Re
       Icon: ContrastIcon,
     },
     remote: { title: tr("外网访问", "Remote access"), lead: "", Icon: GlobeIcon },
-    models: { title: headings.models.title, lead: headings.models.lead, Icon: ModelIcon },
+    models: { title: headings.models.title, lead: headings.models.lead, Icon: () => <FlowIcon /> },
     market: { title: headings.market.title, lead: tr("把需要的插件添加到“我的插件”，在底部的“插件”页打开使用。", "Add the plugins you need to My plugins, then open them from the Plugins tab at the bottom."), Icon: StoreIcon },
   };
 };
@@ -450,7 +451,7 @@ export function SettingsDialog({
         : tr("正在读取", "Loading"),
       appearance: THEME_LABEL()[theme],
       remote: tr("从手机或别的电脑打开", "Open from a phone or another computer"),
-      models: tr("工作流可以调用的模型", "Models workflows can use"),
+      models: tr("根目录和模型管理", "Root folder and models"),
       market: installed ? tr(`已添加 ${installed.length} / ${PLUGINS.length} 个插件`, `${installed.length} of ${PLUGINS.length} plugins added`) : tr("正在读取", "Loading"),
     };
 
@@ -481,7 +482,7 @@ export function SettingsDialog({
                   : sub === "market"
                     ? market
                     : sub === "models"
-                      ? <ModelManager />
+                      ? <WorkflowSettings />
                       : null}
           </div>
         </section>
@@ -660,7 +661,7 @@ export function SettingsDialog({
       ) : activeSection === "remote" ? (
         remote
       ) : activeSection === "models" && WORKFLOWS_SHOWN ? (
-        <ModelManager />
+        <WorkflowSettings />
       ) : activeSection === "market" ? (
         market
       ) : (
@@ -703,7 +704,7 @@ export function SettingsDialog({
                 {tab("tools", ComputerIcon, tr("AI 工具", "AI tools"))}
                 {tab("general", SlidersIcon, tr("通用设置", "General"))}
                 {tab("remote", GlobeIcon, tr("外网访问", "Remote access"))}
-                {WORKFLOWS_SHOWN && tab("models", ModelIcon, tr("模型管理", "Models"))}
+                {WORKFLOWS_SHOWN && tab("models", () => <FlowIcon />, tr("工作流", "Workflows"))}
               </>
             )}
           </nav>

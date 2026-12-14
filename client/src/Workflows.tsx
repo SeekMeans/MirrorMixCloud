@@ -15,6 +15,8 @@ import { BackIcon, ChevronIcon, CloseIcon, ConsoleIcon, DownIcon, FlowIcon, Fold
 import { ToolIcon } from "./ToolIcon";
 import { Select } from "./Select";
 import { toolName } from "./text";
+import { folderNameOf, folderPathOf } from "../../src/workflow/folder";
+import { ROOT_CHANGED } from "./WorkflowSettings";
 import {
   before,
   blankStep,
@@ -30,7 +32,7 @@ import {
   type Slot,
 } from "./workflowSteps";
 
-type Draft = Omit<Workflow, "id" | "createdAt" | "updatedAt"> & { id?: string };
+type Draft = Omit<Workflow, "id" | "createdAt" | "updatedAt" | "folder"> & { id?: string };
 
 const KIND_WORD: Record<WorkflowStep["kind"], string> = { ai: "AI 工具", model: "模型", command: "命令", if: "条件", loop: "循环" };
 const KINDS: WorkflowStep["kind"][] = ["ai", "model", "command", "if", "loop"];
@@ -56,11 +58,12 @@ const FRAMES: { name: string; text: string }[] = [
 ];
 const RUN_WORD: Record<string, string> = { running: "运行中", ok: "成功", failed: "失败", stopped: "已停止", skipped: "跳过" };
 
-const folderName = (value: string) => value.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || value;
 const errorWord = (code?: string) =>
   ({
     name_required: "先给工作流起个名字",
-    workspace_required: "先选一个工作区",
+    name_taken: "已经有同名的工作流了，换个名字",
+    root_required: "还没设置工作流根目录",
+    root_unusable: "工作流根目录建不了，检查路径和权限",
     running: "这个工作流正在运行",
     no_steps: "还没有步骤",
     too_many_steps: "步骤太多了",
@@ -94,19 +97,6 @@ function StepMark({ step }: { step: Pick<WorkflowStep, "kind"> & { tool?: ToolId
       <path d="M12.5 6.5A4.8 4.8 0 0 0 3.6 5M3.5 9.5a4.8 4.8 0 0 0 8.9 1.5M3.4 2.6V5h2.4M12.6 13.4V11h-2.4" />
     </svg>
   );
-}
-
-/** The workspaces the AI tools know about, the choices for where a workflow works. */
-function workspacesOf(catalog: Catalog | null): string[] {
-  const seen = new Map<string, string>();
-  for (const tool of ["claude", "codex", "cursor", "deepseek", "antigravity"] as ToolId[]) {
-    for (const group of catalog?.[tool] ?? []) {
-      if (group.label || !group.path) continue;
-      const key = group.path.replace(/[\\/]+$/, "").toLowerCase();
-      if (!seen.has(key)) seen.set(key, group.path);
-    }
-  }
-  return [...seen.values()];
 }
 
 // ---------------- Blocks ----------------
@@ -299,9 +289,9 @@ function StepSettings({
     onChange(step.kind === "ai" || step.kind === "model" ? { ...step, prompt: next } : step.kind === "command" ? { ...step, command: next } : step),
   );
   const frame = useInsert(step.kind === "model" ? step.system : "", (next) => step.kind === "model" && onChange({ ...step, system: next }));
-  // Sessions of this tool already in the workspace, to carry on one of them.
+  // Sessions of this tool already in the workflow's folder, to carry on one of them.
   const existing = useMemo(() => {
-    if (step.kind !== "ai") return [];
+    if (step.kind !== "ai" || !workspace) return [];
     const key = workspace.replace(/[\\/]+$/, "").toLowerCase();
     return (catalog?.[step.tool] ?? [])
       .filter((group) => group.path.replace(/[\\/]+$/, "").toLowerCase() === key)
@@ -593,12 +583,15 @@ export function Workflows({
   catalog,
   tools,
   onOpenSession,
+  onOpenSettings,
 }: {
   /** "desk": list beside the editor. "page": a phone screen, one thing at a time. */
   variant: "desk" | "page";
   catalog: Catalog | null;
   tools: ToolId[];
   onOpenSession: (tool: ToolId, id: string) => void;
+  /** 设置 → 工作流, where the root folder is set. */
+  onOpenSettings?: () => void;
 }) {
   const phone = variant === "page";
   const [flows, setFlows] = useState<Workflow[] | null>(null);
@@ -611,7 +604,17 @@ export function Workflows({
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const workspaces = useMemo(() => workspacesOf(catalog), [catalog]);
+  // The root every workflow's folder is in: null while it is being read, "" when it is not set.
+  const [root, setRoot] = useState<string | null>(null);
+  useEffect(() => {
+    api
+      .workflowSettings()
+      .then((result) => setRoot(result.root))
+      .catch(() => setRoot(""));
+    const changed = (event: Event) => setRoot(String((event as CustomEvent<string>).detail ?? ""));
+    window.addEventListener(ROOT_CHANGED, changed);
+    return () => window.removeEventListener(ROOT_CHANGED, changed);
+  }, []);
   const [models, setModels] = useState<ModelView[] | null>(null);
   useEffect(() => {
     api
@@ -632,7 +635,7 @@ export function Workflows({
 
   const pick = (flow: Workflow | null) => {
     if (dirty && !window.confirm("有没保存的修改，放弃吗？")) return false;
-    setDraft(flow ? { id: flow.id, name: flow.name, workspace: flow.workspace, steps: flow.steps } : null);
+    setDraft(flow ? { id: flow.id, name: flow.name, steps: flow.steps } : null);
     setDirty(false);
     setSelected(null);
     setRun(null);
@@ -686,7 +689,11 @@ export function Workflows({
 
   const create = () => {
     if (!pick(null)) return;
-    setDraft({ name: "新工作流", workspace: workspaces[0] ?? "", steps: [] });
+    // A name no other workflow has, since the name is also its folder.
+    const taken = new Set((flows ?? []).map((flow) => folderNameOf(flow.name).toLowerCase()));
+    let name = "新工作流";
+    for (let n = 2; taken.has(folderNameOf(name).toLowerCase()); n += 1) name = `新工作流 ${n}`;
+    setDraft({ name, steps: [] });
     setDirty(true);
   };
 
@@ -695,7 +702,7 @@ export function Workflows({
     setBusy(true);
     setError("");
     try {
-      const saved = await api.saveWorkflow({ name: draft.name, workspace: draft.workspace, steps: draft.steps }, draft.id);
+      const saved = await api.saveWorkflow({ name: draft.name, steps: draft.steps }, draft.id);
       setDraft((current) => (current ? { ...current, id: saved.id } : current));
       setDirty(false);
       await load();
@@ -769,14 +776,18 @@ export function Workflows({
 
   // ---- pieces ----
 
-  const grouped = useMemo(() => {
-    const groups = new Map<string, Workflow[]>();
-    for (const flow of flows ?? []) {
-      const key = flow.workspace.replace(/[\\/]+$/, "").toLowerCase();
-      groups.set(key, [...(groups.get(key) ?? []), flow]);
-    }
-    return [...groups.values()];
-  }, [flows]);
+  // Where this workflow works and leaves its files, as it is named right now.
+  const folder = draft && root ? folderPathOf(root, draft.name) : "";
+  const noRoot = root === "" && (
+    <div className="banner is-warning flow-root-missing">
+      <span>还没设置工作流根目录。每个工作流会在根目录下用自己的名字建一个文件夹，运行产生的文件都放在里面。</span>
+      {onOpenSettings && (
+        <button type="button" className="quiet-button" onClick={onOpenSettings}>
+          去设置
+        </button>
+      )}
+    </div>
+  );
 
   const list = (
     <div className="flow-list">
@@ -794,11 +805,10 @@ export function Workflows({
           </button>
         </div>
       ) : (
-        grouped.map((group) => (
-          <section key={group[0].workspace} className="flow-list-group">
-            <h3 title={group[0].workspace}>{folderName(group[0].workspace)}</h3>
+        (
+          <section className="flow-list-group">
             <ul>
-              {group.map((flow) => (
+              {flows.map((flow) => (
                 <li key={flow.id}>
                   <button
                     type="button"
@@ -818,7 +828,7 @@ export function Workflows({
               ))}
             </ul>
           </section>
-        ))
+        )
       )}
     </div>
   );
@@ -826,22 +836,16 @@ export function Workflows({
   const editor = draft && (
     <div className={`flow-editor${current ? " has-step" : ""}`}>
       <div className="flow-canvas">
-        <div className="flow-meta">
-          <label className="flow-field">
-            <span>工作区</span>
-            <Select
-              ariaLabel="工作区"
-              placeholder="选择工作区"
-              searchHint="文件夹名或路径"
-              value={draft.workspace}
-              onChange={(workspace) => change({ workspace })}
-              options={[
-                ...(draft.workspace && !workspaces.includes(draft.workspace) ? [{ value: draft.workspace, label: folderName(draft.workspace), hint: draft.workspace }] : []),
-                ...workspaces.map((path) => ({ value: path, label: folderName(path), hint: path, icon: <FolderIcon /> })),
-              ]}
-            />
-          </label>
-        </div>
+        {folder && (
+          <div className="flow-meta">
+            {/* A long root gives way; the workflow's own folder at the end always shows. */}
+            <span className="flow-folder" title={folder}>
+              <FolderIcon />
+              <span className="flow-folder-root">{root}</span>
+              <span className="flow-folder-name">{`\\${folderNameOf(draft.name)}`}</span>
+            </span>
+          </div>
+        )}
         <div className="flow-start">
           <span className="flow-start-dot" />
           开始
@@ -878,7 +882,7 @@ export function Workflows({
               step={current}
               steps={draft.steps}
               tools={usable}
-              workspace={draft.workspace}
+              workspace={folder}
               catalog={catalog}
               models={models}
               onChange={(next) => changeSteps((steps) => updateStep(steps, current.id, () => next))}
@@ -940,7 +944,7 @@ export function Workflows({
             保存
           </button>
         )}
-        <button type="button" className="quiet-button is-primary" disabled={busy || !draft.steps.length || run?.status === "running"} onClick={() => void start()}>
+        <button type="button" className="quiet-button is-primary" disabled={busy || !draft.steps.length || !root || run?.status === "running"} onClick={() => void start()}>
           {busy ? <Spinner /> : <PlayIcon />}
           运行
         </button>
@@ -966,6 +970,7 @@ export function Workflows({
     <>
       {head}
       {tabs}
+      {noRoot}
       {error && <p className="banner is-warning flow-error">{error}</p>}
       {tab === "edit" ? editor : runsPane}
     </>
@@ -984,6 +989,7 @@ export function Workflows({
                 <PlusIcon />
               </button>
             </header>
+            {noRoot}
             {error && <p className="banner is-warning flow-error">{error}</p>}
             {list}
           </>
@@ -1004,7 +1010,12 @@ export function Workflows({
         {list}
       </nav>
       <section className="plugin-desk-main flow-main">
-        {body ?? (flows?.length ? <p className="blank">选一个工作流，或新建一个。</p> : null)}
+        {body ?? (
+          <>
+            {noRoot}
+            {flows?.length ? <p className="blank">选一个工作流，或新建一个。</p> : null}
+          </>
+        )}
       </section>
     </div>
   );

@@ -77,9 +77,13 @@ export type WorkflowStep = AiStep | ModelStep | CommandStep | IfStep | LoopStep;
 
 export interface Workflow {
   id: string;
+  /** Also its folder's name under the workflow root (设置 → 工作流), with what Windows refuses in a name replaced. */
   name: string;
-  /** The project folder it works in. */
-  workspace: string;
+  /**
+   * Where its runs work and leave their files: `<root>\<name>`. Worked out when it is read, never stored, so moving
+   * the root moves every workflow; empty while no root is set.
+   */
+  folder?: string;
   steps: WorkflowStep[];
   createdAt: string;
   updatedAt: string;

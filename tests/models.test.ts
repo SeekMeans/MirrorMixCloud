@@ -68,9 +68,9 @@ describe("workflow model step", () => {
         return '{"ok": false}';
       },
     });
+    engine.setSettings({ root: mkdtempSync(path.join(os.tmpdir(), "mm-flow-root-")) });
     const flow = engine.save({
       name: "评审",
-      workspace: "E:/p",
       steps: [
         { id: "m", kind: "model", name: "评审", modelId: "abc", system: "你评审 {{输入}}", prompt: "改动如下", json: true },
         { id: "c", kind: "command", name: "结果", command: "echo {{评审.ok}}" },

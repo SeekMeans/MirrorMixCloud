@@ -304,6 +304,12 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     setSettingsOpen(true);
   }, []);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  /** 设置 → 工作流 (its key is still "models"), from the workflow page when no root folder is set. */
+  const openWorkflowSettings = useCallback(() => {
+    setSettingsStart("models");
+    if (mobile) setScreen("settings");
+    else setSettingsOpen(true);
+  }, [mobile]);
 
   // 我的插件: what was added from the plugin market, kept on the PC so every device sees the same list.
   const [installed, setInstalled] = useState<string[] | null>(null);
@@ -852,6 +858,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               setWorkflowsOpen(false);
               chooseIn(item, id);
             }}
+            onOpenSettings={openWorkflowSettings}
           />
         </main>
       )}
@@ -1134,7 +1141,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
 
       {!isMember() && mobile && screen === "help" && <HelpDialog variant="page" onClose={() => setScreen("list")} />}
 
-      {WORKFLOWS_SHOWN && mobile && screen === "workflows" && <Workflows variant="page" catalog={catalog} tools={shownTools} onOpenSession={chooseIn} />}
+      {WORKFLOWS_SHOWN && mobile && screen === "workflows" && <Workflows variant="page" catalog={catalog} tools={shownTools} onOpenSession={chooseIn} onOpenSettings={openWorkflowSettings} />}
 
       {mobile && screen === "settings" && (
         <SettingsDialog

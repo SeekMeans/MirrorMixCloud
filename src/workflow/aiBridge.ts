@@ -43,7 +43,8 @@ export function supervisorAi(supervisor: Supervisor, options: { pollMs?: number;
         /* a session that cannot be held open here may still take a message */
       }
     } else {
-      id = (await supervisor.create(tool, request.workspace)).id;
+      // The workflow's own folder is new to every AI tool, so the session may start where none has been yet.
+      id = (await supervisor.create(tool, request.workspace, { allowNew: true })).id;
     }
     request.onSession(id);
     await supervisor.send(tool, id, prompt);
