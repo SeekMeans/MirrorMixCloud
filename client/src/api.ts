@@ -292,7 +292,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     error.code = body.error;
     error.status = response.status;
     // The server's own words, when it gave some (DNSMgr's reasons for the address application).
-    const detail = (body as { message?: unknown }).message;
+    // Or which field it is about (a workflow's run form names the input that is wrong).
+    const detail = (body as { message?: unknown }).message ?? (body as { detail?: unknown }).detail;
     if (typeof detail === "string" && detail) error.detail = detail;
     throw error;
   }
@@ -419,6 +420,8 @@ export type {
   Workflow,
   WorkflowStep,
   WorkflowCondition,
+  WorkflowFile,
+  WorkflowInput,
   WorkflowRun,
   RunSummary,
   StepRun,
@@ -539,7 +542,9 @@ export const api = {
   saveWorkflow: (flow: Partial<Workflow>, id?: string) =>
     request<Workflow>(id ? `/api/workflows/${id}` : "/api/workflows", { method: id ? "PUT" : "POST", body: JSON.stringify(flow) }),
   deleteWorkflow: (id: string) => request<{ ok: true }>(`/api/workflows/${id}`, { method: "DELETE" }),
-  runWorkflow: (id: string, input: string) => request<WorkflowRun>(`/api/workflows/${id}/run`, { method: "POST", body: JSON.stringify({ input }) }),
+  /** `input`: the free text of a workflow without typed inputs, or the run form's values by key. */
+  runWorkflow: (id: string, input: string | Record<string, string>) =>
+    request<WorkflowRun>(`/api/workflows/${id}/run`, { method: "POST", body: JSON.stringify(typeof input === "string" ? { input } : { inputs: input }) }),
   workflowRuns: (id: string) => request<{ runs: RunSummary[] }>(`/api/workflows/${id}/runs`),
   workflowRun: (runId: string) => request<WorkflowRun>(`/api/workflows/runs/${runId}`),
   stopWorkflowRun: (runId: string) => request<WorkflowRun>(`/api/workflows/runs/${runId}/stop`, { method: "POST" }),

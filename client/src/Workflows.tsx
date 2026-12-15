@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   api,
   type Catalog,
@@ -8,6 +8,8 @@ import {
   type ToolId,
   type Workflow,
   type WorkflowCondition,
+  type WorkflowFile,
+  type WorkflowInput,
   type WorkflowRun,
   type WorkflowStep,
 } from "./api";
@@ -17,6 +19,7 @@ import { Select } from "./Select";
 import { toolName } from "./text";
 import { folderNameOf, folderPathOf } from "../../src/workflow/folder";
 import { ROOT_CHANGED } from "./WorkflowSettings";
+import { TEMPLATES } from "./workflowTemplates";
 import {
   before,
   blankStep,
@@ -35,7 +38,6 @@ import {
 type Draft = Omit<Workflow, "id" | "createdAt" | "updatedAt" | "folder"> & { id?: string };
 
 const KIND_WORD: Record<WorkflowStep["kind"], string> = { ai: "AI 工具", model: "模型", command: "命令", if: "条件", loop: "循环" };
-const KINDS: WorkflowStep["kind"][] = ["ai", "model", "command", "if", "loop"];
 
 /** Starting points for a model step's prompt framework: role, task, rules, output. Picked, then edited. */
 const FRAMES: { name: string; text: string }[] = [
@@ -69,6 +71,35 @@ const errorWord = (code?: string) =>
     too_many_steps: "步骤太多了",
     not_found: "工作流已经不在了",
   })[code ?? ""] ?? "没有成功，请再试一次";
+/** An API failure in words; a run form's error names the input it is about. */
+const failText = (failure: unknown) => {
+  const { code, detail } = failure as { code?: string; detail?: string };
+  if (code === "input_required") return `“${detail}”必须填`;
+  if (code === "input_invalid") return `“${detail}”填得不对`;
+  return errorWord(code);
+};
+
+/** What the canvas pieces need from the page without passing it through every level. */
+const FlowContext = createContext<{ inputKeys: string[]; tools: ToolId[] }>({ inputKeys: [], tools: [] });
+
+/** `selected` when the 开始 node is open: its inputs are edited in the side panel like a step's settings. */
+/** The separator Windows writes between folders. */
+const SEP = String.fromCharCode(92);
+
+const START = "__start";
+
+const INPUT_TYPE_WORD: Record<WorkflowInput["type"], string> = { text: "文本", int: "整数", bool: "是/否", enum: "选项" };
+
+/** Files earlier steps leave in the folder, to tick as what a step reads. */
+function filesBefore(steps: WorkflowStep[], id: string): { path: string; from: string; note: string }[] {
+  const out: { path: string; from: string; note: string }[] = [];
+  for (const step of before(steps, id).earlier) {
+    if (step.kind === "ai") for (const file of step.writes ?? []) out.push({ path: file.path, from: step.name, note: file.note });
+    if (step.kind === "model" && step.saveAs) out.push({ path: step.saveAs, from: step.name, note: "" });
+  }
+  const seen = new Set<string>();
+  return out.filter((file) => (seen.has(file.path) ? false : (seen.add(file.path), true)));
+}
 
 function when(iso?: string): string {
   if (!iso) return "";
@@ -80,6 +111,10 @@ function when(iso?: string): string {
 function took(start: string, end?: string): string {
   const seconds = Math.max(0, Math.round(((end ? new Date(end).getTime() : Date.now()) - new Date(start).getTime()) / 1000));
   return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+}
+
+function sizeOf(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function StepMark({ step }: { step: Pick<WorkflowStep, "kind"> & { tool?: ToolId } }) {
@@ -115,7 +150,7 @@ function Blocks({
   slot: Slot;
   selected: string | null;
   onSelect: (id: string) => void;
-  onAdd: (slot: Slot, kind: WorkflowStep["kind"]) => void;
+  onAdd: (slot: Slot, kind: WorkflowStep["kind"], tool?: ToolId) => void;
   onMove: (id: string, by: -1 | 1) => void;
   onRemove: (id: string) => void;
   depth?: number;
@@ -135,6 +170,7 @@ function Blocks({
                   <em>{KIND_WORD[step.kind]}</em>
                 </span>
                 <span className="flow-card-sum">{summarize(step, toolName)}</span>
+                <FileChips step={step} />
               </span>
             </button>
             <span className="flow-card-tools">
@@ -172,34 +208,81 @@ function Blocks({
         </li>
       ))}
       <li className="flow-add-row">
-        <AddMenu compact={depth > 0} onPick={(kind) => onAdd(slot, kind)} />
+        <AddMenu compact={depth > 0} onPick={(kind, tool) => onAdd(slot, kind, tool)} />
       </li>
     </ol>
   );
 }
 
-function AddMenu({ onPick, compact }: { onPick: (kind: WorkflowStep["kind"]) => void; compact?: boolean }) {
-  const [open, setOpen] = useState(false);
-  return open ? (
-    <span className="flow-add-menu" role="menu">
-      {KINDS.map((kind) => (
-        <button
-          key={kind}
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            setOpen(false);
-            onPick(kind);
-          }}
-        >
-          <StepMark step={kind === "ai" ? { kind, tool: "claude" } : { kind }} />
-          {KIND_WORD[kind]}
-        </button>
+/**
+ * What can be added, in two rows: an AI tool picked by name (the node is that tool), or a node of its own kind
+ * (a model called through its API, a command, a condition, a loop).
+ */
+/** On a card: the files a step reads and leaves, the handoff between tools at a glance. */
+function FileChips({ step }: { step: WorkflowStep }) {
+  const reads = (step.kind === "ai" || step.kind === "model" ? (step.reads ?? []) : []).filter((file) => file.trim());
+  const writes = (step.kind === "ai" ? (step.writes ?? []).map((file) => file.path) : step.kind === "model" && step.saveAs ? [step.saveAs] : []).filter((file) => file.trim());
+  if (!reads.length && !writes.length) return null;
+  return (
+    <span className="flow-card-files">
+      {reads.map((file) => (
+        <span key={`r${file}`} className="flow-file-chip is-read" title={`读取 ${file}`}>
+          <span aria-hidden="true">↘</span>
+          {file}
+        </span>
       ))}
-      <button type="button" className="icon-button" aria-label="取消" onClick={() => setOpen(false)}>
+      {writes.map((file) => (
+        <span key={`w${file}`} className="flow-file-chip is-write" title={`产出 ${file}`}>
+          <span aria-hidden="true">↗</span>
+          {file}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function AddMenu({ onPick, compact }: { onPick: (kind: WorkflowStep["kind"], tool?: ToolId) => void; compact?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const { tools } = useContext(FlowContext);
+  const menu = useRef<HTMLDivElement>(null);
+  // Opened near the bottom of the canvas (or of a phone screen) it would sit half under the edge.
+  useEffect(() => {
+    if (open) menu.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [open]);
+  const choose = (kind: WorkflowStep["kind"], tool?: ToolId) => {
+    setOpen(false);
+    onPick(kind, tool);
+  };
+  const others: { kind: WorkflowStep["kind"]; label: string }[] = [
+    { kind: "model", label: "自定义模型" },
+    { kind: "command", label: "命令" },
+    { kind: "if", label: "条件" },
+    { kind: "loop", label: "循环" },
+  ];
+  return open ? (
+    <div ref={menu} className="flow-add-menu" role="menu">
+      <div className="flow-add-group">
+        <span className="flow-add-head">AI 工具</span>
+        {tools.map((tool) => (
+          <button key={tool} type="button" role="menuitem" onClick={() => choose("ai", tool)}>
+            <ToolIcon tool={tool} size={16} />
+            {toolName[tool]}
+          </button>
+        ))}
+      </div>
+      <div className="flow-add-group">
+        <span className="flow-add-head">其他</span>
+        {others.map((item) => (
+          <button key={item.kind} type="button" role="menuitem" onClick={() => choose(item.kind)}>
+            <StepMark step={{ kind: item.kind }} />
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <button type="button" className="icon-button flow-add-close" aria-label="取消" onClick={() => setOpen(false)}>
         <CloseIcon />
       </button>
-    </span>
+    </div>
   ) : (
     <button type="button" className={compact ? "flow-add is-compact" : "flow-add"} onClick={() => setOpen(true)}>
       <PlusIcon />
@@ -211,7 +294,12 @@ function AddMenu({ onPick, compact }: { onPick: (kind: WorkflowStep["kind"]) => 
 // ---------------- Step settings ----------------
 
 function Refs({ names, inLoop, onPick }: { names: string[]; inLoop: boolean; onPick: (ref: string) => void }) {
-  const refs = ["输入", ...names.map((name) => `${name}.输出`), ...(inLoop ? ["循环.当前项", "循环.次数"] : [])];
+  const { inputKeys } = useContext(FlowContext);
+  const refs = [
+    ...(inputKeys.length ? inputKeys.map((key) => `输入.${key}`) : ["输入"]),
+    ...names.map((name) => `${name}.输出`),
+    ...(inLoop ? ["循环.当前项", "循环.次数"] : []),
+  ];
   return (
     <span className="flow-refs" aria-label="可以引用的内容">
       {refs.map((ref) => (
@@ -343,6 +431,13 @@ function StepSettings({
             <Refs names={names} inLoop={inLoop} onPick={insert} />
             <em className="flow-hint">想让后面按字段取值，就让它回复 JSON，再用 {"{{名称.字段}}"}。</em>
           </label>
+          <ReadsField
+            available={filesBefore(steps, step.id)}
+            value={step.reads ?? []}
+            hint="开始前让它先读这些文件。前面步骤写出的文件会列在这里。"
+            onChange={(reads) => onChange({ ...step, reads })}
+          />
+          <WritesField value={step.writes ?? []} onChange={(writes) => onChange({ ...step, writes })} />
         </>
       )}
 
@@ -394,6 +489,17 @@ function StepSettings({
           <label className="flow-check">
             <input type="checkbox" checked={step.json === true} onChange={(event) => onChange({ ...step, json: event.target.checked })} />
             要求回复 JSON（后面用 {`{{${step.name}.字段}}`} 取值）
+          </label>
+          <ReadsField
+            available={filesBefore(steps, step.id)}
+            value={step.reads ?? []}
+            hint="模型自己打不开文件，勾选的文件内容会附在提示词后面发给它。"
+            onChange={(reads) => onChange({ ...step, reads })}
+          />
+          <label className="flow-field">
+            <span>回复保存为（可不填）</span>
+            <input value={step.saveAs ?? ""} placeholder="docs/评审意见.md" spellCheck={false} onChange={(event) => onChange({ ...step, saveAs: event.target.value })} />
+            <em className="flow-hint">存进工作流文件夹，后面的 AI 工具就能读到。</em>
           </label>
         </>
       )}
@@ -457,6 +563,91 @@ function StepSettings({
   );
 }
 
+/**
+ * 读取文件: ticks for what earlier steps write, plus paths typed by hand (a file the person put in the folder).
+ * Ticked files the earlier steps no longer write stay listed, so nothing is dropped without being seen.
+ */
+function ReadsField({
+  available,
+  value,
+  hint,
+  onChange,
+}: {
+  available: { path: string; from: string; note: string }[];
+  value: string[];
+  hint: string;
+  onChange: (reads: string[]) => void;
+}) {
+  const [typed, setTyped] = useState("");
+  const listed = [...available, ...value.filter((file) => !available.some((item) => item.path === file)).map((file) => ({ path: file, from: "", note: "" }))];
+  const toggle = (file: string) => onChange(value.includes(file) ? value.filter((item) => item !== file) : [...value, file]);
+  const add = () => {
+    const file = typed.trim();
+    if (file && !value.includes(file)) onChange([...value, file]);
+    setTyped("");
+  };
+  return (
+    <div className="flow-field">
+      <span>读取文件</span>
+      {listed.length > 0 && (
+        <ul className="flow-files">
+          {listed.map((file) => (
+            <li key={file.path}>
+              <label className="flow-file-row">
+                <input type="checkbox" checked={value.includes(file.path)} onChange={() => toggle(file.path)} />
+                <span className="flow-file-path">{file.path}</span>
+                <span className="flow-file-from">{file.from ? `来自 ${file.from}` : "手动添加"}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+      <span className="flow-file-add">
+        <input
+          value={typed}
+          placeholder="其他文件，如 docs/已有说明.md"
+          spellCheck={false}
+          onChange={(event) => setTyped(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              add();
+            }
+          }}
+        />
+        <button type="button" className="quiet-button" disabled={!typed.trim()} onClick={add}>
+          添加
+        </button>
+      </span>
+      <em className="flow-hint">{hint}</em>
+    </div>
+  );
+}
+
+/** 产出文件: what the tool must leave in the folder; the step fails when one is not written. */
+function WritesField({ value, onChange }: { value: WorkflowFile[]; onChange: (writes: WorkflowFile[]) => void }) {
+  const set = (index: number, change: Partial<WorkflowFile>) => onChange(value.map((file, at) => (at === index ? { ...file, ...change } : file)));
+  return (
+    <div className="flow-field">
+      <span>产出文件</span>
+      {value.map((file, index) => (
+        <div key={index} className="flow-write-row">
+          <input value={file.path} placeholder="docs/技术方案.md" spellCheck={false} aria-label="文件路径" onChange={(event) => set(index, { path: event.target.value })} />
+          <input value={file.note} placeholder="里面写什么，如：接口、数据结构" aria-label="文件说明" onChange={(event) => set(index, { note: event.target.value })} />
+          <button type="button" className="icon-button" aria-label="删掉这个文件" onClick={() => onChange(value.filter((_, at) => at !== index))}>
+            <CloseIcon />
+          </button>
+        </div>
+      ))}
+      <button type="button" className="flow-add is-compact" onClick={() => onChange([...value, { path: "", note: "" }])}>
+        <PlusIcon />
+        添加产出文件
+      </button>
+      <em className="flow-hint">它会被要求把结果写进这些文件，路径相对工作流文件夹；没写出来这一步就算失败。后面的步骤在“读取文件”里勾上就能读到。</em>
+    </div>
+  );
+}
+
 function LoopList({ step, names, inLoop, onChange }: { step: Extract<WorkflowStep, { kind: "loop" }>; names: string[]; inLoop: boolean; onChange: (step: WorkflowStep) => void }) {
   const { box, insert } = useInsert(step.list ?? "", (list) => onChange({ ...step, list }));
   return (
@@ -466,6 +657,324 @@ function LoopList({ step, names, inLoop, onChange }: { step: Extract<WorkflowSte
       <Refs names={names} inLoop={inLoop} onPick={insert} />
       <em className="flow-hint">循环里的步骤用 {"{{循环.当前项}}"} 拿到这一项。</em>
     </label>
+  );
+}
+
+// ---------------- Start: inputs ----------------
+
+/** The 开始 node on the canvas: the values a run asks for. */
+function StartCard({ inputs, selected, onSelect }: { inputs: WorkflowInput[]; selected: boolean; onSelect: () => void }) {
+  return (
+    <button type="button" className={selected ? "flow-start is-on" : "flow-start"} onClick={onSelect}>
+      <span className="flow-start-dot" />
+      <span className="flow-start-text">
+        <strong>开始</strong>
+        <span className="flow-start-inputs">
+          {inputs.length ? (
+            inputs.map((input) => (
+              <span key={input.key} className="flow-input-chip">
+                {input.key}
+                <em>{INPUT_TYPE_WORD[input.type]}</em>
+                {input.required && <i aria-label="必填">*</i>}
+              </span>
+            ))
+          ) : (
+            <span className="flow-start-none">运行时填一段文字 {"{{输入}}"}，点这里改成多个输入</span>
+          )}
+        </span>
+      </span>
+      <ChevronIcon />
+    </button>
+  );
+}
+
+/** The value control for one input: what the run form and a default both use. */
+function InputControl({ input, value, onChange, id }: { input: WorkflowInput; value: string; onChange: (value: string) => void; id?: string }) {
+  if (input.type === "bool") {
+    const on = value === "true";
+    return (
+      <span className="flow-segment" role="radiogroup" aria-label={input.key}>
+        {[true, false].map((choice) => (
+          <button key={String(choice)} type="button" role="radio" aria-checked={on === choice} className={on === choice ? "is-on" : ""} onClick={() => onChange(String(choice))}>
+            {choice ? "是" : "否"}
+          </button>
+        ))}
+      </span>
+    );
+  }
+  if (input.type === "enum") {
+    return (
+      <Select
+        ariaLabel={input.key}
+        sheet={false}
+        placeholder={input.options?.length ? "选择" : "先在下面写选项"}
+        value={value}
+        onChange={onChange}
+        options={(input.options ?? []).map((option) => ({ value: option, label: option }))}
+      />
+    );
+  }
+  if (input.type === "int") {
+    return <input id={id} inputMode="numeric" value={value} placeholder="整数" onChange={(event) => onChange(event.target.value.replace(/[^\d-]/g, ""))} />;
+  }
+  return <textarea id={id} rows={2} value={value} onChange={(event) => onChange(event.target.value)} />;
+}
+
+function InputsEditor({ inputs, onChange }: { inputs: WorkflowInput[]; onChange: (inputs: WorkflowInput[]) => void }) {
+  const set = (index: number, change: Partial<WorkflowInput>) => onChange(inputs.map((input, at) => (at === index ? { ...input, ...change } : input)));
+  const add = () => {
+    const taken = new Set(inputs.map((input) => input.key));
+    let key = "参数";
+    for (let n = 2; taken.has(key); n += 1) key = `参数${n}`;
+    onChange([...inputs, { key, type: "text" }]);
+  };
+  const keys = inputs.map((input) => input.key);
+  return (
+    <div className="flow-settings">
+      <p className="flow-hint flow-inputs-lead">运行时会弹出一张表让你填这些值，步骤里用 {"{{输入.名称}}"} 引用。</p>
+      {inputs.map((input, index) => {
+        const clash = keys.indexOf(input.key) !== index;
+        return (
+          <section key={index} className="flow-input-card">
+            <div className="flow-field-row">
+              <label className="flow-field">
+                <span>名称</span>
+                <input value={input.key} maxLength={30} onChange={(event) => set(index, { key: event.target.value.replace(/[{}.\s]/g, "") })} />
+              </label>
+              <label className="flow-field">
+                <span>类型</span>
+                <Select
+                  ariaLabel="类型"
+                  sheet={false}
+                  value={input.type}
+                  onChange={(type) =>
+                    set(index, {
+                      type: type as WorkflowInput["type"],
+                      default: undefined,
+                      options: type === "enum" ? (input.options?.length ? input.options : ["选项一", "选项二"]) : undefined,
+                    })
+                  }
+                  options={(Object.keys(INPUT_TYPE_WORD) as WorkflowInput["type"][]).map((type) => ({ value: type, label: INPUT_TYPE_WORD[type] }))}
+                />
+              </label>
+            </div>
+            {clash && <em className="flow-warn">和另一个输入重名了</em>}
+            {input.type === "enum" && (
+              <label className="flow-field">
+                <span>选项（每行一个）</span>
+                <textarea
+                  rows={3}
+                  value={(input.options ?? []).join("\n")}
+                  onChange={(event) => set(index, { options: event.target.value.split("\n") })}
+                  onBlur={() => set(index, { options: (input.options ?? []).map((option) => option.trim()).filter(Boolean) })}
+                />
+              </label>
+            )}
+            <div className="flow-field">
+              <span>默认值</span>
+              <InputControl input={input} value={input.default ?? ""} onChange={(value) => set(index, { default: value || undefined })} />
+            </div>
+            <label className="flow-field">
+              <span>说明（可不填）</span>
+              <input value={input.hint ?? ""} placeholder="填表时显示在下面" onChange={(event) => set(index, { hint: event.target.value || undefined })} />
+            </label>
+            <div className="flow-input-foot">
+              <label className="flow-check">
+                <input type="checkbox" checked={input.required === true} onChange={(event) => set(index, { required: event.target.checked || undefined })} />
+                必填
+              </label>
+              <span className="flow-ref-tag">{`{{输入.${input.key}}}`}</span>
+              <button type="button" className="icon-button" aria-label={`删除输入 ${input.key}`} onClick={() => onChange(inputs.filter((_, at) => at !== index))}>
+                <TrashIcon />
+              </button>
+            </div>
+          </section>
+        );
+      })}
+      <button type="button" className="flow-add" onClick={add}>
+        <PlusIcon />
+        添加输入
+      </button>
+    </div>
+  );
+}
+
+/** A centred card on a desk, a sheet from the bottom on a phone. */
+function Dialog({ title, phone, onClose, children }: { title: string; phone: boolean; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className={phone ? "flow-dialog-backdrop is-sheet" : "flow-dialog-backdrop"} onClick={onClose}>
+      <div className="flow-dialog" role="dialog" aria-modal="true" aria-label={title} onClick={(event) => event.stopPropagation()}>
+        <header className="flow-dialog-head">
+          <h3>{title}</h3>
+          <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}>
+            <CloseIcon />
+          </button>
+        </header>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** The run form: one field per input, or the one free text box of a workflow without inputs. */
+function RunDialog({
+  flow,
+  phone,
+  busy,
+  error,
+  onRun,
+  onClose,
+}: {
+  flow: Pick<Workflow, "name" | "inputs">;
+  phone: boolean;
+  busy: boolean;
+  error: string;
+  onRun: (input: string | Record<string, string>) => void;
+  onClose: () => void;
+}) {
+  const inputs = flow.inputs ?? [];
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(inputs.map((input) => [input.key, input.default ?? (input.type === "bool" ? "false" : "")])),
+  );
+  const [text, setText] = useState("");
+  const missing = inputs.filter((input) => input.required && !(values[input.key] ?? "").trim()).map((input) => input.key);
+  return (
+    <Dialog title={`运行“${flow.name}”`} phone={phone} onClose={onClose}>
+      <div className="flow-dialog-body">
+        {inputs.length ? (
+          inputs.map((input) => (
+            <div key={input.key} className="flow-field">
+              <span>
+                {input.key}
+                {input.required && <i className="flow-required">*</i>}
+                <em className="flow-type-tag">{INPUT_TYPE_WORD[input.type]}</em>
+              </span>
+              <InputControl id={`run-${input.key}`} input={input} value={values[input.key] ?? ""} onChange={(value) => setValues((now) => ({ ...now, [input.key]: value }))} />
+              {input.hint && <em className="flow-hint">{input.hint}</em>}
+            </div>
+          ))
+        ) : (
+          <label className="flow-field">
+            <span>输入 {"{{输入}}"}（可不填）</span>
+            <textarea rows={4} value={text} autoFocus={!phone} onChange={(event) => setText(event.target.value)} />
+          </label>
+        )}
+        {error && <p className="banner is-warning">{error}</p>}
+      </div>
+      <footer className="flow-dialog-foot">
+        {missing.length > 0 && <span className="flow-hint">还要填：{missing.join("、")}</span>}
+        <button type="button" className="quiet-button" onClick={onClose}>
+          取消
+        </button>
+        <button type="button" className="quiet-button is-primary" disabled={busy || missing.length > 0} onClick={() => onRun(inputs.length ? values : text)}>
+          {busy ? <Spinner /> : <PlayIcon />}
+          开始运行
+        </button>
+      </footer>
+    </Dialog>
+  );
+}
+
+/** 新建工作流: its name (also its folder's) and what it starts from. */
+function NewFlowDialog({
+  root,
+  taken,
+  phone,
+  busy,
+  error,
+  tools,
+  onCreate,
+  onClose,
+}: {
+  root: string;
+  taken: Set<string>;
+  phone: boolean;
+  busy: boolean;
+  error: string;
+  tools: ToolId[];
+  onCreate: (name: string, template: string) => void;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [template, setTemplate] = useState("blank");
+  const clean = name.trim();
+  const clash = Boolean(clean) && taken.has(folderNameOf(clean).toLowerCase());
+  const ready = Boolean(clean) && !clash && !busy;
+  return (
+    <Dialog title="新建工作流" phone={phone} onClose={onClose}>
+      <div className="flow-dialog-body">
+        <label className="flow-field">
+          <span>名称</span>
+          <input
+            value={name}
+            maxLength={60}
+            autoFocus={!phone}
+            placeholder="如：登录功能开发"
+            onChange={(event) => setName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && ready) onCreate(clean, template);
+            }}
+          />
+          {clash ? (
+            <em className="flow-warn">已经有同名的工作流了</em>
+          ) : root ? (
+            <em className="flow-hint flow-new-path">
+              <FolderIcon />
+              <span className="flow-folder-root">{root}</span>
+              <span className="flow-folder-name">{`${SEP}${folderNameOf(clean || "名称")}`}</span>
+            </em>
+          ) : (
+            <em className="flow-warn">还没设置工作流根目录，可以先建好，设了根目录才能运行</em>
+          )}
+        </label>
+        <div className="flow-field">
+          <span>从哪里开始</span>
+          <div className="flow-templates" role="radiogroup" aria-label="从哪里开始">
+            {TEMPLATES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="radio"
+                aria-checked={template === item.id}
+                className={template === item.id ? "flow-template is-on" : "flow-template"}
+                onClick={() => setTemplate(item.id)}
+              >
+                <span className="flow-template-name">
+                  {item.name}
+                  {item.tools.length > 0 && (
+                    <span className="flow-template-tools">
+                      {item.tools.map((tool) => (
+                        <ToolIcon key={tool} tool={tool} size={14} />
+                      ))}
+                    </span>
+                  )}
+                </span>
+                <span className="flow-template-lead">{item.lead}</span>
+                {item.tools.some((tool) => !tools.includes(tool)) && (
+                  <span className="flow-warn">
+                    {item.tools
+                      .filter((tool) => !tools.includes(tool))
+                      .map((tool) => toolName[tool])
+                      .join("、")}
+                    没有开启，运行前到 设置 → AI 工具 打开
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+        {error && <p className="banner is-warning">{error}</p>}
+      </div>
+      <footer className="flow-dialog-foot">
+        <button type="button" className="quiet-button" onClick={onClose}>
+          取消
+        </button>
+        <button type="button" className="quiet-button is-primary" disabled={!ready} onClick={() => onCreate(clean, template)}>
+          {busy ? <Spinner /> : <PlusIcon />}
+          创建
+        </button>
+      </footer>
+    </Dialog>
   );
 }
 
@@ -497,11 +1006,22 @@ function RunView({ run, onOpenSession, onStop }: { run: WorkflowRun; onOpenSessi
           </button>
         )}
       </header>
-      {run.input && (
-        <p className="flow-run-input">
-          <span>输入</span>
-          {run.input}
-        </p>
+      {run.inputs ? (
+        <dl className="flow-run-inputs">
+          {Object.entries(run.inputs).map(([key, value]) => (
+            <div key={key}>
+              <dt>{key}</dt>
+              <dd>{value === "true" ? "是" : value === "false" ? "否" : value || "—"}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        run.input && (
+          <p className="flow-run-input">
+            <span>输入</span>
+            {run.input}
+          </p>
+        )
       )}
       {run.error && <p className="banner is-warning">{run.error}</p>}
       <ol className="flow-run-steps">
@@ -550,6 +1070,17 @@ function RunView({ run, onOpenSession, onStop }: { run: WorkflowRun; onOpenSessi
                   <ToolIcon tool={entry.session.tool} size={14} />
                   打开会话
                 </button>
+              )}
+              {entry.files && entry.files.length > 0 && (
+                <ul className="flow-run-files">
+                  {entry.files.map((file) => (
+                    <li key={file.path} className={file.ok ? "is-ok" : "is-missing"}>
+                      <span aria-hidden="true">{file.ok ? "✓" : "✕"}</span>
+                      <code>{file.path}</code>
+                      <em>{file.ok ? (file.bytes !== undefined ? sizeOf(file.bytes) : "") : file.bytes !== undefined ? "这一步没有更新它" : "没有写出"}</em>
+                    </li>
+                  ))}
+                </ul>
               )}
               {shown && detail && (
                 <div className="flow-run-detail">
@@ -601,7 +1132,9 @@ export function Workflows({
   const [selected, setSelected] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [run, setRun] = useState<WorkflowRun | null>(null);
-  const [input, setInput] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [runError, setRunError] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // The root every workflow's folder is in: null while it is being read, "" when it is not set.
@@ -628,14 +1161,14 @@ export function Workflows({
     try {
       setFlows((await api.workflows()).workflows);
     } catch (failure) {
-      setError(errorWord((failure as { code?: string }).code));
+      setError(failText(failure));
     }
   }, []);
   useEffect(() => void load(), [load]);
 
   const pick = (flow: Workflow | null) => {
     if (dirty && !window.confirm("有没保存的修改，放弃吗？")) return false;
-    setDraft(flow ? { id: flow.id, name: flow.name, steps: flow.steps } : null);
+    setDraft(flow ? { id: flow.id, name: flow.name, inputs: flow.inputs ?? [], steps: flow.steps } : null);
     setDirty(false);
     setSelected(null);
     setRun(null);
@@ -643,6 +1176,15 @@ export function Workflows({
     setTab("edit");
     setError("");
     return true;
+  };
+  /** Opens a workflow just created, without asking about edits (there are none). */
+  const pickSaved = (flow: Workflow) => {
+    setDraft({ id: flow.id, name: flow.name, inputs: flow.inputs ?? [], steps: flow.steps });
+    setDirty(false);
+    setSelected(null);
+    setRun(null);
+    setRuns([]);
+    setTab("edit");
   };
 
   // The desk opens on the first workflow; a phone starts from the list.
@@ -687,14 +1229,27 @@ export function Workflows({
     setDirty(true);
   };
 
+  // 新建 asks for the name first: it is also the folder made under the root, straight away.
   const create = () => {
-    if (!pick(null)) return;
-    // A name no other workflow has, since the name is also its folder.
-    const taken = new Set((flows ?? []).map((flow) => folderNameOf(flow.name).toLowerCase()));
-    let name = "新工作流";
-    for (let n = 2; taken.has(folderNameOf(name).toLowerCase()); n += 1) name = `新工作流 ${n}`;
-    setDraft({ name, steps: [] });
-    setDirty(true);
+    if (dirty && !window.confirm("有没保存的修改，放弃吗？")) return;
+    setError("");
+    setCreating(true);
+  };
+  const createNamed = async (name: string, templateId: string) => {
+    const template = TEMPLATES.find((item) => item.id === templateId) ?? TEMPLATES[0];
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await api.saveWorkflow({ name, ...template.make() });
+      setDirty(false);
+      setCreating(false);
+      await load();
+      pickSaved(saved);
+    } catch (failure) {
+      setError(failText(failure));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const save = async (): Promise<Workflow | null> => {
@@ -702,32 +1257,44 @@ export function Workflows({
     setBusy(true);
     setError("");
     try {
-      const saved = await api.saveWorkflow({ name: draft.name, steps: draft.steps }, draft.id);
+      const saved = await api.saveWorkflow({ name: draft.name, inputs: draft.inputs ?? [], steps: draft.steps }, draft.id);
       setDraft((current) => (current ? { ...current, id: saved.id } : current));
       setDirty(false);
       await load();
       return saved;
     } catch (failure) {
-      setError(errorWord((failure as { code?: string }).code));
+      setError(failText(failure));
       return null;
     } finally {
       setBusy(false);
     }
   };
 
+  // 运行: saved first, then the form, unless there is nothing to ask (no inputs and no {{输入}} anywhere).
   const start = async () => {
     const saved = dirty || !draft?.id ? await save() : null;
-    const id = saved?.id ?? draft?.id;
+    if ((dirty || !draft?.id) && !saved) return;
+    const flow = saved ?? draft;
+    if (!flow) return;
+    const asks = (flow.inputs ?? []).length > 0 || JSON.stringify(flow.steps).includes("{{输入");
+    setRunError("");
+    if (asks) setRunning(true);
+    else void launch("");
+  };
+  const launch = async (input: string | Record<string, string>) => {
+    const id = draft?.id;
     if (!id) return;
     setBusy(true);
-    setError("");
+    setRunError("");
     try {
       const started = await api.runWorkflow(id, input);
+      setRunning(false);
       setRun(started);
       setTab("runs");
       void loadRuns(id);
     } catch (failure) {
-      setError(errorWord((failure as { code?: string }).code));
+      if (running) setRunError(failText(failure));
+      else setError(failText(failure));
     } finally {
       setBusy(false);
     }
@@ -740,7 +1307,7 @@ export function Workflows({
       try {
         await api.deleteWorkflow(draft.id);
       } catch (failure) {
-        setError(errorWord((failure as { code?: string }).code));
+        setError(failText(failure));
         return;
       }
     }
@@ -753,7 +1320,7 @@ export function Workflows({
     try {
       setRun(await api.workflowRun(id));
     } catch (failure) {
-      setError(errorWord((failure as { code?: string }).code));
+      setError(failText(failure));
     }
   };
 
@@ -767,8 +1334,14 @@ export function Workflows({
   };
 
   const names = draft ? new Set(flatten(draft.steps).map((step) => step.name)) : new Set<string>();
-  const add = (slot: Slot, kind: WorkflowStep["kind"]) => {
-    const step = blankStep(kind, names, usable[0]);
+  const add = (slot: Slot, kind: WorkflowStep["kind"], tool?: ToolId) => {
+    let step = blankStep(kind, names, tool ?? usable[0]);
+    // An AI node is named after its tool, which is what it is to the person (“Codex”, “Codex2”).
+    if (step.kind === "ai" && tool) {
+      let name = toolName[tool];
+      for (let n = 2; names.has(name); n += 1) name = `${toolName[tool]}${n}`;
+      step = { ...step, name };
+    }
     changeSteps((steps) => insertStep(steps, slot, step));
     setSelected(step.id);
   };
@@ -834,7 +1407,7 @@ export function Workflows({
   );
 
   const editor = draft && (
-    <div className={`flow-editor${current ? " has-step" : ""}`}>
+    <div className={`flow-editor${current || selected === START ? " has-step" : ""}`}>
       <div className="flow-canvas">
         {folder && (
           <div className="flow-meta">
@@ -846,11 +1419,7 @@ export function Workflows({
             </span>
           </div>
         )}
-        <div className="flow-start">
-          <span className="flow-start-dot" />
-          开始
-          <input value={input} placeholder="本次的输入 {{输入}}（可不填）" onChange={(event) => setInput(event.target.value)} />
-        </div>
+        <StartCard inputs={draft.inputs ?? []} selected={selected === START} onSelect={() => setSelected((now) => (now === START && !phone ? null : START))} />
         <Blocks
           steps={draft.steps}
           slot={{ parent: null, key: "steps" }}
@@ -864,6 +1433,23 @@ export function Workflows({
           }}
         />
       </div>
+      {selected === START && (
+        <aside className="flow-side" aria-label="开始节点">
+          {phone && <div className="flow-sheet-backdrop" onClick={() => setSelected(null)} />}
+          <div className="flow-side-inner">
+            <header className="flow-side-head">
+              <span className="flow-card-mark">
+                <span className="flow-start-dot" />
+              </span>
+              <h3>开始 · 输入</h3>
+              <button type="button" className="icon-button" aria-label="关闭" onClick={() => setSelected(null)}>
+                <CloseIcon />
+              </button>
+            </header>
+            <InputsEditor inputs={draft.inputs ?? []} onChange={(inputs) => change({ inputs })} />
+          </div>
+        </aside>
+      )}
       {current && (
         <aside className="flow-side" aria-label="步骤设置">
           {phone && <div className="flow-sheet-backdrop" onClick={() => setSelected(null)} />}
@@ -872,7 +1458,7 @@ export function Workflows({
               <span className="flow-card-mark">
                 <StepMark step={current.kind === "ai" ? { kind: "ai", tool: current.tool } : current} />
               </span>
-              <h3>{KIND_WORD[current.kind]}步骤</h3>
+              <h3>{current.kind === "ai" ? `${toolName[current.tool]} 步骤` : current.kind === "model" ? "自定义模型步骤" : `${KIND_WORD[current.kind]}步骤`}</h3>
               <button type="button" className="icon-button" aria-label="关闭" onClick={() => setSelected(null)}>
                 <CloseIcon />
               </button>
@@ -966,6 +1552,27 @@ export function Workflows({
     </nav>
   );
 
+  const taken = new Set((flows ?? []).map((flow) => folderNameOf(flow.name).toLowerCase()));
+  const dialogs = (
+    <>
+      {creating && (
+        <NewFlowDialog
+          root={root ?? ""}
+          taken={taken}
+          phone={phone}
+          busy={busy}
+          error={error}
+          tools={usable}
+          onCreate={(name, template) => void createNamed(name, template)}
+          onClose={() => setCreating(false)}
+        />
+      )}
+      {running && draft && (
+        <RunDialog flow={draft} phone={phone} busy={busy} error={runError} onRun={(input) => void launch(input)} onClose={() => setRunning(false)} />
+      )}
+    </>
+  );
+
   const body: ReactNode = draft ? (
     <>
       {head}
@@ -976,8 +1583,12 @@ export function Workflows({
     </>
   ) : null;
 
+  const context = { inputKeys: (draft?.inputs ?? []).map((input) => input.key).filter(Boolean), tools: usable };
+
   if (phone) {
     return (
+      <FlowContext.Provider value={context}>
+      {dialogs}
       <section className={`flow-page is-phone${draft ? " is-detail" : ""}`} aria-label="工作流">
         {draft ? (
           body
@@ -995,10 +1606,13 @@ export function Workflows({
           </>
         )}
       </section>
+      </FlowContext.Provider>
     );
   }
 
   return (
+    <FlowContext.Provider value={context}>
+    {dialogs}
     <div className="flow-page plugin-desk">
       <nav className="plugin-desk-nav" aria-label="工作流">
         <header className="plugin-desk-head">
@@ -1018,5 +1632,6 @@ export function Workflows({
         )}
       </section>
     </div>
+    </FlowContext.Provider>
   );
 }

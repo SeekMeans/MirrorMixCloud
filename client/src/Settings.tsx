@@ -460,7 +460,7 @@ export function SettingsDialog({
     if (sub) {
       const info = PAGES()[sub];
       return (
-        <section className="settings-page is-sub" aria-labelledby="settings-title">
+        <section className={`settings-page is-sub${sub === "models" ? " is-flows" : ""}`} aria-labelledby="settings-title">
           <header className="settings-head settings-subhead">
             <button type="button" className="icon-button settings-back" aria-label={tr("返回设置", "Back to settings")} onClick={closeSub}>
               <BackIcon />

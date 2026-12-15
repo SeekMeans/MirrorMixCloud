@@ -10,6 +10,31 @@ export interface WorkflowCondition {
   value: string;
 }
 
+/**
+ * One value asked for when a workflow starts, filled in a form and referred to as `{{输入.<key>}}`. Every value is
+ * kept as text: an integer as its digits, a yes/no as `true` / `false` (what a condition compares with).
+ */
+export interface WorkflowInput {
+  /** What steps write in `{{输入.<key>}}`, and the label in the run form. */
+  key: string;
+  type: "text" | "int" | "bool" | "enum";
+  /** The choices of an `enum`. */
+  options?: string[];
+  default?: string;
+  required?: boolean;
+  /** A line under the field in the run form. */
+  hint?: string;
+}
+
+/**
+ * A file a step leaves in the workflow's folder for later steps: how AI tools hand work to each other. `path` is
+ * relative to the folder and may hold references (`docs/{{输入.模块}}.md`); `note` tells the tool what goes in it.
+ */
+export interface WorkflowFile {
+  path: string;
+  note: string;
+}
+
 interface StepBase {
   id: string;
   /** How later steps refer to it: `{{name.输出}}`. */
@@ -25,6 +50,10 @@ export interface AiStep extends StepBase {
   tool: ToolId;
   session: string;
   prompt: string;
+  /** Files of earlier steps the tool is told to read before it starts (paths relative to the folder). */
+  reads?: string[];
+  /** Files it must write; the step fails when one is missing or was not touched by it. */
+  writes?: WorkflowFile[];
   /** Minutes before the step gives up waiting; 30 when unset. */
   timeoutMin?: number;
 }
@@ -40,6 +69,10 @@ export interface ModelStep extends StepBase {
   prompt: string;
   /** Asks for a JSON object, so later steps can read its fields. */
   json?: boolean;
+  /** Files whose text is put into the prompt: a model has no way to open them itself. */
+  reads?: string[];
+  /** Where its reply is saved, relative to the folder, for later steps to read. */
+  saveAs?: string;
   timeoutMin?: number;
 }
 
@@ -84,6 +117,8 @@ export interface Workflow {
    * the root moves every workflow; empty while no root is set.
    */
   folder?: string;
+  /** What the run form asks for. None: one free text box, `{{输入}}` (how workflows began). */
+  inputs?: WorkflowInput[];
   steps: WorkflowStep[];
   createdAt: string;
   updatedAt: string;
@@ -109,6 +144,8 @@ export interface StepRun {
   branch?: "then" | "else";
   /** The AI session that answered, to open from the run. */
   session?: { tool: ToolId; id: string };
+  /** The files it was to write, as they were found when it finished. */
+  files?: { path: string; ok: boolean; bytes?: number }[];
   error?: string;
 }
 
@@ -117,8 +154,10 @@ export interface WorkflowRun {
   workflowId: string;
   workflowName: string;
   status: RunStatus;
-  /** What was typed when it started: `{{输入}}`. */
+  /** What was typed when it started: `{{输入}}`; with typed inputs, their values one `key: value` per line. */
   input: string;
+  /** The typed inputs' values, by key. */
+  inputs?: Record<string, string>;
   startedAt: string;
   endedAt?: string;
   steps: StepRun[];

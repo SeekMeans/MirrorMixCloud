@@ -44,7 +44,7 @@ export function supervisorAi(supervisor: Supervisor, options: { pollMs?: number;
       }
     } else {
       // The workflow's own folder is new to every AI tool, so the session may start where none has been yet.
-      id = (await supervisor.create(tool, request.workspace, { allowNew: true })).id;
+      id = (await supervisor.create(tool, request.workspace, { allowNew: true, name: request.name })).id;
     }
     request.onSession(id);
     await supervisor.send(tool, id, prompt);

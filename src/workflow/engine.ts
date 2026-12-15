@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ToolId } from "../shared/types";
 import { folderNameOf } from "./folder";
@@ -9,6 +9,8 @@ import type {
   StepRun,
   Workflow,
   WorkflowCondition,
+  WorkflowFile,
+  WorkflowInput,
   WorkflowRun,
   WorkflowStep,
 } from "./types";
@@ -19,6 +21,8 @@ export class WorkflowError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    /** Which input or file it is about, for the page to name. */
+    readonly detail?: string,
   ) {
     super(code);
   }
@@ -41,6 +45,53 @@ function condition(value: unknown): WorkflowCondition {
   return { source: text(raw.source, 2_000), op, value: text(raw.value, 2_000) };
 }
 
+const INPUT_TYPES: WorkflowInput["type"][] = ["text", "int", "bool", "enum"];
+
+function inputs(value: unknown): WorkflowInput[] {
+  if (!Array.isArray(value)) return [];
+  const out: WorkflowInput[] = [];
+  const seen = new Set<string>();
+  for (const item of value.slice(0, 30)) {
+    const raw = (item ?? {}) as Record<string, unknown>;
+    // A key goes into {{输入.<key>}}, so it cannot hold what ends or splits a reference.
+    const key = text(raw.key, 30).replace(/[{}.\s]/g, "");
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const type = INPUT_TYPES.includes(raw.type as WorkflowInput["type"]) ? (raw.type as WorkflowInput["type"]) : "text";
+    const options =
+      type === "enum" && Array.isArray(raw.options)
+        ? [...new Set(raw.options.map((option) => text(option, 100).trim()).filter(Boolean))].slice(0, 50)
+        : undefined;
+    const fallback = text(raw.default, 2_000);
+    out.push({
+      key,
+      type,
+      ...(options ? { options } : {}),
+      ...(fallback ? { default: fallback } : {}),
+      ...(raw.required === true ? { required: true } : {}),
+      ...(text(raw.hint, 200).trim() ? { hint: text(raw.hint, 200).trim() } : {}),
+    });
+  }
+  return out;
+}
+
+const paths = (value: unknown): string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const out = [...new Set(value.map((item) => text(item, 300).trim()).filter(Boolean))].slice(0, 20);
+  return out.length ? out : undefined;
+};
+const files = (value: unknown): WorkflowFile[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const out = value
+    .map((item) => {
+      const raw = (item ?? {}) as Record<string, unknown>;
+      return { path: text(raw.path, 300).trim(), note: text(raw.note, 500).trim() };
+    })
+    .filter((file) => file.path)
+    .slice(0, 20);
+  return out.length ? out : undefined;
+};
+
 function steps(value: unknown, count: { n: number }): WorkflowStep[] {
   if (!Array.isArray(value)) return [];
   const out: WorkflowStep[] = [];
@@ -52,7 +103,17 @@ function steps(value: unknown, count: { n: number }): WorkflowStep[] {
     const minutes = (v: unknown) => (typeof v === "number" && v > 0 ? Math.min(v, 24 * 60) : undefined);
     if (raw.kind === "ai") {
       const tool = TOOLS.includes(raw.tool as ToolId) ? (raw.tool as ToolId) : "claude";
-      out.push({ id, name, kind: "ai", tool, session: text(raw.session, 200) || "new", prompt: text(raw.prompt), timeoutMin: minutes(raw.timeoutMin) });
+      out.push({
+        id,
+        name,
+        kind: "ai",
+        tool,
+        session: text(raw.session, 200) || "new",
+        prompt: text(raw.prompt),
+        reads: paths(raw.reads),
+        writes: files(raw.writes),
+        timeoutMin: minutes(raw.timeoutMin),
+      });
     } else if (raw.kind === "model") {
       out.push({
         id,
@@ -62,6 +123,8 @@ function steps(value: unknown, count: { n: number }): WorkflowStep[] {
         system: text(raw.system),
         prompt: text(raw.prompt),
         json: raw.json === true,
+        reads: paths(raw.reads),
+        saveAs: text(raw.saveAs, 300).trim() || undefined,
         timeoutMin: minutes(raw.timeoutMin),
       });
     } else if (raw.kind === "command") {
@@ -101,6 +164,7 @@ export function normalizeWorkflow(value: unknown, existing?: Workflow): Workflow
   return {
     id: existing?.id ?? randomUUID().replace(/-/g, "").slice(0, 16),
     name,
+    inputs: inputs(raw.inputs),
     steps: steps(raw.steps, { n: 0 }),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
@@ -120,6 +184,8 @@ export function cleanRoot(value: unknown): string {
 
 export interface Scope {
   input: string;
+  /** Typed inputs by key: `{{输入.<key>}}`. */
+  inputs?: Record<string, string>;
   results: Map<string, { output: string; exitCode?: number }>;
   loop?: { item: string; round: number };
 }
@@ -141,7 +207,7 @@ function jsonField(output: string, field: string[]): string {
 export function fillIn(template: string, scope: Scope): string {
   return template.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_, ref: string) => {
     const [head, ...rest] = ref.split(".").map((part) => part.trim());
-    if (head === "输入" || head === "input") return scope.input;
+    if (head === "输入" || head === "input") return rest.length ? (scope.inputs?.[rest.join(".")] ?? "") : scope.input;
     if (head === "循环" || head === "loop") {
       if (!scope.loop) return "";
       return rest[0] === "次数" || rest[0] === "round" ? String(scope.loop.round) : scope.loop.item;
@@ -180,6 +246,65 @@ export function holds(rule: WorkflowCondition, scope: Scope): boolean {
   }
 }
 
+// ---------- Run inputs: the form's values, checked against what the workflow asks for. ----------
+
+/** The values a run starts with, by key, or a WorkflowError naming the input that is wrong. */
+export function inputValues(asked: WorkflowInput[], given: unknown): Record<string, string> {
+  const raw = (given && typeof given === "object" ? given : {}) as Record<string, unknown>;
+  const out: Record<string, string> = {};
+  for (const input of asked) {
+    let value = raw[input.key];
+    if (value === undefined || value === null || value === "") value = input.default ?? "";
+    let shown = typeof value === "string" ? value.trim() : typeof value === "number" || typeof value === "boolean" ? String(value) : "";
+    if (input.type === "bool") {
+      if (shown === "" && !input.required) shown = "false";
+      if (["true", "是", "1", "yes"].includes(shown.toLowerCase())) shown = "true";
+      else if (["false", "否", "0", "no"].includes(shown.toLowerCase())) shown = "false";
+      else if (shown) throw new WorkflowError(400, "input_invalid", input.key);
+    }
+    if (!shown) {
+      if (input.required) throw new WorkflowError(400, "input_required", input.key);
+      out[input.key] = "";
+      continue;
+    }
+    if (input.type === "int" && !/^-?\d{1,15}$/.test(shown)) throw new WorkflowError(400, "input_invalid", input.key);
+    if (input.type === "enum" && !(input.options ?? []).includes(shown)) throw new WorkflowError(400, "input_invalid", input.key);
+    out[input.key] = shown.slice(0, 20_000);
+  }
+  return out;
+}
+
+// ---------- File handoff: what one step leaves in the folder for the next. ----------
+
+/** A step's file, inside the workflow's folder; a path leading out of it is refused. */
+export function fileIn(folder: string, relative: string): string {
+  const cleaned = relative.trim().replace(/^[\\/]+/, "");
+  const full = path.resolve(folder, cleaned);
+  const inside = path.relative(folder, full);
+  if (!cleaned || path.isAbsolute(cleaned) || inside.startsWith("..") || path.isAbsolute(inside)) throw new Error(`文件路径要在工作流文件夹里：${relative}`);
+  return full;
+}
+
+const READ_LIMIT = 60_000;
+
+/**
+ * What an AI step is told besides its prompt: which files to read first and which to leave behind. Put after the
+ * prompt, so the prompt still opens the message (that is how its reply is found in the transcript).
+ */
+export function handoffNote(flowName: string, stepName: string, reads: string[], writes: WorkflowFile[]): string {
+  if (!reads.length && !writes.length) return "";
+  const lines = ["", "", "---", `【工作流】这是工作流“${flowName}”里的“${stepName}”这一步。当前目录就是工作流的文件夹，前后步骤通过其中的文件交接。`];
+  if (reads.length) {
+    lines.push("", "开始前先完整阅读这些文件（前面步骤的产出），按其中的约定来做：");
+    for (const file of reads) lines.push(`- ${file}`);
+  }
+  if (writes.length) {
+    lines.push("", "完成后必须把结果写成下面这些文件（路径相对当前目录，已有就更新）。后面的步骤只能从这些文件里拿到你的成果：");
+    for (const file of writes) lines.push(`- ${file.path}${file.note ? `：${file.note}` : ""}`);
+  }
+  return lines.join("\n");
+}
+
 // ---------- What a step needs from the rest of MirrorMixCloud. ----------
 
 export interface AiRequest {
@@ -187,6 +312,8 @@ export interface AiRequest {
   /** null: a new session in `workspace`. */
   sessionId: string | null;
   workspace: string;
+  /** A new session's name in the list: the workflow's and the step's. */
+  name?: string;
   prompt: string;
   timeoutMs: number;
   signal: AbortSignal;
@@ -233,7 +360,8 @@ export interface WorkflowEngine {
   get(id: string): Workflow;
   save(value: unknown, id?: string): Workflow;
   remove(id: string): void;
-  run(id: string, input: string): WorkflowRun;
+  /** `input`: the free text of a workflow without typed inputs, or the run form's values by key. */
+  run(id: string, input: string | Record<string, unknown>): WorkflowRun;
   stop(runId: string): WorkflowRun;
   runs(workflowId: string): RunSummary[];
   getRun(runId: string): WorkflowRun;
@@ -400,6 +528,14 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
       }
     }
     writeJson(flowFile(flow.id), flow);
+    // The folder is there from the start, so the person can put files in it before the first run.
+    if (root) {
+      try {
+        mkdirSync(folderOf(flow.name, root), { recursive: true });
+      } catch {
+        /* made again when it runs, which reports why it cannot */
+      }
+    }
     return shown(flow, root);
   };
 
@@ -417,7 +553,7 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
     for (const run of old) rmSync(runFile(run.id), { force: true });
   };
 
-  const run = (id: string, input: string): WorkflowRun => {
+  const run = (id: string, input: string | Record<string, unknown>): WorkflowRun => {
     const flow = get(id);
     for (const entry of live.values()) if (entry.run.workflowId === id) throw new WorkflowError(409, "running");
     if (!flow.steps.length) throw new WorkflowError(400, "no_steps");
@@ -429,12 +565,15 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
     } catch {
       throw new WorkflowError(400, "root_unusable");
     }
+    const asked = flow.inputs ?? [];
+    const values = asked.length ? inputValues(asked, input) : undefined;
     const record: WorkflowRun = {
       id: randomUUID().replace(/-/g, "").slice(0, 16),
       workflowId: flow.id,
       workflowName: flow.name,
       status: "running",
-      input: text(input),
+      input: values ? asked.map((item) => `${item.key}: ${values[item.key]}`).join("\n") : text(typeof input === "string" ? input : ""),
+      ...(values ? { inputs: values } : {}),
       startedAt: new Date().toISOString(),
       steps: [],
     };
@@ -442,7 +581,7 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
     const save = () => writeJson(runFile(record.id), record);
     save();
 
-    const scope: Scope = { input: record.input, results: new Map() };
+    const scope: Scope = { input: record.input, inputs: values, results: new Map() };
     // AI sessions an earlier step used, for "step:<id>".
     const sessions = new Map<string, string>();
 
@@ -477,11 +616,20 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
             const earlier = step.session.startsWith("step:") ? sessions.get(step.session.slice(5)) : undefined;
             if (step.session.startsWith("step:") && !earlier) throw new Error("要接着的那一步还没有会话");
             const sessionId = step.session === "new" ? null : earlier ?? step.session;
+            const reads = (step.reads ?? []).map((file) => fillIn(file, scope).trim()).filter(Boolean);
+            const writes = (step.writes ?? []).map((file) => ({ path: fillIn(file.path, scope).trim(), note: fillIn(file.note, scope) })).filter((file) => file.path);
+            for (const file of [...reads, ...writes.map((item) => item.path)]) fileIn(workspace, file);
+            const missing = reads.filter((file) => !existsSync(fileIn(workspace, file)));
+            if (missing.length) throw new Error(`要读的文件还没有：${missing.join("、")}`);
+            const sent = prompt + handoffNote(flow.name, step.name, reads, writes);
+            entry.input = sent;
+            const began = Date.now();
             const reply = await deps.ai({
               tool: step.tool,
               sessionId,
               workspace,
-              prompt,
+              name: `${flow.name} · ${step.name}`,
+              prompt: sent,
               timeoutMs: (step.timeoutMin ?? 30) * 60_000,
               signal: abort.signal,
               onSession: (sid) => {
@@ -493,14 +641,39 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
             entry.session = { tool: step.tool, id: reply.sessionId };
             entry.output = reply.output.slice(0, OUTPUT_LIMIT);
             scope.results.set(step.name, { output: entry.output });
+            // Each file must be there and written during this step (a second earlier allows for coarse clocks).
+            entry.files = writes.map((file) => {
+              try {
+                const stat = statSync(fileIn(workspace, file.path));
+                return { path: file.path, ok: stat.isFile() && stat.mtimeMs >= began - 1_000, bytes: stat.size };
+              } catch {
+                return { path: file.path, ok: false };
+              }
+            });
+            const unwritten = entry.files.filter((file) => !file.ok).map((file) => file.path);
+            if (unwritten.length) {
+              entry.error = `没有写出：${unwritten.join("、")}`;
+              end(entry, "failed");
+              throw new Error(entry.error);
+            }
             end(entry, "ok");
           } else if (step.kind === "model") {
             if (!deps.model) throw new Error("模型管理不可用");
             if (!step.modelId) throw new Error("还没选模型");
             const system = fillIn(step.system, scope).trim();
-            const prompt = fillIn(step.prompt, scope).trim();
-            entry.input = system ? `【提示词框架】\n${system}\n\n【提示词】\n${prompt}` : prompt;
+            let prompt = fillIn(step.prompt, scope).trim();
             if (!prompt) throw new Error("提示词为空");
+            // A model cannot open files, so what it is to read goes into the prompt itself.
+            for (const file of (step.reads ?? []).map((item) => fillIn(item, scope).trim()).filter(Boolean)) {
+              let body: string;
+              try {
+                body = readFileSync(fileIn(workspace, file), "utf8");
+              } catch {
+                throw new Error(`要读的文件还没有：${file}`);
+              }
+              prompt += `\n\n【文件 ${file}】\n${body.length > READ_LIMIT ? `${body.slice(0, READ_LIMIT)}\n……（后面省略）` : body}`;
+            }
+            entry.input = system ? `【提示词框架】\n${system}\n\n【提示词】\n${prompt}` : prompt;
             const reply = await deps.model({
               modelId: step.modelId,
               system,
@@ -512,6 +685,13 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
             if (abort.signal.aborted) throw new Stopped();
             entry.output = reply.slice(0, OUTPUT_LIMIT);
             scope.results.set(step.name, { output: entry.output });
+            const saveAs = step.saveAs ? fillIn(step.saveAs, scope).trim() : "";
+            if (saveAs) {
+              const target = fileIn(workspace, saveAs);
+              mkdirSync(path.dirname(target), { recursive: true });
+              writeFileSync(target, reply);
+              entry.files = [{ path: saveAs, ok: true, bytes: Buffer.byteLength(reply) }];
+            }
             end(entry, "ok");
           } else if (step.kind === "command") {
             const line = fillIn(step.command, scope).trim();

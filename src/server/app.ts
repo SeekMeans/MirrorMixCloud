@@ -687,13 +687,14 @@ export function createApp(
             return sendJson(response, 200, { ok: true });
           }
           if (id && action === "run" && request.method === "POST") {
-            const body = await readJson<{ input?: unknown }>(request, 64_000);
-            return sendJson(response, 200, workflows.run(id, typeof body.input === "string" ? body.input : ""));
+            const body = await readJson<{ input?: unknown; inputs?: unknown }>(request, 64_000);
+            const given = body.inputs && typeof body.inputs === "object" ? (body.inputs as Record<string, unknown>) : typeof body.input === "string" ? body.input : "";
+            return sendJson(response, 200, workflows.run(id, given));
           }
           if (id && action === "runs" && request.method === "GET") return sendJson(response, 200, { runs: workflows.runs(id) });
           return sendJson(response, 405, { error: "bad_request" });
         } catch (error) {
-          if (error instanceof WorkflowError) return sendJson(response, error.status, { error: error.code });
+          if (error instanceof WorkflowError) return sendJson(response, error.status, { error: error.code, ...(error.detail ? { detail: error.detail } : {}) });
           throw error;
         }
       }
