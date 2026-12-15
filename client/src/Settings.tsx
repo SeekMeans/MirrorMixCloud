@@ -265,8 +265,8 @@ export function SettingsDialog({
           </div>
         )}
         <ul className="tool-cards">
-          {/* On a phone the tools that are on come first, the ones turned off after them; each keeps its usual order. */}
-          {(page && prefs ? [...ALL_TOOLS].sort((a, b) => Number(!prefs.tools.includes(a)) - Number(!prefs.tools.includes(b))) : ALL_TOOLS).map((tool) => {
+          {/* The tools that are on come first, the ones turned off after them; each keeps its usual order. */}
+          {(prefs ? [...ALL_TOOLS].sort((a, b) => Number(!prefs.tools.includes(a)) - Number(!prefs.tools.includes(b))) : ALL_TOOLS).map((tool) => {
             const shown = prefs ? prefs.tools.includes(tool) : true;
             const running = prefs?.status[tool].running;
             return (
@@ -701,8 +701,8 @@ export function SettingsDialog({
             </div>
             {member ? tab("wechat", () => <WeChatIcon />, HEADINGS().wechat.title) : (
               <>
-                {tab("tools", ComputerIcon, tr("AI 工具", "AI tools"))}
                 {tab("general", SlidersIcon, tr("通用设置", "General"))}
+                {tab("tools", ComputerIcon, tr("AI 工具", "AI tools"))}
                 {tab("remote", GlobeIcon, tr("外网访问", "Remote access"))}
                 {WORKFLOWS_SHOWN && tab("models", () => <FlowIcon />, tr("工作流", "Workflows"))}
               </>
