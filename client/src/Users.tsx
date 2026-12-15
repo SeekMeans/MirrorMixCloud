@@ -3,6 +3,7 @@ import { apiRequest } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Spinner } from "./icons";
 import { tr } from "./i18n";
+import { byServer } from "./platform";
 
 /** One user as the server lists them. */
 export interface UserRow {
@@ -41,7 +42,7 @@ function errorText(failure: Failure | undefined): string {
   if (failure?.detail) return failure.detail;
   switch (failure?.code) {
     case "bad_root":
-      return tr("根目录要写完整路径，例如 D:\\workspaces。", "Give the root as a full path, for example D:\\workspaces.");
+      return tr(`根目录要写完整路径，例如 ${byServer("D:\\workspaces", "/Users/me/workspaces")}。`, `Give the root as a full path, for example ${byServer("D:\\workspaces", "/Users/me/workspaces")}.`);
     case "no_root":
       return tr("先设置根目录，再添加用户。", "Set the root folder before adding users.");
     case "bad_slug":
@@ -166,7 +167,7 @@ export function UsersPanel() {
           <h3>{tr("根目录", "Root folder")}</h3>
           <label className="remote-slug">
             {tr("每个用户的文件夹建在这里，名字就是域名标识", "Each user's folder is made here, named after their domain identifier")}
-            <input value={root} autoFocus placeholder="D:\workspaces" onChange={(event) => setRoot(event.target.value)} spellCheck={false} />
+            <input value={root} autoFocus placeholder={byServer("D:\\workspaces", "/Users/me/workspaces")} onChange={(event) => setRoot(event.target.value)} spellCheck={false} />
           </label>
           <div className="remote-row">
             <button type="submit" className="quiet-button is-primary" disabled={!root.trim() || busy === "root" || root.trim() === data.root}>

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export interface CursorAgentBins {
@@ -16,10 +17,15 @@ function versionRank(name: string): number {
   return Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second));
 }
 
-/** The node binary and index.js the `agent` command actually runs. */
-export function resolveCursorAgent(root: string): CursorAgentBins | null {
+/**
+ * The node binary and index.js the `agent` command actually runs. `root` is the install folder: %LOCALAPPDATA%\\cursor-agent
+ * on Windows, ~/.local/share/cursor-agent on macOS and Linux (see defaultCursorAgentRoot).
+ */
+export function resolveCursorAgent(root: string, platform: NodeJS.Platform = process.platform): CursorAgentBins | null {
   if (!root || !existsSync(root)) return null;
-  const beside = path.join(root, "node.exe");
+  // The bundled Node is node.exe on Windows and plain `node` in the macOS/Linux install (~/.local/share/cursor-agent).
+  const nodeName = platform === "win32" ? "node.exe" : "node";
+  const beside = path.join(root, nodeName);
   const besideJs = path.join(root, "index.js");
   if (existsSync(beside) && existsSync(besideJs)) return { node: beside, js: besideJs };
   const versions = path.join(root, "versions");
@@ -30,7 +36,7 @@ export function resolveCursorAgent(root: string): CursorAgentBins | null {
     .sort((a, b) => b.rank - a.rank);
   for (const version of ranked) {
     const dir = path.join(versions, version.name);
-    const node = path.join(dir, "node.exe");
+    const node = path.join(dir, nodeName);
     const js = path.join(dir, "index.js");
     if (existsSync(node) && existsSync(js)) return { node, js };
   }
@@ -81,4 +87,18 @@ export function startCursorRun(
       child.kill();
     },
   };
+}
+
+/** Where Cursor's own installer puts the agent CLI on each system. */
+export function defaultCursorAgentRoot(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
+  if (platform === "win32") return path.join(env.LOCALAPPDATA || "", "cursor-agent");
+  return path.join(home, ".local", "share", "cursor-agent");
+}
+
+/** The Cursor app's own database (chats, pins, the chosen model). */
+export function defaultCursorStateDb(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
+  const tail = ["Cursor", "User", "globalStorage", "state.vscdb"];
+  if (platform === "win32") return path.join(env.APPDATA || "", ...tail);
+  if (platform === "darwin") return path.join(home, "Library", "Application Support", ...tail);
+  return path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), ...tail);
 }

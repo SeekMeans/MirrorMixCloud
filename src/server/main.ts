@@ -1,8 +1,9 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { chmodSync, existsSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { commandPtyCompatibility } from "../process/commandPty";
+import { commandPtyCompatibility, commandShell } from "../process/commandPty";
 import path from "node:path";
 import * as pty from "node-pty";
 import { createCursorUsageReader, cursorUsageQuota } from "../process/cursorUsage";
@@ -10,7 +11,7 @@ import { connectTarget, sshKeyTools } from "../ssh/connect";
 import { createSshManager } from "../ssh/manager";
 import { createSshStore } from "../ssh/store";
 import { dpapiBox } from "../settings/secrets";
-import type { ProcessInfo } from "../process/occupancy";
+import { parsePsListing, type ProcessInfo } from "../process/occupancy";
 import type { ToolId } from "../shared/types";
 import { createCursorComposer } from "../process/cursorComposer";
 import { createDesktopComposer } from "../process/desktopComposer";
@@ -21,16 +22,16 @@ import { queueCodexMessage } from "../process/codexQueue";
 import { moveToRecycleBin } from "../process/recycleBin";
 import { createHiddenSessions } from "../settings/hiddenSessions";
 import { createSessionNames } from "../settings/sessionNames";
-import { createCursorChat, resolveCursorAgent, startCursorRun } from "../process/cursorAgent";
+import { createCursorChat, defaultCursorAgentRoot, defaultCursorStateDb, resolveCursorAgent, startCursorRun } from "../process/cursorAgent";
 import { createDeepseekApp } from "../process/deepseekApp";
 import { deepseekExeFrom, readDeepseekKey, resolveDeepseek, startDeepseekRun, type DeepseekBins } from "../process/deepseekAgent";
 import { resolveAntigravity, startAntigravityRun, type AntigravityBins } from "../process/antigravityAgent";
 import { antigravityUsageQuota, createAntigravityUsageReader } from "../process/antigravityUsage";
 import { defaultAntigravityDirs } from "../catalog/antigravity";
 import { createWorkstationLock } from "../process/workstationLock";
-import { projectCliPaths, resolveBins, terminalEnv } from "../process/launch";
+import { projectCliPaths, resolveBins, runnableClaude, terminalEnv } from "../process/launch";
 import { createSupervisor } from "../process/supervisor";
-import { createTunnel, loadRemoteServer } from "../remote/tunnel";
+import { bundledFrpcFile, createTunnel, loadRemoteServer } from "../remote/tunnel";
 import { dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataDir";
 import { createSettingsStore, detectTools } from "../settings/toolSettings";
 import { readStatusLineQuota } from "../catalog/quotas";
@@ -53,6 +54,21 @@ const PROCESS_QUERY = [
   "$windows = @{}; Get-Process | Where-Object MainWindowTitle | ForEach-Object { $windows[$_.Id] = $_.MainWindowTitle }; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,Name,@{Name='WindowTitle';Expression={$windows[[int]$_.ProcessId]}} | ConvertTo-Json -Compress",
 ];
 const PROCESS_TTL_MS = 1500;
+const isWindows = process.platform === "win32";
+
+/**
+ * macOS: started from Finder, a launcher or a tray app, MirrorMixCloud inherits launchd's bare PATH
+ * (/usr/bin:/bin:/usr/sbin:/sbin), so `which` finds no codex, agy or cursor-agent and the CLIs it starts cannot find
+ * node or git either. The usual install folders (Homebrew on Apple silicon and Intel, the native installers'
+ * ~/.local/bin) are added after whatever PATH already holds, so a PATH set up by the person still wins.
+ */
+if (!isWindows) {
+  const have = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const extra = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", path.join(os.homedir(), ".local", "bin")].filter(
+    (dir) => !have.includes(dir) && existsSync(dir),
+  );
+  if (extra.length) process.env.PATH = [...have, ...extra].join(path.delimiter);
+}
 
 let processCache: { at: number; rows: ProcessInfo[] } = { at: 0, rows: [] };
 let processQueryRunning = false;
@@ -73,6 +89,11 @@ function keepProcesses(output: string) {
   };
 }
 
+// macOS and Linux read the list with `ps` instead of PowerShell (see parsePsListing).
+const PS_OPTIONS = { encoding: "utf8" as const, maxBuffer: 32 * 1024 * 1024 };
+const PS_NAMES = ["-axo", "pid=,ppid=,comm="];
+const PS_COMMANDS = ["-axww", "-o", "pid=,args="];
+
 /**
  * The process list takes a few hundred milliseconds to read. Asking for it never waits: the last list is
  * returned at once and a fresh one is fetched in the background, so the server keeps answering meanwhile.
@@ -80,25 +101,57 @@ function keepProcesses(output: string) {
 function listProcesses(): ProcessInfo[] {
   if (Date.now() - processCache.at >= PROCESS_TTL_MS && !processQueryRunning) {
     processQueryRunning = true;
-    execFile("powershell.exe", PROCESS_QUERY, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+    // A failed read is not retried in a tight loop either.
+    const settle = () => {
       processQueryRunning = false;
-      try {
-        if (!error) keepProcesses(stdout);
-      } catch {
-        /* keep the previous list */
-      }
-      // A failed read is not retried in a tight loop either.
       if (Date.now() - processCache.at >= PROCESS_TTL_MS) processCache = { ...processCache, at: Date.now() };
-    });
+    };
+    if (isWindows) {
+      execFile("powershell.exe", PROCESS_QUERY, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+        try {
+          if (!error) keepProcesses(stdout);
+        } catch {
+          /* keep the previous list */
+        }
+        settle();
+      });
+    } else {
+      execFile("ps", PS_NAMES, PS_OPTIONS, (nameError, names) => {
+        if (nameError) return settle();
+        execFile("ps", PS_COMMANDS, PS_OPTIONS, (commandError, commands) => {
+          if (!commandError) processCache = { at: Date.now(), rows: parsePsListing(names, commands) };
+          settle();
+        });
+      });
+    }
   }
   return processCache.rows;
 }
 
 // The first list is read before the server starts answering, so nothing is decided on an empty one.
 try {
-  keepProcesses(execFileSync("powershell.exe", PROCESS_QUERY, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, windowsHide: true }));
+  if (isWindows) keepProcesses(execFileSync("powershell.exe", PROCESS_QUERY, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, windowsHide: true }));
+  else processCache = { at: Date.now(), rows: parsePsListing(execFileSync("ps", PS_NAMES, PS_OPTIONS), execFileSync("ps", PS_COMMANDS, PS_OPTIONS)) };
 } catch {
   /* the background refresh will try again */
+}
+
+/**
+ * node-pty starts every PTY on macOS through its `spawn-helper`. pnpm (and some unzips) leave that file without its
+ * execute bit, and then every Claude, Codex and terminal launch fails with "posix_spawnp failed".
+ */
+if (!isWindows) {
+  try {
+    const ptyRoot = path.dirname(createRequire(import.meta.url).resolve("node-pty/package.json"));
+    for (const helper of [
+      path.join(ptyRoot, "prebuilds", `${process.platform}-${process.arch}`, "spawn-helper"),
+      path.join(ptyRoot, "build", "Release", "spawn-helper"),
+    ]) {
+      if (existsSync(helper) && (statSync(helper).mode & 0o111) === 0) chmodSync(helper, 0o755);
+    }
+  } catch (error) {
+    console.warn(`[setup] node-pty 的 spawn-helper 无法设为可执行：${error instanceof Error ? error.message : error}`);
+  }
 }
 
 const home = os.homedir();
@@ -113,7 +166,7 @@ const roots = {
   claudeProjectsDir: process.env.AIMISS_CLAUDE_ROOT || path.join(home, ".claude", "projects"),
   codexSessionsDir: process.env.AIMISS_CODEX_ROOT || path.join(home, ".codex", "sessions"),
   claudeDataDir: resolveClaudeDataDir(),
-  cursorStateDb: process.env.AIMISS_CURSOR_DB || path.join(process.env.APPDATA || "", "Cursor", "User", "globalStorage", "state.vscdb"),
+  cursorStateDb: process.env.AIMISS_CURSOR_DB || defaultCursorStateDb(),
   cursorProjectsDir: process.env.AIMISS_CURSOR_PROJECTS || path.join(home, ".cursor", "projects"),
   deepseekSessionsDir: process.env.AIMISS_DEEPSEEK_ROOT || path.join(home, ".dsh", "sessions"),
   antigravityDirs: process.env.AIMISS_ANTIGRAVITY_ROOT
@@ -121,7 +174,7 @@ const roots = {
     : defaultAntigravityDirs(home),
   hiddenSessionsFile: path.join(dataHome, "deleted-sessions.json"),
 };
-const cursorBins = resolveCursorAgent(process.env.AIMISS_CURSOR_AGENT || path.join(process.env.LOCALAPPDATA || "", "cursor-agent"));
+const cursorBins = resolveCursorAgent(process.env.AIMISS_CURSOR_AGENT || defaultCursorAgentRoot());
 // Cursor's monthly usage, from the CLI's own /usage panel (it signs in with its own login). Off in desktop-only mode,
 // which starts no CLI.
 const cursorUsage =
@@ -152,16 +205,17 @@ function deepseekBins(): DeepseekBins | null {
 }
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const projectClaudeBins = projectCliPaths(appRoot, "claude");
+const projectClaudeBins = projectCliPaths(appRoot, "claude", process.arch, process.platform, realpathSync).filter((file) => runnableClaude(file));
 
 function where(name: string): string[] {
   let onPath: string[] = [];
   try {
     // where.exe's own "not found" goes to stderr in the console's code page; a missing CLI is reported below instead.
-    onPath = execFileSync("where.exe", [name], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
+    // macOS and Linux have `which -a` for the same list.
+    onPath = execFileSync(isWindows ? "where.exe" : "which", isWindows ? [name] : ["-a", name], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
       .split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   } catch { /* nothing on PATH; the project dependency below may still be there */ }
-  const local = projectCliPaths(appRoot, name).filter(existsSync);
+  const local = (name === "claude" ? projectClaudeBins : projectCliPaths(appRoot, name)).filter(existsSync);
   return name === "claude" ? [...local, ...onPath] : [...onPath, ...local];
 }
 let antigravityFound: AntigravityBins | null | undefined;
@@ -268,10 +322,17 @@ const supervisor = createSupervisor({
     return startAntigravityRun(found, cwd, text, sessionId, onExit, appDataDir);
   },
   antigravityReady: () => Boolean(antigravityBins()),
-  submitAntigravityDesktop: (title, text, replaceDraft) => antigravityDesktop.submit(title, text, replaceDraft),
-  stopAntigravityDesktop: (title) => antigravityDesktop.stop(title),
-  antigravityDesktopOpen: () => detectTools(listProcesses()).antigravity.running,
-  workstationLocked: () => workstation.locked(),
+  // Typing into Antigravity's window and asking whether the screen is locked both go through Windows UI Automation
+  // (PowerShell). A Mac has neither, so there every Antigravity message goes through its CLI, and nothing waits on a
+  // lock check that would only fail to start powershell.exe.
+  ...(isWindows
+    ? {
+        submitAntigravityDesktop: (title: string, text: string, replaceDraft?: boolean) => antigravityDesktop.submit(title, text, replaceDraft),
+        stopAntigravityDesktop: (title: string) => antigravityDesktop.stop(title),
+        antigravityDesktopOpen: () => detectTools(listProcesses()).antigravity.running,
+        workstationLocked: () => workstation.locked(),
+      }
+    : {}),
   queueCodex: (id, cwd, text) => queueCodexMessage(bins, id, cwd, text, codexGuard(cwd)),
   spawn(spec) {
     if (desktopOnly) throw new Error("Desktop mode does not launch agent CLIs");
@@ -317,9 +378,13 @@ const remote = createTunnel({
   localPort: port,
   server: remoteServer.server,
   configFile: remoteConfigFile,
-  bundledFrpc: path.resolve("frpc.exe"),
+  bundledFrpc: path.resolve(bundledFrpcFile()),
   previewPort,
 });
+// Registered here, before anything below can throw: a crash (the port already taken by another MirrorMixCloud, say)
+// skips the SIGINT/SIGTERM handlers, and the frpc started above would stay behind, holding the same subdomain as the
+// instance that is still running.
+process.on("exit", () => remote.dispose());
 // `npm run dev`: the page comes from Vite and reloads itself on edits; the server restarts on its own edits.
 const dev = process.argv.includes("--dev");
 let devPages: PageServer["handle"] | null = null;
@@ -359,7 +424,8 @@ const server = createApp(supervisor, settings, {
   elevated: terminalElevation(),
   windowsPty: commandPtyCompatibility().windowsPty,
   open(cwd, cols, rows) {
-    const terminal = pty.spawn(process.env.ComSpec || "cmd.exe", [], {
+    const shell = commandShell();
+    const terminal = pty.spawn(shell.file, shell.args, {
       name: "xterm-256color",
       useConptyDll: commandPtyCompatibility().useConptyDll,
       cols,

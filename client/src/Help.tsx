@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { HelpEn } from "./HelpEn";
 import { useLanguage } from "./i18n";
+import { byServer } from "./platform";
 
 function Topic({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -16,9 +17,23 @@ const STATUS_LINE = `"statusLine": {
   "command": "node \\"E:/Me/AIMiss/scripts/claude-statusline.mjs\\""
 }`;
 
+/** The same setting on a Mac: a POSIX path, and the settings file under the home folder rather than %USERPROFILE%. */
+const STATUS_LINE_POSIX = `"statusLine": {
+  "type": "command",
+  "command": "node \\"/Users/me/MirrorMixCloud/scripts/claude-statusline.mjs\\""
+}`;
+
+/** The status line snippet and settings file for the computer MirrorMixCloud runs on. */
+export function statusLineSetup(): { snippet: string; file: string } {
+  return byServer(
+    { snippet: STATUS_LINE, file: "%USERPROFILE%\\.claude\\settings.json" },
+    { snippet: STATUS_LINE_POSIX, file: "~/.claude/settings.json" },
+  );
+}
+
 /** How to use MirrorMixCloud, in the order someone meets the features, in the interface language. */
 export function HelpContent() {
-  return useLanguage() === "en" ? <HelpEn statusLine={STATUS_LINE} /> : <HelpZh />;
+  return useLanguage() === "en" ? <HelpEn statusLine={statusLineSetup().snippet} /> : <HelpZh />;
 }
 
 function HelpZh() {
@@ -149,7 +164,10 @@ function HelpZh() {
           <li>
             SFTP：点文件夹进入，路径栏回到上级，可以上传（也可以直接把文件拖进来）、下载、新建文件夹、重命名、改权限和删除。删除文件夹会连里面的内容一起删，不能恢复。
           </li>
-          <li>密码、私钥和口令都加密保存在 %USERPROFILE%\.mirrormixcloud\ssh.json，只有这台电脑上你的 Windows 账户能解开，网页上也看不到它们。</li>
+          <li>{byServer(
+            "密码、私钥和口令都加密保存在 %USERPROFILE%\\.mirrormixcloud\\ssh.json，只有这台电脑上你的 Windows 账户能解开，网页上也看不到它们。",
+            "密码、私钥和口令都加密保存在 ~/.mirrormixcloud/ssh.json，密钥放在这台 Mac 的钥匙串里，网页上也看不到它们。",
+          )}</li>
         </ul>
       </Topic>
 
@@ -186,14 +204,22 @@ function HelpZh() {
             命令行的 /usage，每 15 分钟读一次，需要先在电脑终端里运行一次 agent login。
           </li>
           <li>
-            <strong>Claude</strong>：显示 <strong>5 小时限额</strong>，从 Claude 桌面版的用量面板里读。打开这个面板会把 Claude
-            窗口带到最前面，所以 MirrorMixCloud 只在锁屏时读（每分钟一次，读完马上关上）；你在电脑前时沿用上一次读到的数，超过 5 小时没读到就改显示周限额。想在电脑前也实时更新，可以用
-            Claude
-            的状态栏把数据交给 MirrorMixCloud（可选）：
+            {byServer(
+              <>
+                <strong>Claude</strong>：显示 <strong>5 小时限额</strong>，从 Claude 桌面版的用量面板里读。打开这个面板会把 Claude
+                窗口带到最前面，所以 MirrorMixCloud 只在锁屏时读（每分钟一次，读完马上关上）；你在电脑前时沿用上一次读到的数，超过 5 小时没读到就改显示周限额。想在电脑前也实时更新，可以用
+                Claude
+                的状态栏把数据交给 MirrorMixCloud（可选）：
+              </>,
+              <>
+                <strong>Claude</strong>：显示 <strong>5 小时限额</strong>和<strong>本周限额</strong>，数据来自 Claude 命令行的状态栏（Mac
+                上不读桌面版的用量面板）。需要设置一次：
+              </>,
+            )}
             <ol>
               <li>
-                打开 <code>%USERPROFILE%\.claude\settings.json</code>，在最外层的大括号里加上：
-                <pre>{STATUS_LINE}</pre>
+                打开 <code>{statusLineSetup().file}</code>，在最外层的大括号里加上：
+                <pre>{statusLineSetup().snippet}</pre>
                 路径换成你电脑上 MirrorMixCloud 所在的位置；已经有 statusLine 的，替换掉它。
               </li>
               <li>之后在命令行里用 Claude（包括 MirrorMixCloud 启动的会话）时，5 小时限额会自动更新到这里。</li>
@@ -207,7 +233,7 @@ function HelpZh() {
         <ul>
           <li>先在 MirrorMixCloud 小程序里申请地址。审核通过后，小程序会显示子域名和连接口令。</li>
           <li>在“设置 → 通用设置 → 外网访问”里打开开关，填这两项，保存后用 https://子域名.mm.seekmeans.cn 访问。</li>
-          <li>frpc.exe 已随 MirrorMixCloud 内置，外网访问开启时会自动运行，无需下载或填写路径。</li>
+          <li>frpc 已随 MirrorMixCloud 内置（Windows 为 frpc.exe，macOS 为 frpc-darwin-arm64 / frpc-darwin-amd64），外网访问开启时会自动运行，无需下载或填写路径。</li>
           <li>开关下面设置访问密码。从外网打开时只需要输入这个密码；在这台电脑上打开不用登录。</li>
         </ul>
       </Topic>

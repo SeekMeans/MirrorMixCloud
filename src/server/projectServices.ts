@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { isWindows, posix } from "../process/posix";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { MAX_SERVICES, type ProjectService, type ServiceAction, type ServiceView } from "../shared/projectServices";
@@ -178,10 +179,28 @@ export interface ProcessOps {
 /** The console host of a pseudo-terminal sits under the shell on some Windows builds; it is not a program the person started. */
 const CONSOLE_HOSTS = new Set(["conhost.exe", "openconsole.exe"]);
 
+/** macOS and Linux: the shell's children from `ps`, with each program's name (`comm`, its file name only). */
+function posixChildren(parents: number[]): Promise<Array<{ pid: number; parentPid: number; name: string }>> {
+  const wanted = new Set(parents);
+  return new Promise((resolve, reject) => {
+    execFile("ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf8", timeout: 15_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+      if (error) return reject(new ServiceError(503, "service_status"));
+      const rows: Array<{ pid: number; parentPid: number; name: string }> = [];
+      for (const line of stdout.split("\n")) {
+        const match = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
+        if (!match || !wanted.has(Number(match[2]))) continue;
+        rows.push({ pid: Number(match[1]), parentPid: Number(match[2]), name: path.basename(match[3].trim()) });
+      }
+      resolve(rows);
+    });
+  });
+}
+
 export const windowsProcesses: ProcessOps = {
   children(parents) {
     const ids = parents.filter((pid) => Number.isInteger(pid) && pid > 0);
     if (!ids.length) return Promise.resolve([]);
+    if (!isWindows) return posixChildren(ids);
     const filter = ids.map((pid) => `ParentProcessId=${pid}`).join(" OR ");
     const script = `Get-CimInstance Win32_Process -Filter '${filter}' | ForEach-Object { '' + $_.ProcessId + [char]9 + $_.ParentProcessId + [char]9 + $_.Name }`;
     return new Promise((resolve, reject) => {
@@ -198,6 +217,7 @@ export const windowsProcesses: ProcessOps = {
     });
   },
   killTree(pid) {
+    if (!isWindows) return posix.killTree(pid).then(() => !posix.alive(pid));
     return new Promise((resolve) => {
       // 128: no such process, so it already ended.
       execFile("taskkill.exe", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, timeout: 15_000 }, (error) => {
@@ -209,8 +229,10 @@ export const windowsProcesses: ProcessOps = {
 };
 
 /** The line typed into a service's tab: it moves to its folder first, in case someone cd'd elsewhere in that tab. */
-export function serviceLine(root: string, service: ProjectService): string {
+export function serviceLine(root: string, service: ProjectService, platform: NodeJS.Platform = process.platform): string {
   const folder = path.resolve(root, service.dir);
+  // The tab runs cmd.exe on Windows and the person's own shell (zsh, bash) elsewhere, where `cd /d` is an error.
+  if (platform !== "win32") return `cd '${folder.replace(/'/g, "'\\''")}' && ${service.command}\r`;
   return `cd /d "${folder}" && ${service.command}\r`;
 }
 

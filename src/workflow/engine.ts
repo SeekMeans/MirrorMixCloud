@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import path from "node:path";
 import type { ToolId } from "../shared/types";
 import { folderNameOf } from "./folder";
+import { posix } from "../process/posix";
 import type {
   RunSummary,
   StepRun,
@@ -380,7 +381,9 @@ export function runShell(request: CommandRequest): Promise<{ output: string; exi
           cwd: request.cwd,
           windowsHide: true,
         })
-      : spawn("/bin/sh", ["-c", request.command], { cwd: request.cwd });
+      : // macOS and Linux: the person's login shell (zsh on a Mac), so the command finds what Homebrew and nvm put
+        // on PATH. detached gives it a process group of its own, which kill() below stops with everything inside.
+        spawn(posix.shellCommand(request.command).file, posix.shellCommand(request.command).args, { cwd: request.cwd, detached: true });
     let output = "";
     const take = (chunk: Buffer) => {
       if (output.length < OUTPUT_LIMIT) output += chunk.toString("utf8");
@@ -389,6 +392,7 @@ export function runShell(request: CommandRequest): Promise<{ output: string; exi
     child.stderr.on("data", take);
     const kill = () => {
       if (windows && child.pid) spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true });
+      else if (child.pid) void posix.killTree(child.pid);
       else child.kill("SIGTERM");
     };
     let note = "";

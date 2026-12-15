@@ -1,4 +1,5 @@
 import { execFile, spawn as nodeSpawn, spawnSync } from "node:child_process";
+import { isWindows, posix } from "../process/posix";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -168,6 +169,7 @@ export const windowsServiceHost: ServiceHost = {
   bootedAt: () => Date.now() - os.uptime() * 1000,
   alive: alivePid,
   killTree(pid) {
+    if (!isWindows) return posix.killTree(pid);
     return new Promise((resolve) => {
       execFile("taskkill.exe", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, () => resolve());
     });
@@ -332,7 +334,7 @@ function splitArgs(rest: string): string[] {
 }
 
 /** Resolves a command or script definition into a concrete background launch spec. */
-export function resolveLaunchSpec(cmd: ServiceCommandDefinition, scriptsDir: string): ServiceLaunchSpec {
+export function resolveLaunchSpec(cmd: ServiceCommandDefinition, scriptsDir: string, platform: NodeJS.Platform = process.platform): ServiceLaunchSpec {
   if (cmd.mode === "command") {
     return { kind: "command", cwd: cmd.cwd, command: cmd.command };
   }
@@ -355,6 +357,13 @@ export function resolveLaunchSpec(cmd: ServiceCommandDefinition, scriptsDir: str
   }
   // Inline script body: materialize to a dedicated file in scriptsDir and run it asynchronously.
   mkdirSync(scriptsDir, { recursive: true });
+  // macOS and Linux: an inline script is a shell script (.sh, run by bash in the login shell's environment). A Mac has
+  // neither cmd.exe nor Windows PowerShell; PowerShell is used only when it was chosen by name (pwsh, if installed).
+  if (platform !== "win32" && cmd.scriptShell !== "powershell") {
+    const file = path.join(scriptsDir, `${cmd.id}.sh`);
+    writeFileSync(file, `${text.replace(/\r\n/g, "\n")}\n`, "utf8");
+    return { kind: "file", cwd: cmd.cwd, file, args: [] };
+  }
   if (cmd.scriptShell === "cmd") {
     const file = path.join(scriptsDir, `${cmd.id}.cmd`);
     const body = /^\s*@echo\s+off/i.test(text) ? text : `@echo off\r\nchcp 65001>nul\r\n${text}`;
@@ -406,7 +415,7 @@ export function createServiceManager(dir: string, host: ServiceHost = windowsSer
   const saveRuns = () => writeJson(runsFile, Object.fromEntries(runs));
   const logFile = (cmdId: string) => path.join(logDir, `${cmdId}.log`);
   const exitFile = (cmdId: string) => path.join(logDir, `${cmdId}.exit`);
-  const scriptFiles = (cmdId: string) => [path.join(scriptsDir, `${cmdId}.ps1`), path.join(scriptsDir, `${cmdId}.cmd`)];
+  const scriptFiles = (cmdId: string) => [path.join(scriptsDir, `${cmdId}.ps1`), path.join(scriptsDir, `${cmdId}.cmd`), path.join(scriptsDir, `${cmdId}.sh`)];
 
   const savedExit = (cmdId: string): number | null => {
     try {

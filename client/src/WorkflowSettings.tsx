@@ -3,12 +3,13 @@ import { api } from "./api";
 import { Spinner } from "./icons";
 import { ModelManager } from "./Models";
 import { tr, useLanguage } from "./i18n";
+import { byServer } from "./platform";
 
 /** Sent when the root changes, so a workflow page already open (behind the settings dialog) reads it again. */
 export const ROOT_CHANGED = "mirrormix:workflow-root";
 
 const ROOT_ERRORS: Record<string, () => string> = {
-  root_invalid: () => tr("要填完整的路径，比如 D:\\Workflows", "Use a full path, such as D:\\Workflows"),
+  root_invalid: () => tr(`要填完整的路径，比如 ${byServer("D:\\Workflows", "/Users/me/Workflows")}`, `Use a full path, such as ${byServer("D:\\Workflows", "/Users/me/Workflows")}`),
   root_unusable: () => tr("这个文件夹建不了，检查路径和权限", "That folder cannot be created. Check the path and permissions."),
 };
 
@@ -64,7 +65,7 @@ export function WorkflowSettings() {
         <div className="flow-root-row">
           <input
             value={root}
-            placeholder={saved === null ? tr("正在读取…", "Loading…") : "D:\\Workflows"}
+            placeholder={saved === null ? tr("正在读取…", "Loading…") : byServer("D:\\Workflows", "/Users/me/Workflows")}
             disabled={saved === null}
             spellCheck={false}
             aria-label={tr("工作流根目录", "Workflow root folder")}

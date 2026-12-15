@@ -765,7 +765,7 @@ export function createApp(
       if (settings && request.method === "POST" && url.pathname === "/api/settings/reset") {
         settings.forgetLanguage();
         remote?.reset();
-        return sendJson(response, 200, { ...settings.read(), status: settings.status(), host: os.hostname(), capabilities: supervisor.capabilities() });
+        return sendJson(response, 200, { ...settings.read(), status: settings.status(), host: os.hostname(), platform: process.platform, capabilities: supervisor.capabilities() });
       }
       if (settings && url.pathname === "/api/settings") {
         if (request.method === "PUT") {
@@ -791,7 +791,7 @@ export function createApp(
           const own = settings.read();
           // A member sees their own pins, never the owner's.
           const shown = member ? { ...own, pinned: settings.memberPins(member.slug) } : own;
-          return sendJson(response, 200, { ...shown, status: settings.status(), host: os.hostname(), capabilities: supervisor.capabilities() });
+          return sendJson(response, 200, { ...shown, status: settings.status(), host: os.hostname(), platform: process.platform, capabilities: supervisor.capabilities() });
         }
       }
       if (request.method === "GET" && url.pathname === "/api/catalog") {

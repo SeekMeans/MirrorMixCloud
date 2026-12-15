@@ -823,8 +823,18 @@ describe("resolveCursorAgent", () => {
     writeFileSync(path.join(older, "index.js"), "");
     writeFileSync(path.join(newer, "node.exe"), "");
     writeFileSync(path.join(newer, "index.js"), "");
-    expect(resolveCursorAgent(root)).toEqual({ node: path.join(newer, "node.exe"), js: path.join(newer, "index.js") });
-    expect(resolveCursorAgent(path.join(root, "missing"))).toBeNull();
+    expect(resolveCursorAgent(root, "win32")).toEqual({ node: path.join(newer, "node.exe"), js: path.join(newer, "index.js") });
+    expect(resolveCursorAgent(path.join(root, "missing"), "win32")).toBeNull();
+  });
+
+  it("finds the macOS install, whose bundled Node has no .exe", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aimiss-agent-"));
+    const build = path.join(root, "versions", "2026.11.2-00-00-00-bbbbbbb");
+    mkdirSync(build, { recursive: true });
+    writeFileSync(path.join(build, "node"), "");
+    writeFileSync(path.join(build, "index.js"), "");
+    expect(resolveCursorAgent(root, "darwin")).toEqual({ node: path.join(build, "node"), js: path.join(build, "index.js") });
+    expect(resolveCursorAgent(root, "win32")).toBeNull();
   });
 });
 

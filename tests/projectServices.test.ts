@@ -71,7 +71,9 @@ describe("project services", () => {
     expect(hub.list("p").map((tab) => tab.label)).toEqual(["1", "后端", "前端"]);
     expect(opened.slice(1)).toEqual([path.join(root, "server"), root]);
     expect(typed[1]).toEqual([serviceLine(root, { name: "后端", dir: "server", command: "npm run dev" })]);
-    expect(typed[1][0]).toBe(`cd /d "${path.join(root, "server")}" && npm run dev\r`);
+    // cmd.exe on Windows; the person's own shell (zsh, bash) on a Mac.
+    expect(serviceLine(root, { name: "后端", dir: "server", command: "npm run dev" }, "win32")).toBe(`cd /d "${path.join(root, "server")}" && npm run dev\r`);
+    expect(serviceLine("/srv/it's", { name: "后端", dir: "server", command: "npm run dev" }, "darwin")).toBe(`cd '/srv/it'\\''s/server' && npm run dev\r`);
     expect(started.focus).toBe(hub.serviceTab("p", "后端")!.tid);
 
     alive.set(500, 101); // the backend is running in its tab

@@ -4,6 +4,8 @@
  * cmd.exe behind the screen knows nothing of it.
  */
 
+import { byServer, posixServer } from "./platform";
+
 const HISTORY_KEY = "mirrormix.cmdHistory";
 /** Commands kept per folder; the oldest fall off. */
 const HISTORY_LIMIT = 200;
@@ -33,6 +35,29 @@ export const COMMON_COMMANDS = [
   "npx tsc --noEmit",
   "netstat -ano | findstr :",
   "tasklist | findstr ",
+];
+
+/** The same on a Mac (zsh/bash): ls instead of dir, clear instead of cls, lsof/ps instead of netstat/tasklist. */
+export const POSIX_COMMON_COMMANDS = [
+  "npm install",
+  "npm run dev",
+  "npm run build",
+  "npm test",
+  "npm start",
+  "git status",
+  "git pull",
+  "git push",
+  "git log --oneline -10",
+  "git diff --stat",
+  "git checkout ",
+  "git branch",
+  "ls -la",
+  "cd ..",
+  "clear",
+  "node -v",
+  "npx tsc --noEmit",
+  "lsof -nP -iTCP -sTCP:LISTEN | grep ",
+  "ps aux | grep ",
 ];
 
 export type SuggestSource = "history" | "script" | "shortcut" | "common";
@@ -111,7 +136,7 @@ export function suggest(
     ["history", sources.history ?? []],
     ["script", sources.scripts ?? []],
     ["shortcut", sources.shortcuts ?? []],
-    ["common", sources.common ?? COMMON_COMMANDS],
+    ["common", sources.common ?? byServer(COMMON_COMMANDS, POSIX_COMMON_COMMANDS)],
   ];
   const seen = new Set<string>([text]);
   const starts: Suggestion[] = [];
@@ -150,8 +175,8 @@ export class LineTracker {
         this.reset();
         continue;
       }
-      if (char === "\u0003" || (char === "\u001b" && data[i + 1] === undefined)) {
-        // Ctrl+C abandons the line; a lone Esc clears it in cmd.exe.
+      if (char === "\u0003" || (char === "\u001b" && data[i + 1] === undefined) || (char === "\u0015" && posixServer())) {
+        // Ctrl+C abandons the line; a lone Esc clears it in cmd.exe, Ctrl+U in zsh and bash.
         this.reset();
         continue;
       }

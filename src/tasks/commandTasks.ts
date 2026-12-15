@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn, execFile } from "node:child_process";
+import { isWindows, posix } from "../process/posix";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync, fstatSync } from "node:fs";
 import path from "node:path";
@@ -104,6 +105,7 @@ export const windowsHost: TaskHost = {
     }
   },
   killTree(pid) {
+    if (!isWindows) return posix.killTree(pid);
     return new Promise((resolve) => {
       execFile("taskkill.exe", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, () => resolve());
     });

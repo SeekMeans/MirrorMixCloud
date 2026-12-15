@@ -22,6 +22,7 @@ import { Select, type SelectOption } from "./Select";
 import { ChevronIcon, CloseIcon, EditIcon, FileIcon, FolderIcon, PlayIcon, PlusIcon, RefreshIcon, SearchIcon, ShieldQuestionIcon, Spinner, StopIcon, TrashIcon, UpIcon } from "./icons";
 
 import { tr, uiLocale } from "./i18n";
+import { byServer } from "./platform";
 // ---------------------------------------------------------------- server calls
 
 type Fail = Error & { code?: string; status?: number; question?: SshHostKeyQuestion };
@@ -107,7 +108,10 @@ const MESSAGES = (): Record<string, string> => ({
   connection_refused: tr("对方拒绝连接：端口没开或 SSH 服务没运行。", "Connection refused: the port is closed or SSH is not running."),
   connect_failed: tr("连不上这台主机。", "Cannot connect to this host."),
   jump_failed: tr("跳板机连上了，但它到不了目标主机。", "The jump host connected but cannot reach the target host."),
-  agent_failed: tr("没连上 SSH Agent：先在 Windows 里启动 OpenSSH Authentication Agent 服务，或打开 Pageant。", "Could not reach the SSH agent. Start the OpenSSH Authentication Agent service in Windows, or open Pageant."),
+  agent_failed: byServer(
+    tr("没连上 SSH Agent：先在 Windows 里启动 OpenSSH Authentication Agent 服务，或打开 Pageant。", "Could not reach the SSH agent. Start the OpenSSH Authentication Agent service in Windows, or open Pageant."),
+    tr("没连上 SSH Agent：在终端里运行 ssh-add 加载密钥（macOS 自带的 ssh-agent 会自动启动）。", "Could not reach the SSH agent. Run ssh-add in Terminal to load your key (macOS starts its ssh-agent on its own)."),
+  ),
   shell_failed: tr("连上了，但对方没有开出终端。", "Connected, but the host did not open a terminal."),
   too_many_sessions: tr("这台主机已经开了 8 个终端，先关掉几个。", "This host already has 8 terminals open; close some first."),
   bad_key: tr("这不是一把能识别的私钥。", "This is not a private key that can be read."),
@@ -751,7 +755,7 @@ function HostEditor({
             </Field>
           )}
           {form.auth === "password" && (
-            <Field label={tr("密码", "Password")} hint={host?.hasPassword ? tr("已保存。留空则不修改。", "Saved. Leave empty to keep it.") : tr("加密保存在这台电脑上，只有你的 Windows 账户能解开。", "Stored encrypted on this computer; only your Windows account can unlock it.")}>
+            <Field label={tr("密码", "Password")} hint={host?.hasPassword ? tr("已保存。留空则不修改。", "Saved. Leave empty to keep it.") : byServer(tr("加密保存在这台电脑上，只有你的 Windows 账户能解开。", "Stored encrypted on this computer; only your Windows account can unlock it."), tr("加密保存在这台电脑上，密钥在你的 macOS 钥匙串里。", "Stored encrypted on this computer, with the key in your macOS Keychain."))}>
               <input type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} />
               {host?.hasPassword && (
                 <label className="ssh-check">
@@ -788,7 +792,7 @@ function HostEditor({
               />
             </Field>
           )}
-          {form.auth === "agent" && <p className="ssh-field-hint">{tr("使用 Windows 的 OpenSSH Authentication Agent（或 Pageant）里已经加载的密钥。", "Uses the keys already loaded in Windows' OpenSSH Authentication Agent (or Pageant).")}</p>}
+          {form.auth === "agent" && <p className="ssh-field-hint">{byServer(tr("使用 Windows 的 OpenSSH Authentication Agent（或 Pageant）里已经加载的密钥。", "Uses the keys already loaded in Windows' OpenSSH Authentication Agent (or Pageant)."), tr("使用 ssh-agent 里已经加载的密钥（在终端运行 ssh-add 加载）。", "Uses the keys already loaded in ssh-agent (load one with ssh-add in Terminal)."))}</p>}
         </fieldset>
 
         <fieldset className="ssh-fieldset">

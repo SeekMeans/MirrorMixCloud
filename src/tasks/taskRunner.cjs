@@ -6,13 +6,17 @@ const { spawn } = require("node:child_process");
 const { writeFileSync } = require("node:fs");
 
 const [exitFile, cwd, command] = process.argv.slice(2);
-const child = spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"chcp 65001>nul & ${command}"`], {
-  cwd,
-  windowsHide: true,
-  windowsVerbatimArguments: true,
-  stdio: "inherit",
-  env: { ...process.env, FORCE_COLOR: "0" },
-});
+// macOS and Linux have no cmd.exe: the command runs in the person's own login shell instead (see posixProcess.cjs).
+const posixShell = process.platform === "win32" ? null : require("../process/posixProcess.cjs").shellCommand(command);
+const child = posixShell
+  ? spawn(posixShell.file, posixShell.args, { cwd, stdio: "inherit", env: { ...process.env, FORCE_COLOR: "0" } })
+  : spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"chcp 65001>nul & ${command}"`], {
+      cwd,
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+      stdio: "inherit",
+      env: { ...process.env, FORCE_COLOR: "0" },
+    });
 
 function done(code) {
   try {

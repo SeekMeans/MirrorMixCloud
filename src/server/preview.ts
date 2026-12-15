@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { isWindows, posix } from "../process/posix";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, createReadStream, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { MARKDOWN_FILE, markdownPage, markdownTitle } from "./markdownPage";
@@ -523,6 +524,19 @@ let portCache: { at: number; ports: ListeningPort[] } | null = null;
 /** The local ports something is listening on, read at most every few seconds. */
 export function listeningPorts(blocked: number[]): Promise<ListeningPort[]> {
   if (portCache && Date.now() - portCache.at < 4_000) return Promise.resolve(portCache.ports);
+  // macOS and Linux: lsof gives the same port/program pairs. Only loopback and every-interface listeners count, as
+  // on Windows; lsof names Python "Python" and cuts long names, which SERVERS already matches case-blind.
+  if (!isWindows) {
+    return posix.readSnapshot().then(({ listeners }) => {
+      const lines = listeners
+        .filter(({ address }) => ["127.0.0.1", "0.0.0.0", "*", "::", "::1", "localhost"].includes(address))
+        .map(({ port, name }) => `${port}\t${name}`)
+        .join("\n");
+      const ports = readListening(lines, blocked);
+      portCache = { at: Date.now(), ports };
+      return ports;
+    });
+  }
   return new Promise((resolve) => {
     execFile("powershell.exe", PORT_QUERY, { encoding: "utf8", windowsHide: true, timeout: 15_000 }, (error, stdout) => {
       const ports = error ? portCache?.ports ?? [] : readListening(stdout, blocked);

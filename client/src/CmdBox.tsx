@@ -10,6 +10,7 @@ import { ShortcutMenu } from "./ShortcutMenu";
 import type { RunRequest } from "./runCommand";
 
 import { tr } from "./i18n";
+import { byServer } from "./platform";
 const SIZE_KEY = "mirrormix.cmd.size";
 
 interface PanelSize {
@@ -481,8 +482,9 @@ export function CmdBox({
   const accept = (command: string) => {
     const current = tracker.current.line;
     const rest = command.startsWith(current) ? command.slice(current.length) : null;
-    // Esc clears what cmd.exe holds on its line before the whole suggestion is typed in.
-    if (!sendRaw(rest ?? `\u001b${command}`)) return;
+    // Esc clears what cmd.exe holds on its line before the whole suggestion is typed in. zsh and bash read Esc as the
+    // Meta key (Esc n would search history), so on a Mac it is Ctrl+U, which empties their line instead.
+    if (!sendRaw(rest ?? `${byServer("\u001b", "\u0015")}${command}`)) return;
     if (rest === null) tracker.current.reset();
     tracker.current.feed(rest ?? command);
     setTyped({ line: tracker.current.line, lost: tracker.current.lost });

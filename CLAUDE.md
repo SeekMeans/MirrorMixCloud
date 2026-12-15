@@ -10,7 +10,9 @@ APIs for conversations**: it reads each tool's own local records (Claude Code JS
 through PowerShell UI Automation. Four tools are supported in code (`ToolId = claude | codex | cursor | deepseek`),
 even though the README advertises three.
 
-Requires Node.js 22+ (`node:sqlite`). Windows-only in practice: PowerShell, `node-pty`, UI Automation, DPAPI.
+Requires Node.js 22+ (`node:sqlite`). Built for Windows (PowerShell, `node-pty`, UI Automation, DPAPI) and also runs
+on macOS, where every Windows-only call has a POSIX branch beside it (see "macOS" below). Never change a Windows
+branch while adding the Mac one.
 
 ## Commands
 
@@ -88,7 +90,7 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
   and WebSocket upgrades (extra origins only via `MIRRORMIX_ALLOWED_ORIGINS`); requests not made on this PC need the
   login gate (`src/server/loginSessions.ts`), which authenticates against the Windows account; secrets go through
   DPAPI (`src/settings/secrets.ts`). Remote access is expected to be a user-run tunnel in front of loopback
-  (`src/remote/tunnel.ts`, `mirrormix.config.json`, bundled `frpc.exe`).
+  (`src/remote/tunnel.ts`, `mirrormix.config.json`, bundled `frpc.exe`, or `frpc-darwin-{arm64,amd64}` on macOS — see `bundledFrpcFile`).
 - **A second HTTP server** (`src/server/preview.ts`, `AIMISS_PREVIEW_PORT`) serves project HTML previews on its own
   port so project files never share the app's origin.
 - **All mutable state lives outside the repo**: `~/.mirrormixcloud/` (`src/settings/dataDir.ts`, `AIMISS_DATA_DIR`;
@@ -102,6 +104,29 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
   from `src/` into `client/` must stay browser-safe (no `node:` imports).
 - `client/src/features.ts` hides built-but-unreleased features (`WORKFLOWS_SHOWN = false` currently hides 工作流 and
   模型管理). The server side for those stays active.
+
+## macOS
+
+The Mac support lives next to each Windows call, chosen by `process.platform`, with the Windows code left as it was:
+
+- Processes and ports: `ps`/`lsof` (`src/process/posixProcess.cjs`, typed by `posix.ts`; the detached `.cjs` runners
+  require it too) instead of Get-CimInstance/Get-NetTCPConnection; `killTree` instead of `taskkill /T /F`;
+  `parsePsListing` (occupancy.ts) for `listProcesses`. Commands typed into 任务/服务管理/workflows run in the person's
+  login shell (`$SHELL -lc`), page terminals in `$SHELL -l` (`commandShell`).
+- CLIs: `which -a` instead of `where.exe`; Claude from `claude-code-darwin-<arch>/claude` (`runnableClaude` skips the
+  npm wrapper's stub `bin/claude.exe`); node-pty's `spawn-helper` gets its execute bit at startup (pnpm drops it);
+  `main.ts` appends Homebrew and `~/.local/bin` to PATH. DeepSeek Harness is read from its `.app` bundle, cursor-agent
+  from `~/.local/share/cursor-agent`, Cursor's DB and the Claude app's records from `~/Library/Application Support`.
+- Not on a Mac: the desktop-window transports and the screen-lock check (UI Automation) are not wired, so Antigravity
+  always goes through `agy`. Secrets use an AES-GCM key kept in the login Keychain (`posixSeal`, prefix `mmk1:`);
+  older base64-only values still open. Deleted files go to `~/.Trash`. frpc is `frpc-darwin-{arm64,amd64}`.
+- Limits (设置 → AI 工具): Claude's come only from `scripts/claude-statusline.mjs` set as `statusLine` in
+  `~/.claude/settings.json` (Help shows the Mac snippet); Codex from its session JSONL; Cursor's month needs
+  `cursor-agent`, Antigravity's needs `agy`. Without them the card shows the model / 暂无数据, not an error.
+- The page learns the server's OS from `/api/settings` (`platform`, `client/src/platform.ts`: `byServer`) for
+  examples, hints and the terminal's command suggestions (Ctrl+U, not Esc, clears a zsh line).
+- Tests that encode Windows behaviour pass `"win32"` explicitly where the function takes a platform. About 18 older
+  tests still assume Windows paths and fail on a Mac; compare against that baseline rather than expecting all green.
 
 ## Internationalization
 

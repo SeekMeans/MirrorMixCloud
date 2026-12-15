@@ -3,6 +3,7 @@ import { api, type ModelView, type Workflow } from "./api";
 import { BackIcon, EditIcon, FlowIcon, PlusIcon, Spinner, TrashIcon } from "./icons";
 import { flatten } from "./workflowSteps";
 import { Select } from "./Select";
+import { byServer } from "./platform";
 
 /** Services that speak the OpenAI chat format; choosing one fills in its address and a common model name. */
 export const MODEL_PRESETS: { id: string; name: string; mark: string; baseUrl: string; model: string; keyless?: boolean }[] = [
@@ -280,7 +281,7 @@ export function ModelManager() {
                 去掉已保存的密钥
               </label>
             )}
-            <em className="flow-hint">密钥用 Windows 加密保存在这台电脑上，不会再显示出来。</em>
+            <em className="flow-hint">{byServer("密钥用 Windows 加密保存在这台电脑上，不会再显示出来。", "密钥加密保存在这台电脑上（解密用的钥匙在 macOS 钥匙串里），不会再显示出来。")}</em>
           </label>
           <label className="flow-field is-short">
             <span>温度（可不填）</span>

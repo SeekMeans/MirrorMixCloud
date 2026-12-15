@@ -35,7 +35,30 @@ function quoteCmd(value) {
   return `"${String(value).replace(/"/g, '""')}"`;
 }
 
+/**
+ * macOS and Linux: there is no cmd.exe or PowerShell, so a command line and a .bat/.cmd/.ps1-less script run in the
+ * person's login shell (see posixProcess.cjs). .js/.py/.sh keep their own interpreters, as on Windows; python is
+ * python3 on a Mac, where plain `python` is usually missing.
+ */
+function launchPosix() {
+  const { shellCommand } = require("../process/posixProcess.cjs");
+  const options = { cwd: spec.cwd, stdio: "inherit", env };
+  if (spec.kind === "file") {
+    const ext = path.extname(spec.file).toLowerCase();
+    const args = Array.isArray(spec.args) ? spec.args : [];
+    if (ext === ".js" || ext === ".mjs" || ext === ".cjs") return spawn(process.execPath, [spec.file, ...args], options);
+    if (ext === ".py") return spawn("python3", [spec.file, ...args], options);
+    if (ext === ".ps1") return spawn("pwsh", ["-NoProfile", "-File", spec.file, ...args], options);
+    const quoted = [spec.file, ...args].map((part) => `'${String(part).replace(/'/g, "'\\''")}'`).join(" ");
+    const shell = shellCommand(ext === ".sh" ? `bash ${quoted}` : quoted);
+    return spawn(shell.file, shell.args, options);
+  }
+  const shell = shellCommand(spec.command);
+  return spawn(shell.file, shell.args, options);
+}
+
 function launchChild() {
+  if (process.platform !== "win32") return launchPosix();
   if (spec.kind === "file") {
     const ext = path.extname(spec.file).toLowerCase();
     const args = Array.isArray(spec.args) ? spec.args : [];

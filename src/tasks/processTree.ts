@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { isWindows, posix } from "../process/posix";
 
 /** What a running task's process tree is doing right now. */
 export interface TreeInfo {
@@ -97,6 +98,16 @@ let pending: Promise<Snapshot> | null = null;
 /** Processes and listening ports on this PC, read at most every few seconds and never twice at once. */
 export function readSnapshot(): Promise<Snapshot> {
   if (cache && Date.now() - cache.at < 3_000) return Promise.resolve(cache.snapshot);
+  // macOS and Linux: ps for the tree, lsof for the listening ports (see posixProcess.cjs).
+  if (!isWindows) {
+    pending ??= posix.readSnapshot().then((read) => {
+      const snapshot: Snapshot = { processes: read.processes, listeners: read.listeners.map(({ port, pid }) => ({ port, pid })) };
+      cache = { at: Date.now(), snapshot };
+      pending = null;
+      return snapshot;
+    });
+    return pending;
+  }
   pending ??= new Promise<Snapshot>((resolve) => {
     execFile("powershell.exe", QUERY, { encoding: "utf8", windowsHide: true, timeout: 15_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
       const snapshot = error ? cache?.snapshot ?? { processes: [], listeners: [] } : parseSnapshot(stdout);

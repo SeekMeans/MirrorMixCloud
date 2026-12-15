@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { byServer } from "./platform";
 
 function Topic({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -133,7 +134,10 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
           <li>
             SFTP: click folders to go in and use the path bar to go up; upload (or drag files in), download, create folders, rename, change permissions and delete. Deleting a folder deletes everything in it and cannot be undone.
           </li>
-          <li>Passwords, private keys and passphrases are stored encrypted in %USERPROFILE%\.mirrormixcloud\ssh.json; only your Windows account on this computer can unlock them, and the page never shows them.</li>
+          <li>{byServer(
+            "Passwords, private keys and passphrases are stored encrypted in %USERPROFILE%\\.mirrormixcloud\\ssh.json; only your Windows account on this computer can unlock them, and the page never shows them.",
+            "Passwords, private keys and passphrases are stored encrypted in ~/.mirrormixcloud/ssh.json, with the key kept in this Mac's Keychain; the page never shows them.",
+          )}</li>
         </ul>
       </Topic>
 
@@ -169,10 +173,17 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
             <strong>Cursor</strong>: billed monthly, so it shows how much of <strong>this month&apos;s allowance</strong> is used; hover to see the plan, Auto and API usage and the reset day. It comes from /usage in Cursor&apos;s command line, read every 15 minutes, which needs agent login run once in a terminal on the computer.
           </li>
           <li>
-            <strong>Claude</strong>: shows the <strong>5-hour limit</strong>, read from the Claude desktop app&apos;s usage panel. Opening that panel brings the Claude window to the front, so MirrorMixCloud reads it only while the computer is locked (once a minute, closing it right after); while you are at the computer it keeps the last reading, and after 5 hours without one it shows the weekly limit. To keep it live while you are at the computer, you can have Claude&apos;s status line hand the data to MirrorMixCloud (optional):
+            {byServer(
+              <>
+                <strong>Claude</strong>: shows the <strong>5-hour limit</strong>, read from the Claude desktop app&apos;s usage panel. Opening that panel brings the Claude window to the front, so MirrorMixCloud reads it only while the computer is locked (once a minute, closing it right after); while you are at the computer it keeps the last reading, and after 5 hours without one it shows the weekly limit. To keep it live while you are at the computer, you can have Claude&apos;s status line hand the data to MirrorMixCloud (optional):
+              </>,
+              <>
+                <strong>Claude</strong>: shows the <strong>5-hour</strong> and <strong>weekly limits</strong>, handed over by Claude&apos;s command-line status line (on a Mac the desktop app&apos;s usage panel is not read). Set it up once:
+              </>,
+            )}
             <ol>
               <li>
-                Open <code>%USERPROFILE%\.claude\settings.json</code> and add this inside the outermost braces:
+                Open <code>{byServer("%USERPROFILE%\\.claude\\settings.json", "~/.claude/settings.json")}</code> and add this inside the outermost braces:
                 <pre>{statusLine}</pre>
                 Change the path to where MirrorMixCloud is on your computer; replace any existing statusLine.
               </li>
@@ -187,7 +198,7 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
         <ul>
           <li>Request an address in the MirrorMixCloud mini program first. Once approved, it shows the subdomain and connection token.</li>
           <li>Turn on the switch in Settings → General → Remote access, fill in both, save, then visit https://subdomain.mm.seekmeans.cn.</li>
-          <li>frpc.exe is built into MirrorMixCloud and runs by itself while remote access is on; there is nothing to download or set.</li>
+          <li>frpc is built into MirrorMixCloud (frpc.exe on Windows, frpc-darwin-arm64 / frpc-darwin-amd64 on macOS) and runs by itself while remote access is on; there is nothing to download or set.</li>
           <li>Remote sign-in uses this computer&apos;s Windows account and password.</li>
         </ul>
       </Topic>

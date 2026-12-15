@@ -12,6 +12,7 @@ import {
 import { tr, uiLocale } from "./i18n";
 import { useMobile } from "./useMobile";
 import { ChevronIcon, EditIcon, FileIcon, PlusIcon, RefreshIcon, Spinner, TrashIcon } from "./icons";
+import { byServer, posixServer } from "./platform";
 
 const MODE_LABEL = (): Record<ServiceCommandMode, string> => ({
   command: tr("命令行", "Command"),
@@ -300,7 +301,7 @@ function CommandForm({
           {tr("执行目录（必填）", "Working directory (required)")}
           <input
             value={draft.cwd}
-            placeholder={"E:\\project\\api"}
+            placeholder={byServer("E:\\project\\api", "/Users/me/project/api")}
             spellCheck={false}
             required
             onChange={(e) => set({ cwd: e.target.value })}
@@ -362,9 +363,10 @@ function CommandForm({
               value={draft.scriptShell ?? "auto"}
               onChange={(e) => set({ scriptShell: e.target.value as ScriptShell })}
             >
-              <option value="auto">{tr("自动（文件按扩展名 / 内联用 PowerShell）", "Auto (by extension / PowerShell inline)")}</option>
-              <option value="powershell">PowerShell (.ps1)</option>
-              <option value="cmd">CMD / Batch (.cmd)</option>
+              {/* A Mac runs an inline script as a shell script; PowerShell there means pwsh, if it is installed. */}
+              <option value="auto">{byServer(tr("自动（文件按扩展名 / 内联用 PowerShell）", "Auto (by extension / PowerShell inline)"), tr("自动（文件按扩展名 / 内联用 shell 脚本）", "Auto (by extension / shell script inline)"))}</option>
+              <option value="powershell">{byServer("PowerShell (.ps1)", "PowerShell (pwsh, .ps1)")}</option>
+              {!posixServer() && <option value="cmd">CMD / Batch (.cmd)</option>}
             </select>
           </label>
         )}
