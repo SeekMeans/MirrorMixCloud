@@ -1,3 +1,4 @@
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import type { LaunchRequest, ToolBins, ToolId } from "../shared/types";
 
@@ -107,20 +108,66 @@ function packageBin(shim: string, ...segments: string[]): string {
 /**
  * The CLI this app declares in package.json. where.exe only searches PATH, so the copy under node_modules stays
  * invisible unless npm itself started the process and prepended node_modules/.bin.
+ *
+ * On Windows the platform package ships `claude.exe`. Elsewhere it ships a plain `claude`, and the wrapper's
+ * `bin/claude.exe` is only a stub script that prints "native binary not installed" until the package's install script
+ * has copied the real one over it (npm 12 and pnpm skip install scripts), so the platform package comes first there.
+ * pnpm keeps the platform package beside the wrapper inside its own store rather than in node_modules/@anthropic-ai,
+ * so that sibling, found through the wrapper's real path, is tried too.
  */
-export function projectCliPaths(appRoot: string, name: string, arch = process.arch): string[] {
+export function projectCliPaths(
+  appRoot: string,
+  name: string,
+  arch = process.arch,
+  platform: NodeJS.Platform = process.platform,
+  realPath: (file: string) => string = (file) => file,
+): string[] {
   const modules = path.join(appRoot, "node_modules");
   if (name === "codex") return [path.join(modules, "@openai", "codex", "bin", "codex.js")];
   if (name !== "claude") return [];
   const scope = path.join(modules, "@anthropic-ai");
   const wrapper = path.join(scope, "claude-code");
-  const platform = `claude-code-win32-${arch}`;
+  if (platform !== "win32") {
+    const pkg = `claude-code-${platform}-${arch}`;
+    let store = "";
+    try {
+      store = path.join(path.dirname(realPath(wrapper)), pkg, "claude");
+    } catch {
+      /* the wrapper is not installed */
+    }
+    const candidates = [
+      path.join(scope, pkg, "claude"),
+      path.join(wrapper, "node_modules", "@anthropic-ai", pkg, "claude"),
+      ...(store ? [store] : []),
+      path.join(wrapper, "bin", "claude.exe"),
+    ];
+    return [...new Set(candidates)];
+  }
+  const winPackage = `claude-code-win32-${arch}`;
   // npm may nest the optional platform package. It can run even when the postinstall link was skipped.
   return [
-    path.join(wrapper, "node_modules", "@anthropic-ai", platform, "claude.exe"),
-    path.join(scope, platform, "claude.exe"),
+    path.join(wrapper, "node_modules", "@anthropic-ai", winPackage, "claude.exe"),
+    path.join(scope, winPackage, "claude.exe"),
     path.join(wrapper, "bin", "claude.exe"),
   ];
+}
+
+/**
+ * Whether a Claude Code file found on disk can actually run. Outside Windows the npm wrapper's `bin/claude.exe` is a
+ * kilobyte-sized stub until its install script ran (see projectCliPaths); picking it would start a CLI that only prints
+ * an install error, ahead of a working `claude` on PATH. The real binary is hundreds of megabytes.
+ */
+export function runnableClaude(file: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform === "win32") return true;
+  try {
+    // A platform package folder without its package.json is the remains of an interrupted install, not a package: on
+    // one Mac it held an unsigned, half-written `claude` that macOS killed at once (exit 137) on every launch.
+    const dir = path.dirname(file);
+    if (path.basename(dir).startsWith("claude-code-") && !existsSync(path.join(dir, "package.json"))) return false;
+    return statSync(file).size > 1_000_000;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -132,12 +179,15 @@ export function resolveBins(
   nodeExe: string,
   readHelp?: (file: string) => string,
   fileExists: (file: string) => boolean = () => true,
+  platform: NodeJS.Platform = process.platform,
 ): ToolBins {
   const candidates = (name: string) => {
     const result = where(name);
     return typeof result === "string" ? [result] : result ?? [];
   };
-  const claudeExe = candidates("claude").map((shim) => shim.toLowerCase().endsWith("claude.exe")
+  // On Windows PATH holds npm's .cmd/.ps1 shims, which a PTY cannot start, so the real claude.exe behind them is used.
+  // Elsewhere what `which` finds (the native installer's ~/.local/bin/claude, a Homebrew or npm symlink) runs as is.
+  const claudeExe = candidates("claude").map((shim) => platform !== "win32" || shim.toLowerCase().endsWith("claude.exe")
     ? shim
     : packageBin(shim, "@anthropic-ai", "claude-code", "bin", "claude.exe")).find(fileExists) ?? "";
   let codexExe: string | undefined;

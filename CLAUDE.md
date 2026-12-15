@@ -88,7 +88,7 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
   and WebSocket upgrades (extra origins only via `MIRRORMIX_ALLOWED_ORIGINS`); requests not made on this PC need the
   login gate (`src/server/loginSessions.ts`), which authenticates against the Windows account; secrets go through
   DPAPI (`src/settings/secrets.ts`). Remote access is expected to be a user-run tunnel in front of loopback
-  (`src/remote/tunnel.ts`, `mirrormix.config.json`, bundled `frpc.exe`).
+  (`src/remote/tunnel.ts`, `mirrormix.config.json`, bundled `frpc.exe`, or `frpc-darwin-{arm64,amd64}` on macOS — see `bundledFrpcFile`).
 - **A second HTTP server** (`src/server/preview.ts`, `AIMISS_PREVIEW_PORT`) serves project HTML previews on its own
   port so project files never share the app's origin.
 - **All mutable state lives outside the repo**: `~/.mirrormixcloud/` (`src/settings/dataDir.ts`, `AIMISS_DATA_DIR`;

@@ -207,7 +207,7 @@ function HelpZh() {
         <ul>
           <li>先在 MirrorMixCloud 小程序里申请地址。审核通过后，小程序会显示子域名和连接口令。</li>
           <li>在“设置 → 通用设置 → 外网访问”里打开开关，填这两项，保存后用 https://子域名.mm.seekmeans.cn 访问。</li>
-          <li>frpc.exe 已随 MirrorMixCloud 内置，外网访问开启时会自动运行，无需下载或填写路径。</li>
+          <li>frpc 已随 MirrorMixCloud 内置（Windows 为 frpc.exe，macOS 为 frpc-darwin-arm64 / frpc-darwin-amd64），外网访问开启时会自动运行，无需下载或填写路径。</li>
           <li>开关下面设置访问密码。从外网打开时只需要输入这个密码；在这台电脑上打开不用登录。</li>
         </ul>
       </Topic>

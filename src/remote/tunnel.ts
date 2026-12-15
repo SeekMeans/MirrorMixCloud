@@ -1,5 +1,5 @@
 import { execFileSync, spawn as spawnProcess } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -180,6 +180,18 @@ export function accessPasswordMatches(hash: string | undefined, password: string
   return want.length > 0 && timingSafeEqual(want, got);
 }
 
+/**
+ * The frpc binary MirrorMixCloud ships for a platform, relative to the install root. All of them are the same frp
+ * release (0.61.0) taken from github.com/fatedier/frp: Windows keeps its long-standing `frpc.exe`, and macOS has one
+ * per CPU (`frpc-darwin-arm64` for Apple silicon, `frpc-darwin-amd64` for Intel). Anything else gets a name that is not
+ * shipped, so the page says frpc is missing instead of trying to run a binary built for another system.
+ */
+export function bundledFrpcFile(platform: NodeJS.Platform = process.platform, arch: string = process.arch): string {
+  if (platform === "win32") return "frpc.exe";
+  const cpu = arch === "x64" ? "amd64" : arch;
+  return `frpc-${platform}-${cpu}`;
+}
+
 export interface FrpcProcess {
   onLine(callback: (line: string) => void): void;
   onExit(callback: (code: number | null) => void): void;
@@ -197,7 +209,7 @@ export interface TunnelDeps {
   server?: RemoteServer;
   /** Shown on the page as where the server settings live. */
   configFile?: string;
-  /** The frpc.exe shipped with MirrorMixCloud and launched for this tunnel. */
+  /** The frpc shipped with MirrorMixCloud for this platform (see `bundledFrpcFile`), launched for this tunnel. */
   bundledFrpc?: string;
   spawn?: (file: string, args: string[], env: Record<string, string>) => FrpcProcess;
   seal?: (secret: string) => string;
@@ -512,7 +524,16 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   const shared: RemoteServer = deps.server ?? DEFAULT_SERVER;
   const bundledFrpc = () => {
     const file = deps.bundledFrpc;
-    return file && existsSync(file) && statSync(file).isFile() ? file : null;
+    if (!file || !existsSync(file) || !statSync(file).isFile()) return null;
+    // Unpacking a zip or copying the folder can drop the execute bit on macOS, and spawn then fails with EACCES.
+    if (process.platform !== "win32" && (statSync(file).mode & 0o111) === 0) {
+      try {
+        chmodSync(file, 0o755);
+      } catch {
+        /* read-only install: spawn reports it */
+      }
+    }
+    return file;
   };
   const urlOf = (config: Pick<RemoteConfig, "subdomain">) => publicUrl(config.subdomain, shared.domain);
 
@@ -611,7 +632,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     }
     const binary = frpcBinary();
     if (!binary) {
-      setStatus("error", "MirrorMixCloud 自带的 frpc.exe 不存在。请重新安装 MirrorMixCloud。");
+      setStatus("error", `MirrorMixCloud 自带的 frpc（${path.basename(deps.bundledFrpc ?? "frpc")}）不存在。请重新安装 MirrorMixCloud。`);
       return;
     }
     let token: string;
@@ -1164,7 +1185,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     const binary = frpcBinary();
     if (!binary) {
       run.state = "error";
-      run.message = "MirrorMixCloud 自带的 frpc.exe 不存在。";
+      run.message = `MirrorMixCloud 自带的 frpc（${path.basename(deps.bundledFrpc ?? "frpc")}）不存在。`;
       return;
     }
     if (!existsSync(deps.dir)) mkdirSync(deps.dir, { recursive: true });

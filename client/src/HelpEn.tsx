@@ -187,7 +187,7 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
         <ul>
           <li>Request an address in the MirrorMixCloud mini program first. Once approved, it shows the subdomain and connection token.</li>
           <li>Turn on the switch in Settings → General → Remote access, fill in both, save, then visit https://subdomain.mm.seekmeans.cn.</li>
-          <li>frpc.exe is built into MirrorMixCloud and runs by itself while remote access is on; there is nothing to download or set.</li>
+          <li>frpc is built into MirrorMixCloud (frpc.exe on Windows, frpc-darwin-arm64 / frpc-darwin-amd64 on macOS) and runs by itself while remote access is on; there is nothing to download or set.</li>
           <li>Remote sign-in uses this computer&apos;s Windows account and password.</li>
         </ul>
       </Topic>

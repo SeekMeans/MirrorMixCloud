@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "dev": "tsx watch --clear-screen=false --include \"src/**/*\" src/server/main.ts --dev < NUL",
-    "serve": "tsx src/server/main.ts --dev < NUL",
+    "dev": "node scripts/no-stdin.mjs watch --clear-screen=false --include \"src/**/*\" src/server/main.ts --dev",
+    "serve": "node scripts/no-stdin.mjs src/server/main.ts --dev",
     "build": "vite build",
     "start": "vite build && tsx src/server/main.ts"
   },

@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import { claudeInboxFrames, isClaudePipe } from "../src/process/claudeInbox";
 import { appendDesktopStream } from "../src/process/desktopComposer";
 import { claudeChildEnv, isDesktopClaudeCommand } from "../src/process/hostAuth";
-import { isOccupied } from "../src/process/occupancy";
+import { isOccupied, parsePsListing } from "../src/process/occupancy";
 import { desktopAppPids } from "../src/settings/toolSettings";
-import { launchSpec, projectCliPaths, resolveBins, terminalEnv } from "../src/process/launch";
+import { launchSpec, projectCliPaths, resolveBins, runnableClaude, terminalEnv } from "../src/process/launch";
+import { mkdirSync, mkdtempSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { CodexDaemonElevationError, codexQueueSpec, queueCodexMessage } from "../src/process/codexQueue";
 import { EventEmitter } from "node:events";
 
@@ -318,5 +321,72 @@ describe("a PC without the CLIs", () => {
     expect(supervisor.getSession("claude", "s1").messages[0].text).toBe("以前的会话");
     expect(spawned).toBe(0);
     supervisor.dispose();
+  });
+});
+
+describe("macOS", () => {
+  it("reads the process list from ps, names and command lines that hold spaces included", () => {
+    const names = [
+      "  501     1 /Applications/Claude.app/Contents/MacOS/Claude",
+      " 4321   501 /Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper",
+      " 7000  6999 claude",
+    ].join("\n");
+    const commands = [
+      "  501 /Applications/Claude.app/Contents/MacOS/Claude",
+      " 4321 /Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper --type=gpu-process",
+      " 7000 claude --resume 0aea821f-e5d5-4949-99d5-1bd1ae08cb5c",
+    ].join("\n");
+    const rows = parsePsListing(names, commands);
+    expect(rows).toEqual([
+      { pid: 501, parentPid: 1, name: "Claude", commandLine: "/Applications/Claude.app/Contents/MacOS/Claude" },
+      {
+        pid: 4321,
+        parentPid: 501,
+        name: "Claude Helper",
+        commandLine: "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper --type=gpu-process",
+      },
+      { pid: 7000, parentPid: 6999, name: "claude", commandLine: "claude --resume 0aea821f-e5d5-4949-99d5-1bd1ae08cb5c" },
+    ]);
+    // A claude the person started in their own terminal holds the session; the app's own processes do not.
+    expect(isOccupied("0aea821f-e5d5-4949-99d5-1bd1ae08cb5c", rows, [], desktopAppPids(rows))).toBe(true);
+    expect(desktopAppPids(rows)).toContain(501);
+  });
+
+  it("looks for the darwin Claude package, pnpm's store copy included, before the wrapper's stub", () => {
+    const app = path.join("/srv", "app");
+    const scope = path.join(app, "node_modules", "@anthropic-ai");
+    const store = path.join(app, "node_modules", ".pnpm", "@anthropic-ai+claude-code@2.1.347", "node_modules", "@anthropic-ai");
+    const realPath = (file: string) => (file === path.join(scope, "claude-code") ? path.join(store, "claude-code") : file);
+    expect(projectCliPaths(app, "claude", "arm64", "darwin", realPath)).toEqual([
+      path.join(scope, "claude-code-darwin-arm64", "claude"),
+      path.join(scope, "claude-code", "node_modules", "@anthropic-ai", "claude-code-darwin-arm64", "claude"),
+      path.join(store, "claude-code-darwin-arm64", "claude"),
+      path.join(scope, "claude-code", "bin", "claude.exe"),
+    ]);
+  });
+
+  it("runs what which finds as is, without looking for a claude.exe behind it", () => {
+    const where = (name: string) => (name === "claude" ? ["/Users/me/.local/bin/claude"] : []);
+    expect(resolveBins(where, "/usr/local/bin/node", undefined, () => true, "darwin").claudeExe).toBe("/Users/me/.local/bin/claude");
+  });
+
+  it("skips the wrapper's stub and a platform folder an interrupted install left without package.json", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mm-claude-"));
+    const stub = path.join(dir, "claude.exe");
+    writeFileSync(stub, "#!/usr/bin/env node\nconsole.error('native binary not installed')\n");
+    const broken = path.join(dir, "claude-code-darwin-arm64");
+    const good = path.join(dir, "pnpm", "claude-code-darwin-arm64");
+    mkdirSync(broken, { recursive: true });
+    mkdirSync(good, { recursive: true });
+    writeFileSync(path.join(good, "package.json"), "{}");
+    for (const folder of [broken, good]) {
+      writeFileSync(path.join(folder, "claude"), "");
+      truncateSync(path.join(folder, "claude"), 2_000_000);
+    }
+    expect(runnableClaude(stub, "darwin")).toBe(false);
+    expect(runnableClaude(path.join(broken, "claude"), "darwin")).toBe(false);
+    expect(runnableClaude(path.join(good, "claude"), "darwin")).toBe(true);
+    // Windows keeps taking every candidate, as before.
+    expect(runnableClaude(stub, "win32")).toBe(true);
   });
 });

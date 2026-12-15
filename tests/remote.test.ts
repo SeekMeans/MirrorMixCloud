@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { createSupervisor } from "../src/process/supervisor";
 import {
+  bundledFrpcFile,
   createTunnel,
   defaultSubdomain,
   frpcConfig,
@@ -386,4 +387,18 @@ describe("remote endpoint", () => {
     supervisor.dispose();
   });
 
+});
+
+describe("bundled frpc", () => {
+  it("picks the binary shipped for each platform", () => {
+    expect(bundledFrpcFile("win32", "x64")).toBe("frpc.exe");
+    expect(bundledFrpcFile("darwin", "arm64")).toBe("frpc-darwin-arm64");
+    expect(bundledFrpcFile("darwin", "x64")).toBe("frpc-darwin-amd64");
+  });
+
+  it("ships every binary it can pick", () => {
+    for (const [platform, arch] of [["win32", "x64"], ["darwin", "arm64"], ["darwin", "x64"]] as const) {
+      expect(existsSync(path.resolve(bundledFrpcFile(platform, arch)))).toBe(true);
+    }
+  });
 });
