@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 /**
@@ -11,35 +12,57 @@ export interface DeepseekBins {
   cli: string;
 }
 
-const CLI = path.join("resources", "app.asar", "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js");
+const CLI = path.join("app.asar", "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js");
 
-function fromInstall(dir: string): DeepseekBins | null {
-  const exe = path.join(dir, "DeepSeek Harness.exe");
-  // cli.js sits inside app.asar, which only the app's own executable can read; the archive itself must exist.
-  if (!existsSync(exe) || !existsSync(path.join(dir, "resources", "app.asar"))) return null;
-  return { exe, cli: path.join(dir, CLI) };
+/**
+ * The app's executable and its resources folder. Windows: `DeepSeek Harness.exe` beside `resources\`. macOS: the app
+ * bundle (`DeepSeek Harness.app`), whose executable is Contents/MacOS/DeepSeek Harness and resources
+ * Contents/Resources; the folder of a running app's executable (Contents/MacOS) is accepted as well.
+ */
+function fromInstall(dir: string, platform: NodeJS.Platform = process.platform): DeepseekBins | null {
+  const layouts =
+    platform === "win32"
+      ? [{ exe: path.join(dir, "DeepSeek Harness.exe"), resources: path.join(dir, "resources") }]
+      : [
+          { exe: path.join(dir, "Contents", "MacOS", "DeepSeek Harness"), resources: path.join(dir, "Contents", "Resources") },
+          { exe: path.join(dir, "DeepSeek Harness"), resources: path.join(dir, "..", "Resources") },
+        ];
+  for (const { exe, resources } of layouts) {
+    // cli.js sits inside app.asar, which only the app's own executable can read; the archive itself must exist.
+    if (existsSync(exe) && existsSync(path.join(resources, "app.asar"))) return { exe, cli: path.join(resources, CLI) };
+  }
+  return null;
 }
 
 /** The install folder: as given, else where the running app lives, else the usual places. */
-export function resolveDeepseek(given: string | undefined, runningExe?: string): DeepseekBins | null {
-  const candidates = [
-    given,
-    runningExe ? path.dirname(runningExe) : undefined,
-    path.join(process.env.LOCALAPPDATA || "", "Programs", "DeepSeek Harness"),
-    path.join(process.env.ProgramFiles || "C:\\Program Files", "DeepSeek Harness"),
-    "D:\\Programs\\DeepSeek Harness",
-  ];
+export function resolveDeepseek(
+  given: string | undefined,
+  runningExe?: string,
+  platform: NodeJS.Platform = process.platform,
+  home = os.homedir(),
+): DeepseekBins | null {
+  const usual =
+    platform === "win32"
+      ? [
+          path.join(process.env.LOCALAPPDATA || "", "Programs", "DeepSeek Harness"),
+          path.join(process.env.ProgramFiles || "C:\\Program Files", "DeepSeek Harness"),
+          "D:\\Programs\\DeepSeek Harness",
+        ]
+      : [path.join("/Applications", "DeepSeek Harness.app"), path.join(home, "Applications", "DeepSeek Harness.app")];
+  const candidates = [given, runningExe ? path.dirname(runningExe) : undefined, ...usual];
   for (const dir of candidates) {
     if (!dir) continue;
-    const found = fromInstall(dir);
+    const found = fromInstall(dir, platform);
     if (found) return found;
   }
   return null;
 }
 
-/** The path of the running app's main executable, from a process command line. */
+/** The path of the running app's main executable, from a process command line (Windows .exe or the macOS bundle's). */
 export function deepseekExeFrom(commandLine: string): string | undefined {
-  const match = commandLine.match(/^"?([^"]*[\\/]DeepSeek Harness\.exe)"?/i);
+  const match =
+    commandLine.match(/^"?([^"]*[\\/]DeepSeek Harness\.exe)"?/i) ??
+    commandLine.match(/^(\/.*?DeepSeek Harness\.app\/Contents\/MacOS\/DeepSeek Harness)(?:\s|$)/);
   return match?.[1];
 }
 

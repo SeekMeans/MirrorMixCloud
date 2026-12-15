@@ -1,12 +1,15 @@
 import { existsSync, readdirSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 /** Desktop installers use different storage roots; an explicit override always wins. */
-export function resolveClaudeDataDir(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveClaudeDataDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home = os.homedir()): string {
   if (env.AIMISS_CLAUDE_DATA !== undefined) return env.AIMISS_CLAUDE_DATA;
   const candidates = [
     ...(env.APPDATA ? [path.join(env.APPDATA, "Claude", "claude-code-sessions")] : []),
     ...(env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, "Claude-Data")] : []),
+    // The macOS app keeps the same local_….json records under Application Support.
+    ...(platform === "darwin" ? [path.join(home, "Library", "Application Support", "Claude", "claude-code-sessions")] : []),
   ];
   return candidates.find((dir) => existsSync(dir) && claudeLocalFiles(dir).length > 0) ?? candidates.find(existsSync) ?? "";
 }

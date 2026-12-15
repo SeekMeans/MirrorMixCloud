@@ -37,7 +37,8 @@ function writeJson(file, value) {
   // Let MirrorMixCloud answer the request that asked for this first.
   await sleep(400);
   try {
-    execFileSync("taskkill.exe", ["/pid", String(job.oldPid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    if (process.platform === "win32") execFileSync("taskkill.exe", ["/pid", String(job.oldPid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    else require("../process/posixProcess.cjs").killTreeSync(job.oldPid);
   } catch {
     /* already gone */
   }

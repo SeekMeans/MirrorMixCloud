@@ -35,7 +35,8 @@ function writeJson(file, value) {
   const pids = Array.isArray(job.oldPids) && job.oldPids.length ? job.oldPids : [job.oldPid];
   for (const pid of pids) {
     try {
-      execFileSync("taskkill.exe", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      if (process.platform === "win32") execFileSync("taskkill.exe", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      else require("../process/posixProcess.cjs").killTreeSync(pid);
     } catch {
       /* already gone */
     }

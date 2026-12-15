@@ -1,4 +1,5 @@
 import type { WechatBinding } from "../../src/shared/types";
+import { setServerPlatform } from "./platform";
 
 export type ToolId = "claude" | "codex" | "cursor" | "deepseek" | "antigravity";
 
@@ -14,6 +15,8 @@ export interface ToolPrefs {
   status: Record<ToolId, { running: boolean }>;
   /** This computer's name. */
   host: string;
+  /** This computer's operating system (`win32`, `darwin`, `linux`): examples and hints follow it (see platform.ts). */
+  platform?: string;
   capabilities?: { create: Record<ToolId, boolean> };
 }
 
@@ -389,6 +392,7 @@ function keepPrefs(text: string): ToolPrefs {
   if (prefsValue && text === prefsText) return prefsValue;
   prefsText = text;
   prefsValue = JSON.parse(text) as ToolPrefs;
+  setServerPlatform(prefsValue.platform);
   return prefsValue;
 }
 

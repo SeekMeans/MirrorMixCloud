@@ -4,6 +4,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { posixSeal, posixUnseal } from "../settings/secrets";
 import type { WechatBinding } from "../shared/types";
 
 /**
@@ -414,7 +415,7 @@ function runPowerShell(script: string, input: string): string {
 }
 
 function dpapiSeal(secret: string): string {
-  if (process.platform !== "win32") return Buffer.from(secret, "utf8").toString("base64");
+  if (process.platform !== "win32") return posixSeal(secret);
   return runPowerShell(
     "Add-Type -AssemblyName System.Security; $b=[Text.Encoding]::UTF8.GetBytes($env:MIRRORMIX_SECRET); [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect($b,$null,'CurrentUser'))",
     secret,
@@ -422,7 +423,8 @@ function dpapiSeal(secret: string): string {
 }
 
 function dpapiUnseal(sealed: string): string {
-  if (process.platform !== "win32") return Buffer.from(sealed, "base64").toString("utf8");
+  // macOS: the login Keychain's key (see settings/secrets), reading older base64-only tokens too.
+  if (process.platform !== "win32") return posixUnseal(sealed);
   // The bytes come back as base64: PowerShell would print text in the console's code page and mangle anything non-ASCII.
   const bytes = runPowerShell(
     "Add-Type -AssemblyName System.Security; $b=[Convert]::FromBase64String($env:MIRRORMIX_SECRET); [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect($b,$null,'CurrentUser'))",
@@ -639,7 +641,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     try {
       token = unseal(stored.sealedToken);
     } catch {
-      setStatus("error", "保存的连接口令无法读取，可能是在别的 Windows 账户下保存的。重新填一次口令。");
+      setStatus("error", "保存的连接口令无法读取，可能是在别的电脑或系统账户下保存的。重新填一次口令。");
       return;
     }
     if (!existsSync(deps.dir)) mkdirSync(deps.dir, { recursive: true });

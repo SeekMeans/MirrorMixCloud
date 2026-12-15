@@ -8,6 +8,7 @@ import { launchSpec, projectCliPaths, resolveBins, runnableClaude, terminalEnv }
 import { mkdirSync, mkdtempSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { commandShell } from "../src/process/commandPty";
 import { CodexDaemonElevationError, codexQueueSpec, queueCodexMessage } from "../src/process/codexQueue";
 import { EventEmitter } from "node:events";
 
@@ -388,5 +389,15 @@ describe("macOS", () => {
     expect(runnableClaude(path.join(good, "claude"), "darwin")).toBe(true);
     // Windows keeps taking every candidate, as before.
     expect(runnableClaude(stub, "win32")).toBe(true);
+  });
+});
+
+describe("commandShell", () => {
+  it("keeps cmd.exe on Windows and runs the person's own login shell elsewhere", () => {
+    expect(commandShell("win32", { ComSpec: "C:\\Windows\\system32\\cmd.exe" })).toEqual({ file: "C:\\Windows\\system32\\cmd.exe", args: [] });
+    expect(commandShell("win32", {})).toEqual({ file: "cmd.exe", args: [] });
+    expect(commandShell("darwin", { SHELL: "/opt/homebrew/bin/fish" })).toEqual({ file: "/opt/homebrew/bin/fish", args: ["-l"] });
+    expect(commandShell("darwin", {})).toEqual({ file: "/bin/zsh", args: ["-l"] });
+    expect(commandShell("linux", { SHELL: " " })).toEqual({ file: "/bin/bash", args: ["-l"] });
   });
 });

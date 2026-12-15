@@ -3,7 +3,7 @@ import { chmodSync, existsSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { commandPtyCompatibility } from "../process/commandPty";
+import { commandPtyCompatibility, commandShell } from "../process/commandPty";
 import path from "node:path";
 import * as pty from "node-pty";
 import { createCursorUsageReader, cursorUsageQuota } from "../process/cursorUsage";
@@ -22,7 +22,7 @@ import { queueCodexMessage } from "../process/codexQueue";
 import { moveToRecycleBin } from "../process/recycleBin";
 import { createHiddenSessions } from "../settings/hiddenSessions";
 import { createSessionNames } from "../settings/sessionNames";
-import { createCursorChat, resolveCursorAgent, startCursorRun } from "../process/cursorAgent";
+import { createCursorChat, defaultCursorAgentRoot, defaultCursorStateDb, resolveCursorAgent, startCursorRun } from "../process/cursorAgent";
 import { createDeepseekApp } from "../process/deepseekApp";
 import { deepseekExeFrom, readDeepseekKey, resolveDeepseek, startDeepseekRun, type DeepseekBins } from "../process/deepseekAgent";
 import { resolveAntigravity, startAntigravityRun, type AntigravityBins } from "../process/antigravityAgent";
@@ -55,6 +55,20 @@ const PROCESS_QUERY = [
 ];
 const PROCESS_TTL_MS = 1500;
 const isWindows = process.platform === "win32";
+
+/**
+ * macOS: started from Finder, a launcher or a tray app, MirrorMixCloud inherits launchd's bare PATH
+ * (/usr/bin:/bin:/usr/sbin:/sbin), so `which` finds no codex, agy or cursor-agent and the CLIs it starts cannot find
+ * node or git either. The usual install folders (Homebrew on Apple silicon and Intel, the native installers'
+ * ~/.local/bin) are added after whatever PATH already holds, so a PATH set up by the person still wins.
+ */
+if (!isWindows) {
+  const have = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const extra = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", path.join(os.homedir(), ".local", "bin")].filter(
+    (dir) => !have.includes(dir) && existsSync(dir),
+  );
+  if (extra.length) process.env.PATH = [...have, ...extra].join(path.delimiter);
+}
 
 let processCache: { at: number; rows: ProcessInfo[] } = { at: 0, rows: [] };
 let processQueryRunning = false;
@@ -152,7 +166,7 @@ const roots = {
   claudeProjectsDir: process.env.AIMISS_CLAUDE_ROOT || path.join(home, ".claude", "projects"),
   codexSessionsDir: process.env.AIMISS_CODEX_ROOT || path.join(home, ".codex", "sessions"),
   claudeDataDir: resolveClaudeDataDir(),
-  cursorStateDb: process.env.AIMISS_CURSOR_DB || path.join(process.env.APPDATA || "", "Cursor", "User", "globalStorage", "state.vscdb"),
+  cursorStateDb: process.env.AIMISS_CURSOR_DB || defaultCursorStateDb(),
   cursorProjectsDir: process.env.AIMISS_CURSOR_PROJECTS || path.join(home, ".cursor", "projects"),
   deepseekSessionsDir: process.env.AIMISS_DEEPSEEK_ROOT || path.join(home, ".dsh", "sessions"),
   antigravityDirs: process.env.AIMISS_ANTIGRAVITY_ROOT
@@ -160,7 +174,7 @@ const roots = {
     : defaultAntigravityDirs(home),
   hiddenSessionsFile: path.join(dataHome, "deleted-sessions.json"),
 };
-const cursorBins = resolveCursorAgent(process.env.AIMISS_CURSOR_AGENT || path.join(process.env.LOCALAPPDATA || "", "cursor-agent"));
+const cursorBins = resolveCursorAgent(process.env.AIMISS_CURSOR_AGENT || defaultCursorAgentRoot());
 // Cursor's monthly usage, from the CLI's own /usage panel (it signs in with its own login). Off in desktop-only mode,
 // which starts no CLI.
 const cursorUsage =
@@ -308,10 +322,17 @@ const supervisor = createSupervisor({
     return startAntigravityRun(found, cwd, text, sessionId, onExit, appDataDir);
   },
   antigravityReady: () => Boolean(antigravityBins()),
-  submitAntigravityDesktop: (title, text, replaceDraft) => antigravityDesktop.submit(title, text, replaceDraft),
-  stopAntigravityDesktop: (title) => antigravityDesktop.stop(title),
-  antigravityDesktopOpen: () => detectTools(listProcesses()).antigravity.running,
-  workstationLocked: () => workstation.locked(),
+  // Typing into Antigravity's window and asking whether the screen is locked both go through Windows UI Automation
+  // (PowerShell). A Mac has neither, so there every Antigravity message goes through its CLI, and nothing waits on a
+  // lock check that would only fail to start powershell.exe.
+  ...(isWindows
+    ? {
+        submitAntigravityDesktop: (title: string, text: string, replaceDraft?: boolean) => antigravityDesktop.submit(title, text, replaceDraft),
+        stopAntigravityDesktop: (title: string) => antigravityDesktop.stop(title),
+        antigravityDesktopOpen: () => detectTools(listProcesses()).antigravity.running,
+        workstationLocked: () => workstation.locked(),
+      }
+    : {}),
   queueCodex: (id, cwd, text) => queueCodexMessage(bins, id, cwd, text, codexGuard(cwd)),
   spawn(spec) {
     if (desktopOnly) throw new Error("Desktop mode does not launch agent CLIs");
@@ -403,7 +424,8 @@ const server = createApp(supervisor, settings, {
   elevated: terminalElevation(),
   windowsPty: commandPtyCompatibility().windowsPty,
   open(cwd, cols, rows) {
-    const terminal = pty.spawn(process.env.ComSpec || "cmd.exe", [], {
+    const shell = commandShell();
+    const terminal = pty.spawn(shell.file, shell.args, {
       name: "xterm-256color",
       useConptyDll: commandPtyCompatibility().useConptyDll,
       cols,

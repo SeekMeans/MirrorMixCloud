@@ -14,3 +14,17 @@ export function commandPtyCompatibility() {
     useConptyDll: process.platform === "win32" && process.env.MIRRORMIX_COMMAND_CONPTY_DLL === "1",
   };
 }
+
+/**
+ * The shell a page terminal runs. Windows keeps cmd.exe (ComSpec), as before. macOS and Linux have no cmd.exe, so
+ * starting it failed on every ＋ and the project stayed at "暂无终端"; they get the person's own shell instead, as a
+ * login shell (`-l`) so it reads ~/.zprofile and friends and finds what Homebrew, nvm and the like put on PATH.
+ */
+export function commandShell(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): { file: string; args: string[] } {
+  if (platform === "win32") return { file: env.ComSpec || "cmd.exe", args: [] };
+  const fallback = platform === "darwin" ? "/bin/zsh" : "/bin/bash";
+  return { file: env.SHELL?.trim() || fallback, args: ["-l"] };
+}

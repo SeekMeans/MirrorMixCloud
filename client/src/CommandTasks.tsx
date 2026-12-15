@@ -3,6 +3,7 @@ import { api, type CommandTask, type TaskDraft, type TaskKind } from "./api";
 import { Spinner } from "./icons";
 
 import { tr, uiLocale } from "./i18n";
+import { byServer } from "./platform";
 const KIND_LABEL = (): Record<TaskKind, string> => ({ once: tr("一次性", "One-off"), service: tr("持续运行", "Keeps running") });
 
 const ERRORS = (): Record<string, string> => ({
@@ -74,7 +75,7 @@ function TaskForm({
         </label>
         <label className="task-span2">
           {tr("目录", "Folder")}
-          <input value={draft.cwd} placeholder={"E:\\project\\web"} spellCheck={false} onChange={(e) => set({ cwd: e.target.value })} />
+          <input value={draft.cwd} placeholder={byServer("E:\\project\\web", "/Users/me/project/web")} spellCheck={false} onChange={(e) => set({ cwd: e.target.value })} />
         </label>
         <label className="wide">
           {tr("命令", "Command")}
