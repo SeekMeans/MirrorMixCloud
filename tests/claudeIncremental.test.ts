@@ -55,6 +55,25 @@ describe("读 Claude 会话：接着上次读到的地方读", () => {
     }
   });
 
+  it("follows the session to the folder it moved to, read whole or in pieces", () => {
+    // A fork starts with its parent's records, in the parent's folder; then the desktop app moved it to another one.
+    const moved = [
+      user("修一下", 0),
+      reply("好了。", 1),
+      JSON.stringify({ type: "user", cwd: "E:/renamed", timestamp: at(2), message: { role: "user", content: "继续" } }),
+      // A sub-agent working in its own worktree does not move the session.
+      JSON.stringify({ type: "assistant", cwd: "E:/renamed/.worktrees/a", isSidechain: true, timestamp: at(3), message: { id: "sc", role: "assistant", content: [{ type: "text", text: "x" }] } }),
+      JSON.stringify({ type: "assistant", cwd: "E:/renamed", timestamp: at(4), message: { id: "r-4", role: "assistant", content: [{ type: "text", text: "嗯" }] } }),
+    ];
+    expect(whole(moved)?.cwd).toBe("E:/renamed");
+    for (let cut = 0; cut <= moved.length; cut++) {
+      const reader = claudeTranscriptReader("s.jsonl");
+      reader.feed(moved.slice(0, cut).map((line) => `${line}\n`).join(""));
+      reader.feed(moved.slice(cut).join("\n"));
+      expect(reader.result(at(30))).toEqual(whole(moved));
+    }
+  });
+
   it("gives the same after every record read one at a time", () => {
     const reader = claudeTranscriptReader("s.jsonl");
     records.forEach((line, index) => {

@@ -370,7 +370,12 @@ function readRecords(state: ReadState, fileName: string, content: string): void 
     } catch {
       continue;
     }
-    if (!cwd && typeof record.cwd === "string") cwd = record.cwd;
+    // The folder the session is in now, not the one it began in: a desktop-app session can move to another folder
+    // mid-way, and a fork copies its parent's records (with the parent's folder) ahead of its own. Claude Code keeps
+    // the transcript under the latest folder and resumes it there, and grouping by a first folder that has since been
+    // renamed or deleted dropped the session from the list. A sub-agent's record may name its own worktree, so only
+    // the main thread counts.
+    if (typeof record.cwd === "string" && record.cwd && record.isSidechain !== true) cwd = record.cwd;
     if (record.type === "custom-title" && typeof record.customTitle === "string" && record.customTitle.trim()) {
       customTitle = record.customTitle.trim();
     }
