@@ -23,8 +23,13 @@ export interface RemoteConfig {
 export interface RemoteServer {
   /** frps address: the server's public IP or name. */
   server: string;
-  /** frps bindPort. */
+  /** frps bindPort. With `protocol` kcp or quic, the frps kcpBindPort / quicBindPort instead (a UDP port). */
   serverPort: number;
+  /**
+   * How frpc talks to frps (frpc `transport.protocol`). Left out, frpc uses TCP. kcp and quic run over UDP and hold up
+   * far better on a lossy link, such as a PC abroad reaching a server in China; frps must listen for the same one.
+   */
+  protocol?: RemoteProtocol;
   /** The domain the server answers under (frps subDomainHost). Each PC is <subdomain>.<domain> on port 443. */
   domain: string;
   /** The HTTPS ingress routes per-target preview aliases to the existing preview tunnel. */
@@ -32,6 +37,9 @@ export interface RemoteServer {
   /** DNSMgr: where this PC applies for its address, learns when it is approved and fetches its connection token. */
   api: string;
 }
+
+export type RemoteProtocol = "tcp" | "kcp" | "quic";
+const PROTOCOLS: readonly RemoteProtocol[] = ["tcp", "kcp", "quic"];
 
 /** Where an application for an address stands, as DNSMgr last said. */
 export type ApplicationStatus = "pending" | "ready" | "rejected";
@@ -265,6 +273,11 @@ export function loadRemoteServer(source: string | Record<string, unknown>): { se
     if (Number.isInteger(value) && value >= 1 && value <= 65535) server.serverPort = value;
     else problems.push(`remote.serverPort ${String(remote.serverPort)} is not a port.`);
   }
+  if (remote.protocol !== undefined) {
+    const value = String(remote.protocol).trim().toLowerCase() as RemoteProtocol;
+    if (PROTOCOLS.includes(value)) server.protocol = value;
+    else problems.push(`remote.protocol "${String(remote.protocol)}" is not one of ${PROTOCOLS.join(", ")}.`);
+  }
   if (remote.domain !== undefined) {
     const value = String(remote.domain).trim().toLowerCase();
     if (DOMAIN.test(value)) server.domain = value;
@@ -329,6 +342,8 @@ export function frpcConfig(config: RemoteConfig & Omit<RemoteServer, "api">, loc
   return [
     `serverAddr = ${tomlString(config.server)}`,
     `serverPort = ${config.serverPort}`,
+    // Only when asked for: without the line frpc keeps its own default (TCP), as every config written before had it.
+    ...(config.protocol && config.protocol !== "tcp" ? [`transport.protocol = ${tomlString(config.protocol)}`] : []),
     `user = ${tomlString(config.subdomain)}`,
     `metadatas.token = ${tomlString(token)}`,
     // Keep trying when the server is unreachable instead of quitting on the first failure.

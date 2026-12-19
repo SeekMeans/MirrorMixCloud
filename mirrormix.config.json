@@ -10,6 +10,7 @@
   "remote": {
     "server": "seekmeans.cn",
     "serverPort": 5000,
-    "domain": "mm.seekmeans.cn"
+    "domain": "mm.seekmeans.cn",
+    "protocol": "quic"
   }
 }

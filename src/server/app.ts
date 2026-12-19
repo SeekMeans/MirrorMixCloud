@@ -15,6 +15,7 @@ import { createServiceRunner, createServiceStore, detectServices, ServiceError, 
 import { slashCommands } from "../catalog/slashCommands";
 import { resolveClaudeDataDir } from "../catalog/claudeData";
 import { insideFolder, listFolder, sendFolderFile } from "./files";
+import { serveStaticFile } from "./staticFiles";
 import { handleSshRequest, handleSshUpgrade } from "../ssh/routes";
 import type { SshManager } from "../ssh/manager";
 import type { SshStore } from "../ssh/store";
@@ -1245,7 +1246,7 @@ export function createApp(
       }
       if (request.method === "GET" && !url.pathname.startsWith("/api/")) {
         if (pages) return pages.handle(request, response);
-        return serveStatic(url.pathname, response);
+        return serveStatic(url.pathname, String(request.headers["accept-encoding"] ?? ""), response);
       }
       sendJson(response, 404, { error: "not_found" });
     } catch (error) {
@@ -1539,24 +1540,8 @@ function readCookie(header: string | undefined, name: string): string | null {
   return null;
 }
 
-function serveStatic(pathname: string, response: http.ServerResponse) {
-  const requested = pathname === "/" ? "/index.html" : pathname;
-  const filePath = path.resolve(distDir, `.${requested}`);
-  if (!filePath.startsWith(distDir) || !existsSync(filePath) || !statSync(filePath).isFile()) {
-    sendJson(response, 404, { error: "not_found" });
-    return;
-  }
-  const types: Record<string, string> = {
-    ".html": "text/html; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".svg": "image/svg+xml",
-  };
-  const ext = path.extname(filePath);
-  const headers: Record<string, string> = { "content-type": types[ext] ?? "application/octet-stream" };
-  if (ext === ".html") headers["cache-control"] = "no-cache";
-  response.writeHead(200, headers);
-  createReadStream(filePath).pipe(response);
+function serveStatic(pathname: string, acceptEncoding: string | undefined, response: http.ServerResponse) {
+  if (!serveStaticFile(distDir, pathname, acceptEncoding, response)) sendJson(response, 404, { error: "not_found" });
 }
 
 export type { WebSocket };

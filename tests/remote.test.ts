@@ -104,6 +104,18 @@ describe("frpc settings", () => {
     expect(defaultSubdomain("CHENG_Song Song")).toBe("cheng-song-song");
   });
 
+  it("talks to frps over kcp or quic only when mirrormix.config.json asks for it", () => {
+    const config: RemoteConfig & RemoteServer = { enabled: true, api: "https://dns.seekmeans.cn", server: "1.2.3.4", serverPort: 7000, domain: "mm.seekmeans.cn", subdomain: "office" };
+    expect(frpcConfig(config, 4789, "t")).not.toContain("transport.protocol");
+    expect(frpcConfig({ ...config, protocol: "tcp" }, 4789, "t")).not.toContain("transport.protocol");
+    expect(frpcConfig({ ...config, protocol: "quic" }, 4789, "t")).toContain('transport.protocol = "quic"');
+    expect(loadRemoteServer({ remote: { protocol: "KCP" } }).server.protocol).toBe("kcp");
+    expect(loadRemoteServer({}).server.protocol).toBeUndefined();
+    const bad = loadRemoteServer({ remote: { protocol: "udp" } });
+    expect(bad.server.protocol).toBeUndefined();
+    expect(bad.problems).toHaveLength(1);
+  });
+
   it("takes the server from mirrormix.config.json and falls back to seekmeans.cn:5000", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "aimiss-config-"));
     expect(loadRemoteServer(path.join(dir, "none.json"))).toEqual({
