@@ -155,6 +155,17 @@ const ERRORS: Record<string, [string, string]> = {
   outside_workspace: ["只能在你自己的文件夹里新建会话。", "Conversations can only be created inside your own folder."],
   no_root: ["管理员还没有为你设置文件夹。", "The admin has not set up a folder for you yet."],
   unknown_session: ["这条会话已经不在了。", "This conversation is gone."],
+  local_disabled: ["本地工作区未启用，请先在设置中打开。", "Local workspaces are disabled. Enable them in Settings first."],
+  local_missing: ["这个本地工作区已移除或不支持当前 AI 工具。", "This local workspace was removed or is not supported by this AI tool."],
+  local_project_missing: ["这个本地工作区项目已经不存在了。", "This local workspace project no longer exists."],
+  local_ondemand: ["按需访问工作区仅支持在 Claude Code 或 Codex 中通过浏览器读写。", "On-demand workspaces only support browser file access in Claude Code or Codex."],
+  local_bad_path: ["路径不符合本地工作区同步规则，请检查排除项。", "Path is not allowed by local workspace sync rules."],
+  local_too_large: ["文件或项目超出本地工作区同步上限。", "File or project exceeds local workspace sync limits."],
+  local_conflict: ["同步时文件发生变更，请重试。", "A file changed during sync. Please try again."],
+  agent_bound: ["该项目已配对 Windows 客户端，由客户端负责同步。", "This project is paired with a Windows Agent, which manages its sync."],
+  agent_offline: ["配对的 Windows 客户端当前离线，请确认客户端已运行并连接。", "The paired Windows Agent is offline. Check that it is running and connected."],
+  agent_busy: ["配对电脑上已有命令正在等待确认或执行中。", "Another command is already waiting for approval or running on the paired PC."],
+  agent_invalid: ["命令或端口无效，请检查后重试。", "Invalid command or port. Check and try again."],
   failed: ["进程没有启动。", "The process did not start."],
 };
 ERRORS.option_missing = ERRORS.no_option;

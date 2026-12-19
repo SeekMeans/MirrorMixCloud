@@ -1,5 +1,6 @@
 import { execFile, spawn as nodeSpawn, spawnSync } from "node:child_process";
 import { isWindows, posix } from "../process/posix";
+import { decodeConsoleLog } from "../process/consoleText";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -808,7 +809,7 @@ export function createServiceManager(dir: string, host: ServiceHost = windowsSer
         const length = Math.min(size, LOG_TAIL);
         const buffer = Buffer.alloc(length);
         readSync(fd, buffer, 0, length, size - length);
-        return { text: buffer.toString("utf8"), truncated: size > length };
+        return { text: decodeConsoleLog(buffer, undefined, size > length), truncated: size > length };
       } finally {
         closeSync(fd);
       }

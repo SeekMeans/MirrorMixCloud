@@ -62,7 +62,7 @@ describe("project terminal API", () => {
     vi.stubEnv("AIMISS_SERVICES", path.join(root, "services.json"));
     const server = createApp(supervisor, undefined, undefined, {
       open: () => ({ pid: 100, write: text => { writes.push(text); }, resize() {}, kill() {}, onData() {}, onExit() {} }),
-    }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+    }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
       children: async () => [], killTree: async () => true,
     });
     try {

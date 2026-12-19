@@ -1,0 +1,232 @@
+import { excluded, MAX_FILE_BYTES, MAX_FILES, MAX_PROJECT_BYTES, validPath } from "../../src/shared/local";
+import { apiRequest } from "./api";
+
+type Hash = string | null;
+export type Manifest = Record<string, string>;
+export interface Conflict {
+  path: string;
+  local: Hash;
+  cloud: Hash;
+}
+export interface Resolution extends Conflict {
+  keep: "local" | "cloud";
+}
+
+export interface FileSide {
+  list(): Promise<Manifest>;
+  read(path: string): Promise<{ data: string; hash: string }>;
+  write(path: string, base: Hash, data: string | null): Promise<{ hash: Hash }>;
+}
+
+export function localApi<T>(owner: string, path: string, method = "GET", data?: unknown, signal?: AbortSignal) {
+  return apiRequest<T>("/api/local" + path, {
+    method, body: JSON.stringify(data), signal, cache: "no-store",
+    headers: { "X-Local-Owner": owner },
+  });
+}
+
+export function cloudFiles(owner: string, id: string, signal: AbortSignal): FileSide {
+  const prefix = "/projects/" + encodeURIComponent(id);
+  return {
+    list: () => localApi(owner, prefix + "/manifest", "GET", undefined, signal),
+    read: (path) => localApi(owner, prefix + "/file?path=" + encodeURIComponent(path), "GET", undefined, signal),
+    write: (path, base, data) => localApi(owner, prefix + "/file", "PUT", { path, base, data }, signal),
+  };
+}
+
+function checkPath(path: string, exclude: string[]) {
+  if (typeof path !== "string" || !validPath(path) || excluded(path, exclude)) throw new Error("local_bad_path");
+}
+
+async function digest(bytes: ArrayBuffer) {
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, "0")).join("");
+}
+
+async function bytesOf(handle: FileSystemFileHandle) {
+  const file = await handle.getFile();
+  if (file.size > MAX_FILE_BYTES) throw new Error("local_too_large");
+  return file.arrayBuffer();
+}
+
+function encode(buffer: ArrayBuffer) {
+  const bytes = new Uint8Array(buffer);
+  let result = "";
+  for (let i = 0; i < bytes.length; i += 16384) {
+    result += String.fromCharCode(...bytes.subarray(i, i + 16384));
+  }
+  return btoa(result);
+}
+
+function decode(data: string) {
+  if (typeof data !== "string" || data.length > Math.ceil(MAX_FILE_BYTES / 3) * 4) throw new Error("local_too_large");
+  const binary = atob(data);
+  if (binary.length > MAX_FILE_BYTES) throw new Error("local_too_large");
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
+}
+
+export interface FolderHandle extends FileSystemDirectoryHandle {
+  queryPermission(options: { mode: "readwrite" }): Promise<PermissionState>;
+  requestPermission(options: { mode: "readwrite" }): Promise<PermissionState>;
+  values(): AsyncIterable<FileSystemFileHandle | FolderHandle>;
+}
+
+/** Listing must fail as a whole on permission, I/O or size errors. A missing entry means deletion. */
+export function browserFiles(root: FolderHandle, exclude: string[], signal: AbortSignal): FileSide {
+  async function parent(path: string, create = false) {
+    checkPath(path, exclude);
+    const parts = path.split("/");
+    const name = parts.pop()!;
+    let dir: FileSystemDirectoryHandle = root;
+    for (const part of parts) {
+      signal.throwIfAborted();
+      dir = await dir.getDirectoryHandle(part, { create });
+    }
+    return { dir, name };
+  }
+
+  async function current(dir: FileSystemDirectoryHandle, name: string) {
+    try {
+      return await digest(await bytesOf(await dir.getFileHandle(name)));
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "NotFoundError") return null;
+      throw error;
+    }
+  }
+
+  return {
+    async list() {
+      const result: Manifest = Object.create(null);
+      let count = 0;
+      let entries = 0;
+      let size = 0;
+      async function scan(folder: FolderHandle, prefix: string) {
+        for await (const entry of folder.values()) {
+          signal.throwIfAborted();
+          if (++entries > MAX_FILES * 4) throw new Error("local_too_large");
+          const path = prefix + entry.name;
+          if (excluded(path, exclude)) continue;
+          checkPath(path, exclude);
+          if (entry.kind === "directory") {
+            await scan(entry, path + "/");
+          } else {
+            const bytes = await bytesOf(entry);
+            size += bytes.byteLength;
+            if (++count > MAX_FILES || size > MAX_PROJECT_BYTES) throw new Error("local_too_large");
+            result[path] = await digest(bytes);
+          }
+        }
+      }
+      await scan(root, "");
+      return result;
+    },
+    async read(path) {
+      try {
+        const { dir, name } = await parent(path);
+        const bytes = await bytesOf(await dir.getFileHandle(name));
+        return { data: encode(bytes), hash: await digest(bytes) };
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "NotFoundError") throw new Error("local_missing");
+        throw error;
+      }
+    },
+    async write(path, base, data) {
+      checkPath(path, exclude);
+      if (base !== null && typeof base !== "string") throw new Error("local_conflict");
+      const bytes = data === null ? null : decode(data);
+      const { dir, name } = await parent(path, bytes !== null && base === null);
+      if (await current(dir, name) !== base) throw new Error("local_conflict");
+      signal.throwIfAborted();
+      if (!bytes) {
+        if (base !== null) await dir.removeEntry(name);
+        return { hash: null };
+      }
+      const handle = await dir.getFileHandle(name, { create: base === null });
+      const writer = await handle.createWritable();
+      try {
+        await writer.write(bytes);
+        // Chromium stages writes in a temporary file until close(). Check for external edits again.
+        const expected = base ?? await digest(new ArrayBuffer(0));
+        if (await current(dir, name) !== expected) throw new Error("local_conflict");
+        signal.throwIfAborted();
+        await writer.close();
+      } catch (error) {
+        await writer.abort().catch(() => {});
+        throw error;
+      }
+      return { hash: await digest(bytes) };
+    },
+  };
+}
+
+function hashAt(files: Manifest, path: string): Hash {
+  return Object.hasOwn(files, path) ? files[path] : null;
+}
+
+/** Advance each common ancestor only after both sides agree. An interrupted pass can be retried. */
+export async function reconcile(
+  local: FileSide, cloud: FileSide, base: Manifest, exclude: string[], choice?: Resolution,
+) {
+  const [here, there] = await Promise.all([local.list(), cloud.list()]);
+  const paths = new Set([...Object.keys(base), ...Object.keys(here), ...Object.keys(there)]);
+  const conflicts: Conflict[] = [];
+  let uploaded = 0;
+  let downloaded = 0;
+  const visited = new Set<string>();
+  for (const path of paths) {
+    if (excluded(path, exclude)) {
+      paths.delete(path);
+      continue;
+    }
+    checkPath(path, exclude);
+    // Avoid treating case-only renames on Windows as independent delete and create operations.
+    const key = path.toLowerCase();
+    if (visited.has(key)) throw new Error("local_case_conflict");
+    visited.add(key);
+  }
+  for (const path of paths) {
+    const left = hashAt(here, path);
+    const right = hashAt(there, path);
+    const previous = hashAt(base, path);
+    let next = left;
+    if (left !== right) {
+      let keep = left === previous ? "cloud" : right === previous ? "local" : null;
+      if (!keep && choice?.path === path && choice.local === left && choice.cloud === right) keep = choice.keep;
+      if (!keep) {
+        conflicts.push({ path, local: left, cloud: right });
+        continue;
+      }
+      const push = keep === "local";
+      const source = push ? local : cloud;
+      const target = push ? cloud : local;
+      next = push ? left : right;
+      // A file deleted during an earlier scan may have been recreated by an editor.
+      const file = await source.read(path).catch((error) => {
+        if (error.message === "local_missing") return null;
+        throw error;
+      });
+      if ((file?.hash ?? null) !== next) throw new Error("local_conflict");
+      if (file && !push && await digest(decode(file.data)) !== next) throw new Error("local_conflict");
+      const result = await target.write(path, push ? right : left, file?.data ?? null);
+      if (result.hash !== next) throw new Error("local_conflict");
+      if (push) uploaded++;
+      else downloaded++;
+    }
+    if (next === null) delete base[path];
+    else Object.defineProperty(base, path, { value: next, enumerable: true, configurable: true, writable: true });
+  }
+  return { conflicts, uploaded, downloaded };
+}
+
+export async function handleFileRequest(side: FileSide, input: {
+  op: string; path: string; base?: Hash; data?: string | null;
+}) {
+  if (input.op === "list" && input.path === "") return side.list();
+  if (input.op === "read") return side.read(input.path);
+  if (input.op === "write" && input.base !== undefined && input.data !== undefined) {
+    return side.write(input.path, input.base, input.data);
+  }
+  throw new Error("local_denied");
+}

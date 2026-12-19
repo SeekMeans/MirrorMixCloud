@@ -80,8 +80,8 @@ function SecurityContent() {
       <section className="help-topic">
         <h3>{tr("本机数据", "Local data")}</h3>
         <p>{tr(
-          "MirrorMixCloud 在本机运行，默认只监听 127.0.0.1:3789。它不调用模型 API，会读取和写入本机 AI 工具的会话记录，并通过这些工具的命令行接着会话回复。",
-          "MirrorMixCloud runs on this computer and listens on 127.0.0.1:3789 by default. It does not call model APIs. It reads and writes local AI tool session records and carries conversations on through those tools' own command lines.",
+          "MirrorMixCloud 只监听本机 127.0.0.1，正式环境默认端口为 3789，开发环境为 4789。可在 mirrormix.config.json 中修改。它不调用模型 API，会读取和写入本机 AI 工具的会话记录，并通过这些工具的命令行接着会话回复。",
+          "MirrorMixCloud listens on 127.0.0.1 only. The default port is 3789 for production and 4789 for development. You can change these in mirrormix.config.json. It does not call model APIs. It reads and writes local AI tool session records and carries conversations on through those tools' own command lines.",
         )}</p>
       </section>
       <section className="help-topic">

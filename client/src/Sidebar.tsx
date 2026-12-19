@@ -471,7 +471,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             : group,
         )
         // A user of 用户管理 always sees their own folder, empty or not, to start a session in it.
-        .filter((group) => tool === "codex" || isMember() || group.path === creatingPath || group.sessions.length > 0),
+        .filter((group) => group.localId || tool === "codex" || isMember() || group.path === creatingPath || group.sessions.length > 0),
     [groups, tool, creatingPath],
   );
   // A user with nothing to list yet: only their own (headerless) folder, empty, and nothing pinned.
@@ -482,7 +482,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
   const canStartCreate = !offline && !blocked && catalog !== null && props.canCreate !== false;
   const memberHome = groups.find((group) => group.memberPath === "") ?? { path: "", memberPath: "", missing: false, sessions: [] };
   const createTargets = !props.mobile && canStartCreate
-    ? isMember() ? [memberHome] : groups.filter((group) => group.path && !group.label && !group.missing)
+    ? isMember() ? [memberHome, ...groups.filter((group) => group.localId)] : groups.filter((group) => group.path && !group.label && !group.missing)
     : [];
 
   function toggleCollapsed(path: string) {
@@ -906,7 +906,19 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                   searchHint={tr("搜索工作区", "Search workspaces")}
                   disabled={creatingPath !== null}
                   icon={creatingPath !== null ? <Spinner /> : <PlusIcon />}
-                  options={createTargets.map((group) => ({ value: group.path, label: groupName(group), hint: group.path }))}
+                  options={createTargets.map((group) => ({
+                    value: group.path,
+                    label: groupName(group),
+                    hint: group.localId
+                      ? group.localMode === "ondemand"
+                        ? tr("按需访问", "On demand")
+                        : group.localMode === "temporary"
+                          ? tr("临时副本", "Temporary copy")
+                          : tr("长期副本", "Persistent copy")
+                      : group.memberPath !== undefined
+                        ? undefined
+                        : group.path,
+                  }))}
                   onChange={(path) => {
                     const group = createTargets.find((item) => item.path === path);
                     if (group) createIn(group);
@@ -1141,7 +1153,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             const name = groupName(group);
             // A user's folders are named from inside their own folder: no parent path, which would name them.
             const scoped = group.memberPath !== undefined;
-            const parent = group.label || scoped ? "" : split.parent;
+            const parent = group.label || scoped || group.localId ? "" : split.parent;
             const closed = collapsed.has(group.path);
             const holdsSelected = group.sessions.some(
               (session, index) =>
@@ -1153,7 +1165,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
               : group.sessions.slice(0, FOLD_AFTER);
             const hidden = group.sessions.length - visible.length;
             const creating = creatingPath === group.path;
-            const showCreatingRow = creating && !isMember() && !group.sessions.some((session) => session.status === "starting");
+            const showCreatingRow = creating && (!isMember() || Boolean(group.localId)) && !group.sessions.some((session) => session.status === "starting");
             // A user's own folder itself is not a project to them: its sessions are listed without a heading.
             if (group.memberPath === "") {
               if (!group.sessions.length) return null;
@@ -1181,7 +1193,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                       closed ? "workspace-toggle" : "workspace-toggle open"
                     }
                     aria-expanded={!closed}
-                    title={scoped ? name : group.path}
+                    title={scoped || group.localId ? name : group.path}
                     onClick={() => toggleCollapsed(group.path)}
                   >
                     <ChevronIcon />

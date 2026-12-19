@@ -125,7 +125,7 @@ describe("设置", () => {
     expect(menu.slice(0, settingsEntry)).not.toContain("!isMember()");
   });
 
-  it("uses the same desktop dialog with only the WeChat section for members", () => {
+  it("limits member desktop settings to WeChat and local workspaces", () => {
     try {
       setRole("member", { slug: "ann", name: "Ann" });
       const page = settings("dialog");
@@ -133,7 +133,8 @@ describe("设置", () => {
       expect(page).toContain('class="settings-nav"');
       expect(page).toContain('class="settings-main"');
       expect(page).toContain('class="settings-tab active" aria-current="page"');
-      expect(page.match(/class="settings-tab/g)).toHaveLength(1);
+      expect(page.match(/class="settings-tab/g)).toHaveLength(2);
+      expect(page).toContain("本地工作区");
       expect(page).toContain('<h2 id="settings-title">绑定微信</h2>');
       expect(page).toContain('class="quiet-button"');
       expect(page).not.toContain("外网访问");
@@ -149,6 +150,7 @@ describe("设置", () => {
       const page = settings("page");
       expect(page).toContain('<h2 id="settings-title">设置</h2>');
       expect(page).toContain('<span class="pref-title">绑定微信</span>');
+      expect(page).toContain('<span class="pref-title">本地工作区</span>');
       // Both are this PC's own choice and the server refuses the save, so neither is offered.
       expect(page).not.toContain('<span class="pref-title">语言</span>');
       expect(page).not.toContain('<span class="pref-title">AI 工具</span>');
@@ -188,6 +190,7 @@ describe("设置", () => {
       expect(admin("desk")).toContain("Users");
       expect(admin("desk")).toContain("Dashboard");
       expect(settings("page", () => undefined)).toContain('<span class="pref-title">Admin</span>');
+      expect(settings("dialog")).toContain("Local workspaces");
     } finally {
       await setLanguage("zh-CN");
     }

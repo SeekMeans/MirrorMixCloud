@@ -1,4 +1,12 @@
 {
+  "start": {
+    "port": 3789,
+    "previewPort": 3790
+  },
+  "dev": {
+    "port": 4789,
+    "previewPort": 4790
+  },
   "remote": {
     "server": "seekmeans.cn",
     "serverPort": 5000,

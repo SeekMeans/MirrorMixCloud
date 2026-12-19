@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { tr, uiLocale, useLanguage, type UiLanguage } from "./i18n";
 import { ALL_TOOLS, type Catalog, type ToolId, type ToolPrefs, type ToolQuota } from "./api";
 import { WorkflowSettings } from "./WorkflowSettings";
+import type { LocalProject } from "../../src/shared/local";
+import { LocalWorkspaces } from "./LocalWorkspaces";
 import {
   BackIcon,
   ChevronIcon,
@@ -12,6 +14,7 @@ import {
   LeaveIcon,
   Mark,
   FlowIcon,
+  FolderIcon,
   PuzzleIcon,
   RefreshIcon,
   ShieldIcon,
@@ -101,7 +104,7 @@ export function CardQuota({ quota }: { quota: ToolQuota | null | undefined }) {
   );
 }
 
-export type Section = "general" | "tools" | "remote" | "models" | "market" | "wechat";
+export type Section = "general" | "tools" | "remote" | "models" | "market" | "wechat" | "local";
 
 const HEADINGS = (): Record<Section, { title: string; lead: string }> => ({
   general: {
@@ -114,10 +117,11 @@ const HEADINGS = (): Record<Section, { title: string; lead: string }> => ({
   models: { title: tr("工作流", "Workflows"), lead: "" },
   market: { title: tr("插件市场", "Plugin market"), lead: tr("把需要的插件添加到“我的插件”，从左下角的菜单打开使用。", "Add the plugins you need to My plugins, then open them from the menu at the bottom left.") },
   wechat: { title: tr("绑定微信", "Bind WeChat"), lead: "" },
+  local: { title: tr("本地工作区", "Local workspaces"), lead: "" },
 });
 
 /** On a phone, settings open as a menu; each entry is a page of its own. */
-export type MenuPage = "tools" | "appearance" | "remote" | "models" | "market";
+export type MenuPage = "tools" | "appearance" | "remote" | "models" | "market" | "local";
 
 const PAGES = (): Record<MenuPage, { title: string; lead: string; Icon: () => ReactNode }> => {
   const headings = HEADINGS();
@@ -129,12 +133,13 @@ const PAGES = (): Record<MenuPage, { title: string; lead: string; Icon: () => Re
       Icon: ContrastIcon,
     },
     remote: { title: tr("外网访问", "Remote access"), lead: "", Icon: GlobeIcon },
+    local: { ...headings.local, Icon: FolderIcon },
     models: { title: headings.models.title, lead: headings.models.lead, Icon: () => <FlowIcon /> },
     market: { title: headings.market.title, lead: tr("把需要的插件添加到“我的插件”，在底部的“插件”页打开使用。", "Add the plugins you need to My plugins, then open them from the Plugins tab at the bottom."), Icon: StoreIcon },
   };
 };
 
-const MENU_PAGES: MenuPage[] = ["tools", "appearance", "remote", "models", "market"];
+const MENU_PAGES: MenuPage[] = ["tools", "appearance", "remote", "models", "market", "local"];
 
 /** Each language is named in its own words, so it can be found whichever language the page is in. */
 const LANGUAGES: { id: UiLanguage; label: string }[] = [
@@ -158,6 +163,8 @@ export function SettingsDialog({
   pluginBusy,
   onPlugin,
   startAt,
+  localProjectId,
+  onStartLocalProject,
   onToggle,
   onLanguageChange,
   onRestoreDefaults,
@@ -187,6 +194,8 @@ export function SettingsDialog({
   onPlugin: (id: PluginId, add: boolean) => void;
   /** Opened straight at this section (a computer) or page (a phone), e.g. the plugin market from 我的插件. */
   startAt?: Section | MenuPage;
+  localProjectId?: string;
+  onStartLocalProject?: (project: LocalProject) => void;
   onToggle: (tool: ToolId, shown: boolean) => void;
   onLanguageChange: (language: "zh-CN" | "en") => void;
   /** Clears remote access on this computer and the saved language. Appearance is reset here, in this browser. */
@@ -202,12 +211,12 @@ export function SettingsDialog({
   /** The restore-defaults confirmation is open. */
   const [confirmRestore, setConfirmRestore] = useState(false);
   const member = isMember();
-  const [section, setSection] = useState<Section>(startAt && ["tools", "remote", "models", "market"].includes(startAt) ? startAt as Section : "general");
-  const activeSection = member ? "wechat" : section;
+  const [section, setSection] = useState<Section>(startAt && ["tools", "remote", "models", "market", "local"].includes(startAt) ? startAt as Section : "general");
+  const activeSection = member && section !== "local" ? "wechat" : section;
   const page = variant === "page";
 
   // A phone page opened from the menu is a history entry, so the back gesture returns to the menu.
-  const [sub, setSub] = useState<MenuPage | null>(page && !member && startAt && MENU_PAGES.includes(startAt as MenuPage) ? (startAt as MenuPage) : null);
+  const [sub, setSub] = useState<MenuPage | null>(page && (!member || startAt === "local") && startAt && MENU_PAGES.includes(startAt as MenuPage) ? (startAt as MenuPage) : null);
   const subEntry = useRef(false);
   const openSub = useCallback((next: MenuPage) => {
     setSub(next);
@@ -451,6 +460,7 @@ export function SettingsDialog({
         : tr("正在读取", "Loading"),
       appearance: THEME_LABEL()[theme],
       remote: tr("从手机或别的电脑打开", "Open from a phone or another computer"),
+      local: tr("文件夹与同步", "Folders and sync"),
       models: tr("根目录和模型管理", "Root folder and models"),
       market: installed ? tr(`已添加 ${installed.length} / ${PLUGINS.length} 个插件`, `${installed.length} of ${PLUGINS.length} plugins added`) : tr("正在读取", "Loading"),
     };
@@ -473,7 +483,7 @@ export function SettingsDialog({
           </header>
           <div className="settings-body">
             {error && sub === "tools" && <p className="banner is-warning">{error}</p>}
-            {sub === "tools"
+            {sub === "local" ? <LocalWorkspaces projectId={localProjectId} onStartSession={onStartLocalProject} /> : sub === "tools"
               ? tools
               : sub === "appearance"
                 ? appearance
@@ -538,6 +548,12 @@ export function SettingsDialog({
               </span>
             </div>
             {isMember() && <MyWechatRow />}
+            <button type="button" className="pref-row" onClick={() => openSub("local")}>
+              <span className="pref-icon"><FolderIcon /></span>
+              <span className="pref-title">{PAGES().local.title}</span>
+              <span className="pref-value">{summary.local}</span>
+              <span className="pref-caret"><ChevronIcon /></span>
+            </button>
             {/* The language sits under 外观 and is switched the same way, in the row itself. It is saved on this PC,
                 so a user of 用户管理 does not get to change it; their browser decides. */}
             {!isMember() && (
@@ -651,7 +667,9 @@ export function SettingsDialog({
 
   const body = (
     <div className="settings-body">
-      {activeSection === "wechat" ? (
+      {activeSection === "local" ? (
+        <LocalWorkspaces projectId={localProjectId} onStartSession={onStartLocalProject} />
+      ) : activeSection === "wechat" ? (
         <MyWechatSetting />
       ) : activeSection === "tools" ? (
         <>
@@ -707,6 +725,7 @@ export function SettingsDialog({
                 {WORKFLOWS_SHOWN && tab("models", () => <FlowIcon />, tr("工作流", "Workflows"))}
               </>
             )}
+            {tab("local", FolderIcon, HEADINGS().local.title)}
           </nav>
         )}
 

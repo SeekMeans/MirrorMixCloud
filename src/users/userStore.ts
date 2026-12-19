@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { accessPasswordMatches, ACCESS_PASSWORD_MIN, hashAccessPassword } from "../remote/tunnel";
 import { codexGuardArgs, writeCodexGuard } from "./codexGuard";
 
@@ -20,8 +21,10 @@ export interface UserRecord {
   createdAt: number;
   /** Cannot sign in; the folder and sessions stay. */
   disabled?: boolean;
-  /** Reaches everything from their own address, as the owner does with the access password, and sees the usage. */
+  /** May manage accounts and see usage, with the same project scope as other named users. */
   admin?: boolean;
+  /** Set on a replacement account so a recycled slug cannot inherit the old folder or pins. */
+  generation?: string;
 }
 
 export interface UserView {
@@ -46,6 +49,7 @@ interface Stored {
   users: UserRecord[];
   /** Every root ever set, so the deny rules written for an earlier root can be taken out again. */
   roots?: string[];
+  retired?: string[];
 }
 
 export class UserError extends Error {
@@ -72,20 +76,25 @@ export function claudePath(folder: string): string {
 /** The same folder, whatever the case of its letters on Windows, and with links followed when it exists. */
 function canonical(target: string): string {
   let full = path.resolve(target);
-  try {
-    full = realpathSync.native(full);
-  } catch {
-    /* not there (yet): the plain path */
+  const tail: string[] = [];
+  while (!existsSync(full) && path.dirname(full) !== full) {
+    tail.unshift(path.basename(full));
+    full = path.dirname(full);
   }
+  full = path.join(realpathSync.native(full), ...tail);
   return process.platform === "win32" ? full.toLowerCase() : full;
 }
 
 /** `target` is `folder` itself or somewhere inside it. */
 export function insideFolder(folder: string, target: string): boolean {
   if (!folder || !target) return false;
-  const base = canonical(folder);
-  const full = canonical(target);
-  return full === base || full.startsWith(base.endsWith(path.sep) ? base : `${base}${path.sep}`);
+  try {
+    const base = canonical(folder);
+    const full = canonical(target);
+    return full === base || full.startsWith(base.endsWith(path.sep) ? base : `${base}${path.sep}`);
+  } catch {
+    return false;
+  }
 }
 
 /** The deny rules MirrorMixCloud keeps in a user's .claude/settings.json; anything else there is left alone. */
@@ -142,8 +151,8 @@ export function writeGuard(folder: string, rules: string[], roots: string[]): vo
   permissions.disableBypassPermissionsMode = "disable";
   settings.permissions = permissions;
   mkdirSync(dir, { recursive: true });
-  const temp = `${file}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`);
+  const temp = `${file}.${randomUUID()}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, { flag: "wx" });
   renameSync(temp, file);
 }
 
@@ -185,6 +194,7 @@ export function createUserStore(
       root: typeof parsed.root === "string" ? parsed.root : "",
       users: Array.isArray(parsed.users) ? parsed.users.filter((user) => user && USER_SLUG.test(String(user.slug))) : [],
       roots: Array.isArray(parsed.roots) ? parsed.roots.filter((root) => typeof root === "string") : [],
+      retired: Array.isArray(parsed.retired) ? parsed.retired.filter((slug) => typeof slug === "string") : [],
     };
   } catch {
     /* nothing saved yet */
@@ -197,7 +207,14 @@ export function createUserStore(
     renameSync(temp, file);
   };
 
-  const folderOf = (slug: string) => (stored.root ? path.join(stored.root, slug) : "");
+  const folderOf = (slug: string) => {
+    const generation = stored.users.find((user) => user.slug === slug)?.generation;
+    return stored.root ? path.join(stored.root, generation ? `${slug}.${generation}` : slug) : "";
+  };
+  const safeHome = (slug: string) => {
+    const folder = folderOf(slug);
+    return folder && !lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink() ? folder : null;
+  };
   const roots = () => [...new Set([...(stored.roots ?? []), ...(stored.root ? [stored.root] : [])])];
 
   const view = (): UsersView => ({
@@ -226,6 +243,12 @@ export function createUserStore(
 
   /** Claude Code's deny rules and Codex's permission profile, in one of the user's folders. */
   const guardFolder = (slug: string, folder: string) => {
+    const home = safeHome(slug);
+    if (!home || !insideFolder(home, folder)) throw new UserError("outside_workspace", 403);
+    for (const name of [".claude", ".claude/settings.json", ".codex", ".codex/config.toml"]) {
+      const entry = lstatSync(path.join(folder, name), { throwIfNoEntry: false });
+      if (entry?.isSymbolicLink() || (entry?.isFile() && entry.nlink > 1)) throw new UserError("outside_workspace", 403);
+    }
     writeGuard(folder, rulesFor(slug), roots());
     writeCodexGuard(folder, folderOf(slug), othersOf(slug));
   };
@@ -275,7 +298,10 @@ export function createUserStore(
       const password = cleanPassword(input.password);
       stored = {
         ...stored,
-        users: [...stored.users, { slug, name: cleanName(input.name, slug), passwordHash: hashAccessPassword(password), createdAt: Date.now() }],
+        users: [...stored.users, {
+          slug, name: cleanName(input.name, slug), passwordHash: hashAccessPassword(password), createdAt: Date.now(),
+          ...(stored.retired?.includes(slug) ? { generation: randomUUID() } : {}),
+        }],
       };
       save();
       guardAll();
@@ -295,7 +321,11 @@ export function createUserStore(
     },
     remove(slug) {
       if (!get(slug)) throw new UserError("unknown_user", 404);
-      stored = { ...stored, users: stored.users.filter((user) => user.slug !== slug) };
+      stored = {
+        ...stored,
+        retired: [...new Set([...(stored.retired ?? []), slug])],
+        users: stored.users.filter((user) => user.slug !== slug),
+      };
       save();
       guardAll();
       return view();
@@ -311,19 +341,19 @@ export function createUserStore(
       return Boolean(user && !user.disabled && accessPasswordMatches(user.passwordHash, password));
     },
     folder(slug) {
-      return get(slug) && stored.root ? folderOf(slug) : null;
+      return get(slug) ? safeHome(slug) : null;
     },
     inside(slug, target) {
-      const folder = get(slug) && stored.root ? folderOf(slug) : "";
+      const folder = get(slug) && safeHome(slug) || "";
       return insideFolder(folder, target);
     },
     guard(slug, folder) {
-      if (!get(slug) || !insideFolder(folderOf(slug), folder)) throw new UserError("outside_workspace", 403);
+      if (!get(slug)) throw new UserError("outside_workspace", 403);
       guardFolder(slug, folder);
     },
     codexArgs(cwd, legacy) {
       if (!stored.root || !cwd) return [];
-      const owner = stored.users.find((user) => insideFolder(folderOf(user.slug), cwd));
+      const owner = stored.users.find((user) => insideFolder(safeHome(user.slug) ?? "", cwd));
       return owner ? codexGuardArgs(folderOf(owner.slug), othersOf(owner.slug), legacy) : [];
     },
   };

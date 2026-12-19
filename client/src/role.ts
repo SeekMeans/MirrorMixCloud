@@ -19,13 +19,14 @@ let owner: MemberInfo | null = null;
 
 export function setRole(role: Role, user: MemberInfo | null = null, pcOwner: MemberInfo | null = null): void {
   current = role;
-  member = role === "member" ? user : null;
+  member = user;
   account = user;
   owner = pcOwner;
 }
 
 export const currentRole = (): Role => current;
-export const isMember = (): boolean => current === "member";
+/** Named admins manage accounts but still work in their own project space. */
+export const isMember = (): boolean => current === "member" || account !== null;
 export const isLocal = (): boolean => current === "local";
 export const currentMember = (): MemberInfo | null => member;
 /** Whoever is signed in at an address of their own, admin or not. Nobody, on this PC itself. */

@@ -34,6 +34,9 @@ import { countToday } from "../catalog/todayStats";
 import { cleanSessionName } from "../settings/sessionNames";
 import { cleanFolderName } from "../shared/sessionFolder";
 import { isTerminalKey } from "../shared/terminalKeys";
+import { LocalWorkspaces, localOwner } from "../local/workspaces";
+import { LocalError } from "../local/store";
+import { agentDownload } from "../local/agent";
 
 function asTool(value: unknown): ToolId | null {
   return value === "claude" || value === "codex" || value === "cursor" || value === "deepseek" || value === "antigravity" ? value : null;
@@ -283,6 +286,7 @@ export function createApp(
   usage?: UsageStore,
   /** 服务管理 plugin: services with multiple async background startup commands (CLI or script). */
   serviceManager?: ServiceManager,
+  local?: LocalWorkspaces,
 ): http.Server {
   const picks =
     previewPicks ??
@@ -314,11 +318,15 @@ export function createApp(
   const requestHost = (request: http.IncomingMessage) => headerList(request.headers["x-forwarded-host"])[0] ?? headerList(request.headers.host)[0] ?? "";
   /** The 用户管理 user whose address the request came in under, admin or not. Never on this PC itself. */
   const accountOf = (request: http.IncomingMessage): UserRecord | null => (users && !fromThisPc(request) ? users.byHost(requestHost(request)) : null);
-  /** The same user when they are held to their own folder; an admin is not: they reach everything, like the owner. */
-  const memberOf = (request: http.IncomingMessage): UserRecord | null => {
-    const account = accountOf(request);
-    return account && !account.admin ? account : null;
+  const pinKey = (user: UserRecord) => user.generation ?? user.slug;
+  const activeLinks = new Map<WebSocket, () => boolean>();
+  const checkLinks = () => {
+    for (const [client, valid] of activeLinks) {
+      if (!valid()) client.terminate();
+    }
   };
+  const checkTimer = setInterval(checkLinks, LIVE_PING_MS);
+  checkTimer.unref();
   /** Whom a sign-in at this address must belong to: a cookie from one user's address does not open another's. */
   const loginName = (request: http.IncomingMessage) => {
     const account = accountOf(request);
@@ -333,14 +341,15 @@ export function createApp(
   };
   /** A user may only reach sessions whose project is in their own folder; anything else is not there for them. */
   const scopeSession = (member: UserRecord | null, tool: ToolId, id: string) => {
-    if (!member || !users) return;
+    if (!member && !local) return;
     let cwd = "";
     try {
       cwd = supervisor.getSession(tool, id).workspacePath;
     } catch {
       throw new ApiError(404, "unknown_session");
     }
-    if (!users.inside(member.slug, cwd)) throw new ApiError(404, "unknown_session");
+    if (member && !users?.inside(member.slug, cwd)) throw new ApiError(404, "unknown_session");
+    local?.binding(cwd, member, tool);
   };
   const terminalProject = (tool: ToolId, id: string, creating = false): TerminalProject => {
     const cwd = supervisor.getSession(tool, id).workspacePath;
@@ -391,6 +400,7 @@ export function createApp(
       if (gate && request.method === "POST" && url.pathname === "/api/logout") {
         const token = readCookie(request.headers.cookie, SESSION_COOKIE);
         if (token) sessions.delete(token);
+        checkLinks();
         response.writeHead(200, {
           "content-type": "application/json; charset=utf-8",
           "set-cookie": `${SESSION_COOKIE}=; ${cookieFlags(request)}; Max-Age=0`,
@@ -418,12 +428,40 @@ export function createApp(
           ...(!authenticated && !account && gate?.ready ? { passwordSet: gate.ready() } : {}),
         });
       }
-      if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health" && !signedIn(request)) {
+      const localRoute = local && (url.pathname === "/api/local" || url.pathname.startsWith("/api/local/"));
+      if (local && url.pathname === "/api/local/mcp") {
+        if (!fromThisPc(request) || request.headers.origin) throw new ApiError(403, "forbidden");
+        if (request.method !== "POST") return sendJson(response, 405, { error: "method_not_allowed" });
+        const result = await local.bridge.rpc(request.headers.authorization, await readJson(request, 12 * 1024 * 1024));
+        if (!result) return response.writeHead(202).end();
+        return sendJson(response, 200, result);
+      }
+      const agentRequest = localRoute && request.headers.authorization && !request.headers.origin;
+      if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health" && !signedIn(request) && !agentRequest) {
         return sendJson(response, 401, { error: "unauthenticated" });
       }
       if (accountOf(request)?.disabled && url.pathname.startsWith("/api/")) return sendJson(response, 403, { error: "user_disabled" });
-      const member = memberOf(request);
-      if (member && url.pathname.startsWith("/api/")) {
+      const member = accountOf(request);
+      if (localRoute && local) {
+        response.setHeader("Cache-Control", "no-store");
+        if (!request.headers.authorization && request.method === "GET" && url.pathname === "/api/local/agent/download") {
+          const binary = await agentDownload();
+          response.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment; filename=MirrorMixAgent.exe" });
+          return response.end(binary);
+        }
+        const scope = local.scope(member);
+        const result = await local.route(request, url, scope, async (limit) => {
+          const body = await readJson(request, limit);
+          const current = local.scope(accountOf(request));
+          if (scope.owner !== current.owner || scope.root !== current.root ||
+            (agentRequest ? !local.agents.authenticate(request) : !signedIn(request))) throw new ApiError(403, "forbidden");
+          return body;
+        });
+        if (request.method === "DELETE" || (url.pathname === "/api/local" && request.method === "PUT")) checkLinks();
+        return sendJson(response, 200, result);
+      }
+      const management = member?.admin && /^\/api\/(users|usage)(\/|$)/.test(url.pathname);
+      if (member && !management && url.pathname.startsWith("/api/")) {
         const refused = memberRefused(request.method ?? "GET", url.pathname);
         if (refused) return sendJson(response, refused, { error: refused === 404 ? "not_found" : "admin_only" });
       }
@@ -441,7 +479,12 @@ export function createApp(
           if (!root && !slug && request.method === "GET") return sendJson(response, 200, usersView());
           if (root && request.method === "PUT") {
             const body = await readJson<{ root?: unknown }>(request, 8_192);
+            const previous = users.view().root;
             users.setRoot(typeof body.root === "string" ? body.root : "");
+            if (local && previous !== users.view().root) {
+              for (const user of users.view().users) local.revokeOwner(localOwner(users.get(user.slug)));
+            }
+            checkLinks();
             return sendJson(response, 200, usersView());
           }
           if (!root && !slug && request.method === "POST") {
@@ -453,13 +496,20 @@ export function createApp(
             const body = await readJson<{ name?: unknown; password?: unknown; disabled?: unknown; admin?: unknown }>(request, 8_192);
             users.update(slug, body);
             // A new password, a stop or a change of admin signs the user out everywhere, so the new rights apply at once.
-            if (body.password !== undefined || body.disabled === true || body.admin !== undefined) sessions.dropUser(`user:${slug}`);
+            if (body.password !== undefined || body.disabled === true || body.admin !== undefined) {
+              sessions.dropUser(`user:${slug}`);
+              local?.revokeOwner(localOwner(users.get(slug)));
+            }
+            checkLinks();
             remote?.setUsers?.(active());
             return sendJson(response, 200, usersView());
           }
           if (slug && !apply && request.method === "DELETE") {
+            const removed = users.get(slug);
             users.remove(slug);
+            if (removed) local?.revokeOwner(localOwner(removed));
             sessions.dropUser(`user:${slug}`);
+            checkLinks();
             remote?.setUsers?.(active());
             return sendJson(response, 200, usersView());
           }
@@ -781,7 +831,7 @@ export function createApp(
             return sendJson(response, 403, { error: "forbidden" });
           }
           try {
-            if (member) settings.setMemberPins(member.slug, change);
+            if (member) settings.setMemberPins(pinKey(member), change);
             else settings.write(change);
           } catch {
             return sendJson(response, 400, { error: "bad_request" });
@@ -790,7 +840,7 @@ export function createApp(
         if (request.method === "GET" || request.method === "PUT") {
           const own = settings.read();
           // A member sees their own pins, never the owner's.
-          const shown = member ? { ...own, pinned: settings.memberPins(member.slug) } : own;
+          const shown = member ? { ...own, pinned: settings.memberPins(pinKey(member)) } : own;
           return sendJson(response, 200, { ...shown, status: settings.status(), host: os.hostname(), platform: process.platform, capabilities: supervisor.capabilities() });
         }
       }
@@ -798,9 +848,11 @@ export function createApp(
         if (member && users) {
           const folder = users.folder(member.slug);
           if (!folder) return sendJson(response, 409, { error: "no_root" });
-          return sendJson(response, 200, memberCatalog(supervisor.catalog(), folder, (target) => users.inside(member.slug, target)));
+          const catalog = memberCatalog(supervisor.catalog(), folder, (target) => users.inside(member.slug, target));
+          return sendJson(response, 200, local?.catalog(catalog, member) ?? catalog);
         }
-        return sendJson(response, 200, users ? ownedCatalog(supervisor.catalog(), userOwners()) : supervisor.catalog());
+        const catalog = users ? ownedCatalog(supervisor.catalog(), userOwners()) : supervisor.catalog();
+        return sendJson(response, 200, local?.catalog(catalog, null) ?? catalog);
       }
       if (request.method === "GET" && url.pathname === "/api/schedules") {
         return sendJson(response, 200, member ? [] : supervisor.schedules());
@@ -831,6 +883,7 @@ export function createApp(
           if (tool && id) {
             scopeSession(member, tool, id);
             const target = path.join(sessionFolder(tool, id), ATTACHMENTS_FOLDER);
+            if (member && !users?.inside(member.slug, target)) throw new ApiError(403, "outside_workspace");
             return sendJson(response, 200, await saveUpload(target, name || "file", request, new Date(), { dated: false }));
           }
           // A user's files go into their own folder, where their sessions may read them.
@@ -879,7 +932,7 @@ export function createApp(
         let folders: string[] = [];
         try {
           folders = readdirSync(home, { withFileTypes: true })
-            .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && cleanFolderName(entry.name) === entry.name)
+            .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && !/^local-[a-f0-9-]{36}$/i.test(entry.name) && cleanFolderName(entry.name) === entry.name)
             .map((entry) => entry.name)
             .sort((a, b) => a.localeCompare(b, "zh-CN"));
         } catch {
@@ -902,6 +955,7 @@ export function createApp(
           if (sub && !home) return sendJson(response, 409, { error: "no_root" });
           const folder = sub && home ? path.join(home, sub) : typeof body.workspacePath === "string" ? path.resolve(body.workspacePath) : "";
           if (!folder || !users.inside(member.slug, folder)) return sendJson(response, 403, { error: "outside_workspace" });
+          local?.binding(folder, member, tool);
           if (sub && !existsSync(folder)) mkdirSync(folder, { recursive: true });
           if (!existsSync(folder) || !statSync(folder).isDirectory()) return sendJson(response, 409, { error: "missing_workspace" });
           // The folder's deny rules are (re)written before any tool starts in it.
@@ -909,7 +963,8 @@ export function createApp(
           return sendJson(response, 200, windowOf(await supervisor.create(tool, folder, { allowNew: true, name })));
         }
         if (typeof body.workspacePath !== "string") return sendJson(response, 400, { error: "bad_request" });
-        return sendJson(response, 200, windowOf(await supervisor.create(tool, body.workspacePath, { name })));
+        const project = local?.binding(body.workspacePath, null, tool);
+        return sendJson(response, 200, windowOf(await supervisor.create(tool, body.workspacePath, { name, ...(project ? { allowNew: true } : {}) })));
       }
       if (request.method === "POST" && url.pathname === "/api/sessions/rename") {
         const body = await readJson<{ tool: string; id: string; name?: unknown }>(request);
@@ -1178,12 +1233,14 @@ export function createApp(
       }
       sendJson(response, 404, { error: "not_found" });
     } catch (error) {
-      if (error instanceof ApiError) sendJson(response, error.status, { error: error.code });
+      if (error instanceof ApiError || error instanceof LocalError) sendJson(response, error.status, { error: error.code });
+      else if (error instanceof Error && /^agent_(offline|busy|invalid)$/.test(error.message)) sendJson(response, 409, { error: error.message });
       else sendJson(response, 500, { error: "failed" });
     }
   });
 
   const sockets = new WebSocketServer({ noServer: true });
+  const browserSockets = new WebSocketServer({ noServer: true, maxPayload: 12 * 1024 * 1024 });
   const openCommand = (url: URL, request: http.IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => {
     const tool = asTool(url.searchParams.get("tool"));
     const id = url.searchParams.get("id");
@@ -1226,7 +1283,15 @@ export function createApp(
     // The page server listens on this server too and checks its own channel.
     if (pages?.ownsUpgrade(request)) return;
     const url = new URL(request.url ?? "/", `http://${LOCAL_HOST}`);
-    if (url.pathname !== "/api/terminal" && url.pathname !== "/api/live" && url.pathname !== "/api/cmd" && url.pathname !== "/api/ssh/term") {
+    if (local && url.pathname === "/api/local/agent/ws") {
+      local.agents.upgrade(request, socket, head, (owner, id) => {
+        const scope = local.scope(accountOf(request));
+        return scope.owner === owner && local.project(scope, id).mode !== "ondemand";
+      });
+      return;
+    }
+    const browser = local && url.pathname === "/api/local/browser";
+    if (!browser && url.pathname !== "/api/terminal" && url.pathname !== "/api/live" && url.pathname !== "/api/cmd" && url.pathname !== "/api/ssh/term") {
       socket.destroy();
       return;
     }
@@ -1247,7 +1312,28 @@ export function createApp(
       return;
     }
     // A user reaches only their own sessions' transcript and terminal; command lines and SSH are the owner's.
-    const member = memberOf(request);
+    const member = accountOf(request);
+    if (browser && local) {
+      try {
+        const scope = local.scope(member);
+        const id = url.searchParams.get("id") ?? "";
+        const project = local.project(scope, id);
+        if (scope.owner !== url.searchParams.get("owner") || project.mode !== "ondemand") return socket.destroy();
+        const valid = () => {
+          try {
+            const current = local.scope(accountOf(request));
+            return signedIn(request) && current.owner === scope.owner && current.root === scope.root &&
+              local.project(current, id).mode === "ondemand";
+          } catch { return false; }
+        };
+        browserSockets.handleUpgrade(request, socket, head, (client) => {
+          activeLinks.set(client, valid);
+          client.once("close", () => activeLinks.delete(client));
+          local.bridge.connect({ ...scope, project }, client, valid);
+        });
+      } catch { socket.destroy(); }
+      return;
+    }
     if (member) {
       let allowed = !member.disabled && (url.pathname === "/api/live" || url.pathname === "/api/terminal");
       if (allowed) {
@@ -1282,6 +1368,18 @@ export function createApp(
         client.close();
         return;
       }
+      const valid = () => {
+        if (!signedIn(request) || accountOf(request)?.disabled) return false;
+        try {
+          scopeSession(member, tool, id);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      if (!valid()) return client.close(4003, "forbidden");
+      activeLinks.set(client, valid);
+      client.once("close", () => activeLinks.delete(client));
       if (url.pathname === "/api/live") {
         // First frame is a snapshot of the newest page. After that only the part of the
         // transcript that changed goes over the wire, so a long session costs the same as a short one.
@@ -1337,6 +1435,9 @@ export function createApp(
   });
 
   server.on("close", () => {
+    local?.close();
+    browserSockets.close();
+    clearInterval(checkTimer);
     terminals?.dispose();
     ssh?.manager.dispose();
   });

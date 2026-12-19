@@ -12,7 +12,7 @@
 Use Windows with Node.js 22 or later. Run these commands from the repository root in PowerShell.
 
 - `npm install` installs dependencies.
-- `npm run dev` starts the watched server with Vite hot reload at `http://127.0.0.1:3789` by default.
+- `npm run dev` starts the watched server with Vite hot reload at `http://127.0.0.1:4789`. Set `port` and `previewPort` in the `dev` and `start` sections of `mirrormix.config.json`.
 - `npm run build` builds the client. `npm start` builds it and serves the production bundle.
 - `npm test` runs the suite. Use `npx vitest run tests/server.test.ts` for one file.
 - `npx tsc --noEmit` checks types. The project uses this check in place of a dedicated lint script.

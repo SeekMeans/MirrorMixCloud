@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { posixSeal, posixUnseal } from "../settings/secrets";
+import { readServerConfig } from "../settings/serverConfig";
 import type { WechatBinding } from "../shared/types";
 
 /**
@@ -243,17 +244,17 @@ const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2
  * Reads the "remote" part of mirrormix.config.json. Anything missing or malformed falls back
  * to DEFAULT_SERVER, and what was wrong is returned so startup can say so.
  */
-export function loadRemoteServer(file: string): { server: RemoteServer; problems: string[] } {
+export function loadRemoteServer(source: string | Record<string, unknown>): { server: RemoteServer; problems: string[] } {
   const server = { ...DEFAULT_SERVER };
   const problems: string[] = [];
-  let raw: unknown;
+  let raw: Record<string, unknown>;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
+    raw = typeof source === "string" ? readServerConfig(source) : source;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") problems.push(`${file} is not valid JSON; using the defaults.`);
+    problems.push(String(error));
     return { server, problems };
   }
-  const remote = (raw as { remote?: Record<string, unknown> } | null)?.remote ?? {};
+  const remote = (raw.remote as Record<string, unknown> | undefined) ?? {};
   if (remote.server !== undefined) {
     const value = String(remote.server).trim();
     if (value && HOST.test(value)) server.server = value;

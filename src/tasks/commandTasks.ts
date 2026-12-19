@@ -1,5 +1,6 @@
 import { spawn as nodeSpawn, execFile } from "node:child_process";
 import { isWindows, posix } from "../process/posix";
+import { decodeConsoleLog } from "../process/consoleText";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync, fstatSync } from "node:fs";
 import path from "node:path";
@@ -368,7 +369,7 @@ export function createCommandTasks(dir: string, host: TaskHost = windowsHost): C
         const length = Math.min(size, LOG_TAIL);
         const buffer = Buffer.alloc(length);
         readSync(fd, buffer, 0, length, size - length);
-        return { text: buffer.toString("utf8"), truncated: size > length };
+        return { text: decodeConsoleLog(buffer, undefined, size > length), truncated: size > length };
       } finally {
         closeSync(fd);
       }

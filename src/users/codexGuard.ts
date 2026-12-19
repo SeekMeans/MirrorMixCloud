@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 /**
  * 用户管理 for Codex: what .claude/settings.json does for Claude Code.
@@ -87,8 +88,8 @@ export function writeCodexGuard(folder: string, ownFolder: string, otherFolders:
     /* not there yet */
   }
   mkdirSync(dir, { recursive: true });
-  const temp = `${file}.tmp`;
-  writeFileSync(temp, codexProjectConfig(ownFolder, otherFolders));
+  const temp = `${file}.${randomUUID()}.tmp`;
+  writeFileSync(temp, codexProjectConfig(ownFolder, otherFolders), { flag: "wx" });
   renameSync(temp, file);
   return true;
 }

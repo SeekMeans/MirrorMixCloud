@@ -43,18 +43,31 @@ npm run dev
 
 MirrorMixCloud 优先使用项目依赖里的 Claude Code，并关闭它的后台自动更新。需要升级时，手动更新项目的 npm 依赖。
 
-换端口：
+### 修改启动端口
+
+编辑项目根目录的 [mirrormix.config.json](mirrormix.config.json)，保留 `remote`，修改对应的端口后重启该实例。
+
+| 命令 | 配置项 | 主端口 `port` | 预览端口 `previewPort` | 默认数据目录 |
+|---|---|---:|---:|---|
+| `npm start` | `start` | 3789 | 3790 | `~/.mirrormixcloud` |
+| `npm run dev`、`npm run serve` | `dev` | 4789 | 4790 | `~/.mirrormixcloud/dev` |
+
+在两个终端分别运行 `npm start` 和 `npm run dev`，即可同时打开 <http://127.0.0.1:3789> 和 <http://127.0.0.1:4789>。并行运行时请使用四个互不相同的空闲端口，范围为 1–65535。省略 `previewPort` 时，预览端口为主端口加 1。
+
+原有设置和用户保留在正式环境。开发环境首次启动使用独立设置。两个环境默认仍读取相同的 Codex 和 Claude 会话，避免同时向同一会话发送消息。
+
+`MIRRORMIX_CONFIG` 可指定其他配置文件，`AIMISS_DATA_DIR` 可指定当前实例的数据目录。环境变量优先。单独设置 `AIMISS_PORT` 时，预览端口也随之改为主端口加 1。临时指定两个端口可用以下命令。
 
 ```powershell
-$env:AIMISS_PORT = "4790"
+$env:AIMISS_PORT = "5800"
+$env:AIMISS_PREVIEW_PORT = "5900"
 npm run dev
 ```
 
-在启动它的终端里按 Ctrl+C 停止。终端已经不在时：
+在对应终端按 Ctrl+C 停止实例。如果终端已经关闭，先用实际主端口查找进程，核实进程属于要停止的实例后再结束它。
 
 ```powershell
-$conn = Get-NetTCPConnection -LocalPort 3789 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($conn) { Stop-Process -Id $conn.OwningProcess }
+Get-NetTCPConnection -LocalPort 4789 -State Listen | Select-Object LocalPort, OwningProcess
 ```
 
 ## 通信模式
@@ -108,7 +121,7 @@ npm start
 
 | 项 | 位置 |
 |---|---|
-| 端口 | `AIMISS_PORT`（默认 `3789`） |
+| 端口 | `mirrormix.config.json` 中的 `start` 和 `dev`，或 `AIMISS_PORT`、`AIMISS_PREVIEW_PORT` |
 | 通信模式 | `AIMISS_CONNECTION_MODE` 或 `~\.mirrormixcloud\connection-mode.json` |
 | 全局快捷命令 | `~\.mirrormixcloud\commands.json`（或 `AIMISS_COMMANDS`） |
 | 外网 / 隧道 | `~\.mirrormixcloud\`，以及可选的 `mirrormix.config.json` / `MIRRORMIX_CONFIG` |

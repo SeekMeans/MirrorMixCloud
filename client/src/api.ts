@@ -98,6 +98,8 @@ export interface ToolPrompt {
 
 export interface WorkspaceGroup {
   path: string;
+  localId?: string;
+  localMode?: import("../../src/shared/local").LocalSettings["mode"];
   projectName?: string;
   /** The 用户管理 user whose folder this workspace is in, when it is in one. Absent for the owner's own projects. */
   owner?: { slug: string; name: string };

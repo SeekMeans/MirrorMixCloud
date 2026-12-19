@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,6 +14,9 @@ import type { WorkspaceGroup } from "../src/shared/types";
 import { createPreviewPickStore } from "../src/settings/previewPicks";
 import { htmlFileAt, htmlFilesIn } from "../src/server/preview";
 import type { Tunnel } from "../src/remote/tunnel";
+import { LocalWorkspaces } from "../src/local/workspaces";
+import { WebSocket } from "ws";
+import { once } from "node:events";
 
 const servers: Array<{ close: () => Promise<void> }> = [];
 afterEach(async () => {
@@ -32,6 +35,39 @@ function readGuard(folder: string) {
 }
 
 describe("user store", () => {
+  it("refuses redirected account roots and guard directories", () => {
+    const dir = temp();
+    const users = createUserStore(path.join(dir, "users.json"));
+    users.setRoot(path.join(dir, "workspaces"));
+    users.add({ slug: "alice", password: "secret1" });
+    users.add({ slug: "bob", password: "secret2" });
+    const alice = users.folder("alice")!;
+    const bob = users.folder("bob")!;
+    const project = path.join(alice, "app");
+    mkdirSync(project);
+    symlinkSync(bob, path.join(project, ".claude"), "junction");
+    expect(() => users.guard("alice", project)).toThrow("outside_workspace");
+    expect(existsSync(path.join(bob, "settings.json"))).toBe(false);
+    renameSync(alice, alice + ".old");
+    symlinkSync(bob, alice, "junction");
+    expect(users.inside("alice", bob)).toBe(false);
+    expect(users.folder("alice")).toBeNull();
+  });
+
+  it("assigns a fresh folder to a reused account name, including after restart", () => {
+    const dir = temp();
+    const file = path.join(dir, "users.json");
+    const users = createUserStore(file);
+    users.setRoot(path.join(dir, "workspaces"));
+    users.add({ slug: "alice", password: "secret1" });
+    const original = users.folder("alice")!;
+    users.remove("alice");
+    const restored = createUserStore(file);
+    restored.add({ slug: "alice", password: "secret2" });
+    expect(restored.inside("alice", original)).toBe(false);
+    expect(createUserStore(file).folder("alice")).toBe(restored.folder("alice"));
+  });
+
   it("writes POSIX paths the way Claude Code matches them on Windows", () => {
     if (process.platform === "win32") expect(claudePath("D:\\ws\\Bob")).toBe("/d/ws/Bob");
     expect(guardRules(path.resolve("/ws/alice"), [path.resolve("/ws/bob")])[0]).toMatch(/^Read\(\/\/.*ws\/bob\/\*\*\)$/);
@@ -208,6 +244,7 @@ describe("a user at their own address", () => {
       },
     } as unknown as Supervisor;
     const settings = withSettings ? createSettingsStore(path.join(dir, "settings.json"), () => []) : undefined;
+    const local = new LocalWorkspaces(path.join(dir, "data"), users);
     const server = createApp(
       supervisor,
       settings,
@@ -224,11 +261,12 @@ describe("a user at their own address", () => {
       undefined, undefined, undefined, undefined,
       users,
       { report: () => ({ users: [], days: [] }) } as unknown as UsageStore,
+      undefined, local,
     );
     await listenLocal(server, 0);
     servers.push({ close: () => new Promise((resolve) => server.close(() => resolve())) });
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    return { base, root, created, users, settings };
+    return { base, root, created, users, settings, local };
   }
 
   const at = (host: string, cookie = "") => ({ "x-forwarded-host": host, ...(cookie ? { cookie } : {}), "content-type": "application/json" });
@@ -238,6 +276,125 @@ describe("a user at their own address", () => {
     const match = /mirrormix=([^;]+)/.exec(response.headers.get("set-cookie") ?? "");
     return { status: response.status, cookie: match ? `mirrormix=${match[1]}` : "" };
   }
+
+  it("binds local projects, content, devices and new sessions to the signed-in account", async () => {
+    const { base, created } = await setup();
+    const account = async (slug: string, password: string) => {
+      const host = slug + ".mm.example.com";
+      const headers = at(host, (await signIn(base, host, password)).cookie);
+      const view = await (await fetch(base + "/api/local", { headers })).json();
+      expect(view.settings.enabled).toBe(false);
+      return { ...headers, "x-local-owner": view.owner };
+    };
+    const alice = await account("alice", "alice-pw");
+    const bob = await account("bob", "bob-pw!");
+    const save = (headers: typeof alice, route: string, body: object, method = "POST") =>
+      fetch(base + "/api/" + route, { method, headers, body: JSON.stringify(body) });
+    expect((await save(alice, "local/projects", { name: "ERP" })).status).toBe(403);
+    for (const user of [alice, bob]) {
+      expect((await save(user, "local", { enabled: true, mode: "persistent" }, "PUT")).status).toBe(200);
+    }
+    const project = await (await save(alice, "local/projects", { name: "ERP" })).json();
+    const route = "local/projects/" + project.id;
+    const payload = { path: "index.html", data: "YWJj", base: null };
+    expect((await save(alice, route + "/file", payload, "PUT")).status).toBe(200);
+    expect((await save(alice, route + "/file", payload, "PUT")).status).toBe(409);
+    expect((await save(bob, route + "/file", payload, "PUT")).status).toBe(404);
+    expect((await save(bob, route + "/pair", {})).status).toBe(404);
+    expect((await save(alice, route + "/pair", {})).status).toBe(200);
+    expect((await save({ ...bob, "x-local-owner": alice["x-local-owner"] }, "local/projects", { name: "Bad" })).status).toBe(403);
+    const create = { tool: "codex", workspacePath: project.path };
+    expect((await save(bob, "sessions/create", create)).status).toBe(403);
+    expect((await save(alice, "sessions/create", create)).status).toBe(200);
+    expect(created).toContain(project.path + "|true");
+    const catalog = await (await fetch(base + "/api/catalog", { headers: alice })).json();
+    expect(catalog.codex).toContainEqual(expect.objectContaining({ localId: project.id, projectName: "ERP" }));
+    expect((await fetch(base + "/api/catalog", { headers: bob }).then(r => r.text()))).not.toContain(project.id);
+  });
+
+  it("keeps agent access and CLI commands scoped to one device and invalidates both on disable", async () => {
+    const { base, users, local } = await setup();
+    const host = "alice.mm.example.com";
+    const { owner, root } = local.scope(users.get("alice"));
+    const headers = { ...at(host, (await signIn(base, host, "alice-pw")).cookie), "x-local-owner": owner };
+    local.store.settings(owner, root, { enabled: true });
+    const project = local.store.create(owner, root, "app");
+    const route = base + "/api/local/projects/" + project.id;
+    const { code } = await (await fetch(route + "/pair", { method: "POST", headers })).json();
+    const endpoint = base.replace("http", "ws") + "/api/local/agent/ws";
+    const auth = { authorization: "Pair " + code };
+    const foreign = new WebSocket(endpoint, { headers: { ...at("bob.mm.example.com"), ...auth } });
+    expect((await once(foreign, "error"))[0].message).toContain("401");
+    const socket = new WebSocket(endpoint, { headers: { ...at(host), ...auth } });
+    try {
+      const { token } = JSON.parse((await once(socket, "message"))[0].toString());
+      socket.send(JSON.stringify({ type: "ready", folder: "C:/site" }));
+      await once(socket, "message");
+      const agentHeaders = { ...at(host), authorization: "Bearer " + token };
+      expect((await fetch(route, { headers: agentHeaders })).status).toBe(200);
+      expect((await fetch(route + "/manifest", { headers })).status).toBe(409);
+      expect((await fetch(route + "/manifest", { headers: agentHeaders })).status).toBe(200);
+      const launch = local.launch(project.path, "claude", 3789)!;
+      const run = () => local.bridge.rpc("Bearer " + launch.env.MIRRORMIX_LOCAL_TOKEN, {
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "local_command", arguments: { command: "git status" } },
+      });
+      const received = once(socket, "message");
+      await run();
+      expect(JSON.parse((await received)[0].toString())).toMatchObject({ command: "git status" });
+      const closed = once(socket, "close");
+      await fetch(base + "/api/local", { method: "PUT", headers, body: '{"enabled":false}' });
+      await closed;
+      await expect(run()).rejects.toThrow("unauthorized");
+      expect((await fetch(route, { headers: agentHeaders })).status).toBe(403);
+    } finally {
+      socket.terminate();
+    }
+  });
+
+  it("routes authenticated MCP calls only to the bound browser until logout or process exit", async () => {
+    const { base, users, local } = await setup();
+    const host = "alice.mm.example.com";
+    const headers = at(host, (await signIn(base, host, "alice-pw")).cookie);
+    const { owner, root } = local.scope(users.get("alice"));
+    local.store.settings(owner, root, { enabled: true, mode: "ondemand" });
+    const project = local.store.create(owner, root, "site");
+    const endpoint = base.replace("http", "ws") + "/api/local/browser?owner=" + owner + "&id=" + project.id;
+    const socket = new WebSocket(endpoint, { headers });
+    try {
+      await once(socket, "open");
+      const launch = local.launch(project.path, "codex", 3789)!;
+      const token = launch.env.MIRRORMIX_LOCAL_TOKEN;
+      expect(launch.args.join(" ")).not.toContain(token);
+      expect(launch.args.join(" ")).toContain("mcp_servers.mirrormix");
+      const rpc = (method: string, params: object, auth = token) => fetch(base + "/api/local/mcp", {
+        method: "POST", headers: { authorization: "Bearer " + auth, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      });
+      expect((await rpc("initialize", {}, "bad")).status).toBe(401);
+      expect((await (await rpc("initialize", {})).json()).result.capabilities.tools).toBeDefined();
+      const call = async (name: string, args: object) =>
+        (await (await rpc("tools/call", { name, arguments: args })).json()).result;
+      expect((await call("read_file", { path: ".env" })).isError).toBe(true);
+      expect((await call("local_command", { command: "git status" })).isError).toBe(true);
+      const message = once(socket, "message");
+      const read = call("read_file", { path: "notes.txt" });
+      const request = JSON.parse((await message)[0].toString());
+      expect(request).toMatchObject({ op: "read", path: "notes.txt" });
+      socket.send(JSON.stringify({ requestId: request.requestId, result: {
+        hash: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", data: "YWJj",
+      } }));
+      expect((await read).content[0].text).toContain("abc");
+      expect(existsSync(path.join(project.path, "notes.txt"))).toBe(false);
+      const closed = once(socket, "close");
+      await fetch(base + "/api/logout", { method: "POST", headers });
+      await closed;
+      expect((await call("read_file", { path: "notes.txt" })).isError).toBe(true);
+      launch.release();
+      expect((await rpc("tools/list", {})).status).toBe(401);
+    } finally {
+      socket.terminate();
+    }
+  });
 
   it("scopes WeChat status, scan codes and unlinking to the signed-in member", async () => {
     const unbound: string[] = [];
@@ -427,7 +584,7 @@ describe("a user at their own address", () => {
     expect((await signIn(base, host, "new-alice-pw")).status).toBe(403);
   });
 
-  it("lets a user made admin reach everything from their own address, and shows the usage only to admins", async () => {
+  it("lets a named admin manage users and usage without opening another user's projects", async () => {
     const { base } = await setup();
     const host = "alice.mm.example.com";
     const before = await signIn(base, host, "alice-pw");
@@ -441,9 +598,9 @@ describe("a user at their own address", () => {
     const { cookie } = await signIn(base, host, "alice-pw");
     expect(await (await fetch(`${base}/api/session`, { headers: at(host, cookie) })).json()).toMatchObject({ role: "admin", user: { slug: "alice", admin: true } });
     const catalog = await (await fetch(`${base}/api/catalog`, { headers: at(host, cookie) })).json();
-    expect(catalog.claude).toHaveLength(3);
-    expect((await fetch(`${base}/api/sessions/claude/b1`, { headers: at(host, cookie) })).status).toBe(200);
-    expect(await (await fetch(`${base}/api/schedules`, { headers: at(host, cookie) })).json()).toEqual([{ id: "job" }]);
+    expect(catalog.claude).toHaveLength(2);
+    expect((await fetch(`${base}/api/sessions/claude/b1`, { headers: at(host, cookie) })).status).toBe(404);
+    expect(await (await fetch(`${base}/api/schedules`, { headers: at(host, cookie) })).json()).toEqual([]);
     expect((await fetch(`${base}/api/usage`, { headers: at(host, cookie) })).status).toBe(200);
     // 用户管理 included, from their own address.
     const seen = await fetch(`${base}/api/users`, { headers: at(host, cookie) });

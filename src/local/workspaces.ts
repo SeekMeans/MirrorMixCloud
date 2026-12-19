@@ -1,0 +1,206 @@
+import path from "node:path";
+import type { IncomingMessage } from "node:http";
+import type { Catalog } from "../catalog/readCatalog";
+import type { UserRecord, UserStore } from "../users/userStore";
+import type { LocalProject, LocalSettings } from "../shared/local";
+import type { ToolId } from "../shared/types";
+import { AgentBroker } from "./agent";
+import { LocalBridge } from "./bridge";
+import { LocalError, LocalStore } from "./store";
+
+export interface Scope { owner: string; root: string }
+export interface Binding extends Scope { project: LocalProject }
+
+export function localOwner(account: UserRecord | null): string {
+  return account ? `user-${account.slug}-${account.generation ?? account.createdAt}` : "host";
+}
+
+const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|file|pair|revoke|command|stop|preview))?$/;
+const supported: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
+const compatible = (tool: ToolId, project: LocalProject) =>
+  project.mode !== "ondemand" || tool === "claude" || tool === "codex";
+
+/** The client can identify a workspace, but never supply its account or storage root. */
+export class LocalWorkspaces {
+  readonly store: LocalStore;
+  readonly agents: AgentBroker;
+  readonly bridge: LocalBridge;
+  private readonly hostRoot: string;
+  private readonly cleanupTimer: NodeJS.Timeout;
+
+  constructor(dataDir: string, private readonly users: UserStore, private readonly activeWorkspaces = (): string[] => []) {
+    this.store = new LocalStore(dataDir);
+    this.agents = new AgentBroker(dataDir);
+    this.bridge = new LocalBridge(this.agents, (binding) => {
+      const scope = this.current(binding.owner);
+      if (scope.root !== binding.root) throw new LocalError("forbidden", 403);
+      this.project(scope, binding.project.id);
+      return this.store.view(scope.owner, scope.root).settings.exclude;
+    });
+    this.hostRoot = path.join(dataDir, "local-workspaces");
+    this.cleanupTimer = setInterval(() => this.cleanup(), 5 * 60_000);
+    this.cleanupTimer.unref();
+  }
+
+  scope(user: UserRecord | null): Scope {
+    if (user?.disabled) throw new LocalError("user_disabled", 403);
+    const root = user ? this.users.folder(user.slug) : this.hostRoot;
+    if (!root) throw new LocalError("no_root", 409);
+    return { owner: localOwner(user), root };
+  }
+
+  private current(owner: string): Scope {
+    if (owner === "host") return this.scope(null);
+    for (const user of this.users.view().users) {
+      const account = this.users.get(user.slug);
+      if (account && localOwner(account) === owner) return this.scope(account);
+    }
+    throw new LocalError("forbidden", 403);
+  }
+
+  revokeOwner(owner: string) {
+    this.bridge.revoke(owner);
+    this.agents.revokeOwner(owner);
+  }
+
+  private cleanup() {
+    try {
+      this.store.cleanup(this.activeWorkspaces());
+      for (const user of [null, ...this.users.view().users]) {
+        const account = user ? this.users.get(user.slug) : null;
+        if (account?.disabled) continue;
+        const { owner, root } = this.scope(account);
+        const view = this.store.view(owner, root);
+        for (const device of this.agents.list(owner)) {
+          if (!view.projects.some((p) => p.id === device.id)) this.agents.revoke(owner, device.id);
+        }
+      }
+    } catch (error) {
+      console.warn("[local] cleanup failed", error);
+    }
+  }
+
+  close() {
+    clearInterval(this.cleanupTimer);
+    this.bridge.close();
+    this.agents.close();
+  }
+
+  view({ owner, root }: Scope) {
+    const view = this.store.view(owner, root);
+    const agentProjects = this.agents.list(owner).map((device) => device.id);
+    return { ...view, agentProjects };
+  }
+
+  project(scope: Scope, id: string): LocalProject {
+    const { owner, root } = scope;
+    this.store.touch(owner, root, id);
+    const found = this.store.view(owner, root).projects.find((p) => p.id === id);
+    if (!found) throw new LocalError("local_missing", 404);
+    return found;
+  }
+
+  /** Recognize only a registered, enabled copy, including when an older conversation is resumed. */
+  binding(cwd: string, user: UserRecord | null, tool: ToolId): Binding | undefined {
+    if (!cwd || !/^local-[a-f0-9-]{36}$/i.test(path.basename(cwd))) return;
+    const scope = this.scope(user);
+    const project = this.project(scope, path.basename(cwd).slice(6).toLowerCase());
+    if (path.relative(project.path, cwd) || !compatible(tool, project)) throw new LocalError("local_missing", 404);
+    return { ...scope, project };
+  }
+
+  forLaunch(cwd: string, tool: ToolId) {
+    if (!/^local-[a-f0-9-]{36}$/i.test(path.basename(cwd))) return;
+    const account = this.users.view().users.find((item) => this.users.inside(item.slug, cwd));
+    return this.binding(cwd, account ? this.users.get(account.slug) : null, tool);
+  }
+
+  launch(cwd: string, tool: "codex" | "claude", port: number) {
+    const binding = this.forLaunch(cwd, tool);
+    if (binding) return this.bridge.launch(binding, tool, port);
+  }
+
+  catalog(catalog: Catalog, account: UserRecord | null): Catalog {
+    const view = this.view(this.scope(account));
+    const result = { ...catalog };
+    for (const tool of supported) {
+      const groups = (catalog[tool] ?? []).filter((g) => !/^local-[a-f0-9-]{36}$/i.test(path.basename(g.path)));
+      if (view.settings.enabled) {
+        const localGroups = [];
+        for (const project of view.projects) {
+          if (!compatible(tool, project)) continue;
+          const old = catalog[tool]?.find((g) => !g.label && !path.relative(g.path, project.path));
+          localGroups.push({
+            ...old, sessions: old?.sessions ?? [], missing: false, path: project.path,
+            projectName: project.name, localId: project.id, localMode: project.mode,
+          });
+        }
+        // Place local workspaces near the top (after a member's headerless home folder) so newly added projects are immediately visible.
+        const insertAt = groups[0]?.memberPath === "" ? 1 : 0;
+        groups.splice(insertAt, 0, ...localGroups);
+      }
+      result[tool] = groups;
+    }
+    return result;
+  }
+
+  async route(request: IncomingMessage, url: URL, scope: Scope, read: (limit: number) => Promise<unknown>) {
+    const { owner, root } = scope;
+    const method = request.method;
+    const route = projectRoute.exec(url.pathname);
+    const agent = request.headers.authorization ? this.agents.authenticate(request) : undefined;
+    if (request.headers.authorization) {
+      if (!agent || agent.owner !== owner || agent.id !== route?.[1] ||
+          ![undefined, "manifest", "file"].includes(route?.[2]) ||
+          !(method === "GET" || (method === "PUT" && route?.[2] === "file"))) throw new LocalError("forbidden", 403);
+    } else if (request.headers["x-local-owner"] !== owner &&
+      !(url.pathname === "/api/local" && method === "GET" && request.headers["x-local-owner"] === undefined)) {
+      throw new LocalError("forbidden", 403);
+    }
+    if (url.pathname === "/api/local") {
+      if (method === "PUT") {
+        const next = this.store.settings(owner, root, await read(32_768) as Partial<LocalSettings>);
+        if (!next.settings.enabled) this.revokeOwner(owner);
+      }
+      if (method === "GET" || method === "PUT") return this.view(scope);
+    }
+    if (url.pathname === "/api/local/projects" && method === "POST") {
+      return this.store.create(owner, root, (await read(2048) as { name: string })?.name);
+    }
+    if (url.pathname === "/api/local/agents" && method === "GET") return this.agents.list(owner);
+    if (!route) throw new LocalError("not_found", 404);
+    const [, id, action] = route;
+    if (!action && method === "DELETE") {
+      this.store.remove(owner, root, id);
+      this.bridge.revoke(owner, id);
+      this.agents.revoke(owner, id);
+      return { ok: true };
+    }
+    const checkWriter = () => {
+      if (!agent && this.agents.list(owner).some((d) => d.id === id)) throw new LocalError("agent_bound", 409);
+    };
+    if (action === "manifest" || action === "file") checkWriter();
+    if (action === "manifest" && method === "GET") return this.store.manifest(owner, root, id);
+    if (action === "file") {
+      if (method === "GET") return this.store.read(owner, root, id, url.searchParams.get("path") ?? "");
+      if (method === "PUT") {
+        const file = await read(12 * 1024 * 1024) as { path: string; base: string | null; data: string | null };
+        checkWriter();
+        return this.store.write(owner, root, id, file?.path, file?.base, file?.data);
+      }
+    }
+    const project = this.project(scope, id);
+    if (!action && method === "GET" && agent) return { exclude: this.store.view(owner, root).settings.exclude };
+    if (method !== "POST" || project.mode === "ondemand") throw new LocalError("local_invalid", 400);
+    if (action === "pair") {
+      if (this.agents.list(owner).some((device) => device.id === id)) throw new LocalError("agent_bound", 409);
+      return this.agents.pair(owner, id, project.name);
+    }
+    if (action === "revoke") this.agents.revoke(owner, id);
+    else if (action === "command") this.agents.command(owner, id, (await read(16_384) as { command: string })?.command);
+    else if (action === "stop") this.agents.stop(owner, id);
+    else if (action === "preview") this.agents.preview(owner, id, (await read(1024) as { port: number })?.port);
+    else throw new LocalError("not_found", 404);
+    return { ok: true };
+  }
+}

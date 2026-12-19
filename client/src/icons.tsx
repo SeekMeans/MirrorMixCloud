@@ -262,6 +262,13 @@ export const TrashIcon = () => (
   </Icon>
 );
 export const ClockIcon = () => <Icon><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.2l2 1.3" /></Icon>;
+export const CopyIcon = () => (
+  <Icon size={14}>
+    <rect x="5.5" y="5.5" width="8" height="8" rx="1.4" />
+    <path d="M3.5 10.5H3a1.2 1.2 0 0 1-1.2-1.2V3A1.2 1.2 0 0 1 3 1.8h6.3A1.2 1.2 0 0 1 10.5 3v.5" />
+  </Icon>
+);
+export const CheckIcon = () => <Icon size={14}><path d="m3.2 8.2 3.2 3.2 6.4-6.8" /></Icon>;
 /**
  * Three bars rising and falling in turn: a reply is still being written. Stands in for the word “运行中”,
  * which stays as its accessible name and tooltip. `still` keeps the bars at rest when nothing is running.

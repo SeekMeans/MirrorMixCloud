@@ -43,18 +43,31 @@ For the production server, use `npm run build` to rebuild the client into `dist/
 
 MirrorMixCloud prefers the project's Claude Code dependency and disables its background updater. Update the dependency manually through npm.
 
-Change the port:
+### Configure startup ports
+
+Edit [mirrormix.config.json](mirrormix.config.json) in the project root. Keep the existing `remote` section and restart the affected instance after changing its ports.
+
+| Command | Section | Main `port` | `previewPort` | Default data directory |
+|---|---|---:|---:|---|
+| `npm start` | `start` | 3789 | 3790 | `~/.mirrormixcloud` |
+| `npm run dev`, `npm run serve` | `dev` | 4789 | 4790 | `~/.mirrormixcloud/dev` |
+
+Run `npm start` and `npm run dev` in separate terminals to use <http://127.0.0.1:3789> and <http://127.0.0.1:4789> together. Choose four distinct available ports from 1 to 65535. Omitting `previewPort` uses the main port plus one.
+
+Existing settings and users stay with production. Development starts with separate settings. Both instances still read the same Codex and Claude sessions by default. Avoid sending messages to the same session from both instances at once.
+
+Set `MIRRORMIX_CONFIG` to choose another config file or `AIMISS_DATA_DIR` to override the instance's data directory. Environment variables take priority. Setting only `AIMISS_PORT` also moves the preview port to the next port. To override both ports temporarily, run these commands.
 
 ```powershell
-$env:AIMISS_PORT = "4790"
+$env:AIMISS_PORT = "5800"
+$env:AIMISS_PREVIEW_PORT = "5900"
 npm run dev
 ```
 
-Stop with Ctrl+C in the terminal that started it. If that terminal is gone:
+Stop each instance with Ctrl+C in its terminal. If the terminal is gone, look up the actual main port and verify the process belongs to the intended instance before stopping it.
 
 ```powershell
-$conn = Get-NetTCPConnection -LocalPort 3789 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($conn) { Stop-Process -Id $conn.OwningProcess }
+Get-NetTCPConnection -LocalPort 4789 -State Listen | Select-Object LocalPort, OwningProcess
 ```
 
 ## Connection mode
@@ -108,7 +121,7 @@ npm start
 
 | Item | Where |
 |---|---|
-| Port | `AIMISS_PORT` (default `3789`) |
+| Ports | `start` and `dev` in `mirrormix.config.json`, or `AIMISS_PORT` and `AIMISS_PREVIEW_PORT` |
 | Connection mode | `AIMISS_CONNECTION_MODE` or `~\.mirrormixcloud\connection-mode.json` |
 | Global shortcuts | `~\.mirrormixcloud\commands.json` (or `AIMISS_COMMANDS`) |
 | Remote / tunnel settings | `~\.mirrormixcloud\` and optional `mirrormix.config.json` / `MIRRORMIX_CONFIG` |

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { BackIcon, ChartIcon, ChevronIcon, PersonIcon } from "./icons";
 import { tr } from "./i18n";
-import { isMember } from "./role";
+import { currentRole } from "./role";
 import { UsagePanel } from "./Usage";
 import { UsersPanel } from "./Users";
 
@@ -26,7 +26,7 @@ const SECTIONS: AdminSection[] = [
     name: "Dashboard",
     Icon: ChartIcon,
     render: () => <UsagePanel />,
-    shown: () => !isMember(),
+    shown: () => currentRole() !== "member",
   },
   {
     id: "users",
@@ -35,7 +35,7 @@ const SECTIONS: AdminSection[] = [
     },
     Icon: PersonIcon,
     render: () => <UsersPanel />,
-    shown: () => !isMember(),
+    shown: () => currentRole() !== "member",
   },
 ];
 

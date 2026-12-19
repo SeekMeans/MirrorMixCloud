@@ -251,7 +251,7 @@ export function UsersPanel() {
                     <button
                       type="button"
                       className="link-button"
-                      title={user.admin ? "" : tr("管理员从自己的地址登录后能访问这台电脑上的一切，包括用户管理和用量统计。", "From their own address an admin reaches everything on this computer, user management and the usage included.")}
+                      title={user.admin ? "" : tr("管理员可以管理用户和查看用量统计，工作区仍按账号隔离。", "Admins can manage accounts and view usage. Each account has its own workspace.")}
                       disabled={busy === `admin:${user.slug}`}
                       onClick={() => void run(`admin:${user.slug}`, () => apiRequest<UsersPayload>(`/api/users/${user.slug}`, json("PUT", { admin: !user.admin })))}
                     >

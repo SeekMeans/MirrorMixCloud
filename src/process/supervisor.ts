@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { ModelChoice } from "./antigravityModels";
 import { countToday, startOfToday, type TodayStats } from "../catalog/todayStats";
 import { isCodexHistoryReference } from "../catalog/codexSqliteHistory";
 import { appendFileSync, existsSync, statSync } from "node:fs";
@@ -455,6 +456,7 @@ function sameWords(text: string): string {
 }
 
 export interface Supervisor {
+  activeWorkspaces?(): string[];
   capabilities(): { create: Record<ToolId, boolean> };
   catalog(): Catalog;
   /** Messages sent today, per AI tool. */
@@ -2656,6 +2658,9 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       },
     }),
     catalog,
+    activeWorkspaces: () => [...new Set([...runtimes.values()]
+      .filter((runtime) => runtime.pty || runtime.stop || runtime.pendingTurn)
+      .map((runtime) => runtime.cwd))],
     schedules: () => readSchedules(options.roots),
     getSession,
     open,

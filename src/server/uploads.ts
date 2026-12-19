@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { createWriteStream, mkdirSync, rmSync } from "node:fs";
+import { createWriteStream, lstatSync, mkdirSync, rmSync } from "node:fs";
 import type http from "node:http";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -61,6 +61,9 @@ export async function saveUpload(
   const name = safeFileName(rawName);
   const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const folder = dated ? path.join(root, day) : root;
+  if ([root, folder].some((dir) => lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink())) {
+    throw new UploadError(403, "outside_workspace");
+  }
   mkdirSync(folder, { recursive: true });
   const file = path.join(folder, `${randomBytes(4).toString("hex")}-${name}`);
   let size = 0;

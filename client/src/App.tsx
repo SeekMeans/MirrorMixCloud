@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ALL_TOOLS, api, type Catalog, type ScheduleJob, type ToolId, type ToolPrefs, type WorkspaceGroup } from "./api";
 import { CmdBox } from "./CmdBox";
 import { isMember } from "./role";
+import type { LocalProject } from "../../src/shared/local";
+import { LocalSyncHost, localProblemText } from "./LocalWorkspaces";
+import { useLocalState } from "./LocalSyncHost";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { RenameSessionDialog } from "./RenameSessionDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -37,6 +40,11 @@ import { browserLanguage, currentLanguage, resolveLanguage, setLanguage, tr, use
 type Screen = "list" | "chat" | "plugins" | "admin" | "settings" | "workflows" | "help";
 
 type Tone = "busy" | "ready" | "working" | "attention" | "off";
+
+function sameWorkspacePath(left: string, right: string): boolean {
+  const norm = (value: string) => value.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  return Boolean(left && right) && norm(left) === norm(right);
+}
 
 /** One line that says what the session is doing right now, and how the strip under the header should look. */
 function describe(state: SessionState | null): { tone: Tone; text: string } {
@@ -166,7 +174,9 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       if (!document.hidden) void refreshCatalog();
     };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("local-workspaces-changed", onVisible);
     return () => {
+      window.removeEventListener("local-workspaces-changed", onVisible);
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -524,7 +534,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         return;
       }
       // A user names the session and picks its folder first; the dialog calls back here with both.
-      if (isMember() && !extra) {
+      if (isMember() && !extra && !group.localId) {
         setNamingError("");
         setNaming(group);
         return;
@@ -664,6 +674,85 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   const status = describe(state);
   const title = meta?.title || summary?.title || tr("会话", "Conversation");
   const workspacePath = meta?.workspacePath || summary?.path || "";
+  const localProject = target && workspacePath
+    ? catalog?.[target.tool]?.find((group) => group.localId && sameWorkspacePath(group.path, workspacePath))
+    : undefined;
+  const localModeRef = useRef(localProject?.localMode);
+  localModeRef.current = localProject?.localMode;
+  const localState = useLocalState();
+  const localId = localProject?.localId ?? "";
+  const localAgentBound = Boolean(localId && localState.view?.agentProjects?.includes(localId));
+  const localAgent = localId && localAgentBound ? localState.agents[localId] : undefined;
+  const localProgress = localId && !localAgentBound ? localState.progress[localId] : undefined;
+  const localBadge = useMemo(() => {
+    if (!localProject) return null;
+    if (localProject.localMode === "ondemand") {
+      if (localProgress?.phase === "connected") return { tone: "is-ok", label: tr("按需 · 已连接", "On demand · Connected") };
+      if (localProgress?.phase === "permission") return { tone: "is-warn", label: tr("按需 · 需授权", "On demand · Authorize") };
+      if (localProgress?.phase === "unbound") return { tone: "is-warn", label: tr("按需 · 未关联", "On demand · Unlinked") };
+      if (localProgress?.phase === "other") return { tone: "is-muted", label: tr("按需 · 其他标签页", "On demand · Other tab") };
+      if (localProgress?.phase === "error" || localState.offline) return { tone: "is-warn", label: tr("按需 · 已断开", "On demand · Offline") };
+      return { tone: "is-muted", label: tr("按需访问", "On demand") };
+    }
+    if (localAgentBound) {
+      if (localAgent?.online && localAgent.running) return { tone: "is-live", label: tr("本机 · 运行中", "PC · Running") };
+      if (localAgent?.online && localAgent.error) return { tone: "is-warn", label: tr("本机 · 有异常", "PC · Attention") };
+      if (localAgent?.online) return { tone: "is-ok", label: tr("本机 · 已连接", "PC · Online") };
+      if (localAgent && !localAgent.online) return { tone: "is-warn", label: tr("本机 · 离线", "PC · Offline") };
+      return { tone: "is-muted", label: tr("本机客户端", "PC Agent") };
+    }
+    const conflicts = localProgress?.conflicts?.length ?? 0;
+    if (localProgress?.phase === "syncing") return { tone: "is-live", label: tr("本地 · 同步中", "Local · Syncing") };
+    if (conflicts > 0) return { tone: "is-warn", label: tr(`本地 · ${conflicts} 个冲突`, `Local · ${conflicts} conflicts`) };
+    if (localProgress?.phase === "error") return { tone: "is-warn", label: tr("本地 · 同步失败", "Local · Sync failed") };
+    if (localProgress?.phase === "permission") return { tone: "is-warn", label: tr("本地 · 需授权", "Local · Authorize") };
+    if (localProgress?.phase === "ready" && !localProgress.last) return { tone: "is-warn", label: tr("本地 · 待同步", "Local · Not synced") };
+    if (localProgress?.phase === "ready" && localProgress.last) return { tone: "is-ok", label: tr("本地 · 已同步", "Local · Synced") };
+    return { tone: "is-muted", label: tr("本地副本", "Local copy") };
+  }, [localProject, localProgress, localAgentBound, localAgent, localState.offline]);
+
+  const openLocalSettings = useCallback(() => {
+    setSettingsStart("local");
+    if (mobile) setScreen("settings");
+    else setSettingsOpen(true);
+  }, [mobile]);
+
+  const startLocalProject = useCallback(
+    (project: LocalProject) => {
+      const candidates: ToolId[] = project.mode === "ondemand" ? ["claude", "codex"] : shownTools;
+      const creatable = (candidate: ToolId) =>
+        candidates.includes(candidate) &&
+        !offlineTools.includes(candidate) &&
+        prefs?.capabilities?.create[candidate] !== false;
+      const chosen = creatable(toolRef.current) ? toolRef.current : candidates.find(creatable);
+      if (!chosen) {
+        setNotice(
+          project.mode === "ondemand"
+            ? tr("按需访问项目需要可用的 Claude Code 或 Codex 命令行。", "On-demand projects require an available Claude Code or Codex CLI.")
+            : tr("当前没有可新建会话的 AI 工具，请先在设置中启用。", "No AI tool available to create a conversation. Enable one in Settings first."),
+        );
+        return;
+      }
+      setSettingsOpen(false);
+      setPluginsOpen(false);
+      setAdminOpen(false);
+      setWorkflowsOpen(false);
+      if (chosen !== toolRef.current) {
+        toolRef.current = chosen;
+        setTool(chosen);
+      }
+      setRailView("tool");
+      void createSession({
+        path: project.path,
+        missing: false,
+        sessions: [],
+        projectName: project.name,
+        localId: project.id,
+        localMode: project.mode,
+      });
+    },
+    [shownTools, offlineTools, prefs, createSession],
+  );
   const sessionKey = target ? `${target.tool}:${target.id}` : "";
   const terminalPanelKey = workspacePath ? workspaceTerminalKey(workspacePath) : "";
 
@@ -691,6 +780,10 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     const onOpen = (event: Event) => {
       const detail = (event as CustomEvent<OpenFileRequest>).detail;
       if (!detail?.path) return;
+      if (localModeRef.current === "ondemand") {
+        setNotice(tr("按需访问项目的代码在你的浏览器本地目录中，请在本机编辑器打开查看。", "On-demand project files stay on your local computer. Open them in your local editor."));
+        return;
+      }
       setFileRequest(detail);
       setFilesOpen(true);
     };
@@ -705,6 +798,10 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     const onRun = (event: Event) => {
       const detail = (event as CustomEvent<RunRequest>).detail;
       if (!detail?.command) return;
+      if (localModeRef.current === "ondemand") {
+        setNotice(tr("按需访问项目不包含服务端命令终端，请在本机运行命令。", "On-demand projects do not provide a server shell. Run the command on your computer."));
+        return;
+      }
       setRunRequest(detail);
       setCmdMode("cmd");
       setCmdOpenRef.current(true);
@@ -762,6 +859,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
 
   return (
     <div className={`shell${railOpen && !mobile ? " rail-shown" : ""}${mobile ? ` is-mobile on-${screen}` : ""}${!mobile && (pluginsOpen || adminOpen || workflowsOpen) ? " on-plugins" : ""}`}>
+      <LocalSyncHost />
       {listShown && (
       <Sidebar
         mobile={mobile}
@@ -955,6 +1053,17 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                 )}
               </div>
               <div className="session-name">
+                {localProject && localBadge && (
+                  <button
+                    type="button"
+                    className="quiet-button local-shortcut"
+                    title={tr("管理同步和配对电脑", "Manage sync and paired PC")}
+                    onClick={openLocalSettings}
+                  >
+                    <span className={`local-dot ${localBadge.tone}`} aria-hidden="true" />
+                    {localBadge.label}
+                  </button>
+                )}
                 <h1 title={title}>{oneLine(title)}</h1>
               </div>
               {(() => {
@@ -1030,6 +1139,131 @@ export function App({ onLogout }: { onLogout?: () => void }) {
               {meta?.exitNote && meta.status !== "running" && !state?.opening && (
                 <p className="banner is-warning">{tr("进程启动后就退出了，它最后输出的是：", "The process exited right after starting. Its last output was: ")}{meta.exitNote}</p>
               )}
+              {localProject && (() => {
+                const conflicts = localProgress?.conflicts?.length ?? 0;
+                const requestAccess = () => {
+                  if (!localProgress?.handle) return;
+                  void localProgress.handle.requestPermission({ mode: "readwrite" }).then((perm) => {
+                    if (perm === "granted") localProgress.run?.(undefined, localProject.localMode === "ondemand");
+                  });
+                };
+                if (localProject.localMode === "ondemand") {
+                  if (localProgress?.phase === "permission" && localProgress.handle) {
+                    return (
+                      <div className="banner is-warning local-banner" role="status">
+                        <span>{tr("按需访问需要浏览器读写权限，授权后 AI 才能读写本地文件。", "On-demand access needs browser folder permission before AI can read or edit local files.")}</span>
+                        <div className="banner-actions">
+                          <button type="button" className="quiet-button is-primary" onClick={requestAccess}>{tr("重新授权并连接", "Authorize and connect")}</button>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (localProgress?.phase === "error" || localProgress?.phase === "ready") {
+                    return (
+                      <div className="banner is-warning local-banner" role="status">
+                        <span>{tr("按需访问连接已断开，重连后 AI 才能访问本地文件。", "On-demand bridge is disconnected. Reconnect so AI can access local files.")}</span>
+                        <div className="banner-actions">
+                          <button type="button" className="quiet-button is-primary" onClick={() => localProgress.run?.()}>{tr("重连", "Reconnect")}</button>
+                          <button type="button" className="quiet-button" onClick={openLocalSettings}>{tr("设置", "Settings")}</button>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (localProgress?.phase === "unbound") {
+                    return (
+                      <div className="banner is-warning local-banner" role="status">
+                        <span>{tr("此浏览器尚未关联该按需工作区的本地文件夹。", "This browser has not linked the folder for this on-demand workspace yet.")}</span>
+                        <div className="banner-actions">
+                          <button type="button" className="quiet-button is-primary" onClick={openLocalSettings}>{tr("前往关联", "Link folder")}</button>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (localProgress?.phase === "other") {
+                    return (
+                      <div className="banner local-banner" role="status">
+                        <span>{tr("该按需工作区正由另一个标签页提供本地文件访问。", "Another tab is currently serving local files for this on-demand workspace.")}</span>
+                      </div>
+                    );
+                  }
+                  return null;
+                }
+                if (localAgentBound) {
+                  if (localAgent && !localAgent.online) {
+                    return (
+                      <div className="banner is-warning local-banner" role="status">
+                        <span>{tr("配对的 Windows 客户端当前离线，文件同步和本机命令已暂停。", "The paired Windows Agent is offline. Sync and local commands are paused.")}</span>
+                        <div className="banner-actions">
+                          <button type="button" className="quiet-button" onClick={openLocalSettings}>{tr("查看客户端", "Check Agent")}</button>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (localAgent?.online && localAgent.running) {
+                    return (
+                      <div className="banner local-banner" role="status">
+                        <span>{tr("配对电脑正在等待本机确认或执行命令…", "Paired PC is awaiting approval or running a command…")}</span>
+                        <div className="banner-actions">
+                          <button type="button" className="quiet-button" onClick={openLocalSettings}>{tr("查看输出", "View output")}</button>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (localAgent?.online && localAgent.error) {
+                    return (
+                      <div className="banner is-warning local-banner" role="status">
+                        <span>{tr("Windows 客户端提示：", "Windows Agent: ")}{localAgent.error}</span>
+                        <div className="banner-actions">
+                          <button type="button" className="quiet-button" onClick={openLocalSettings}>{tr("查看详情", "View details")}</button>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return null;
+                }
+                if (conflicts > 0) {
+                  return (
+                    <div className="banner is-warning local-banner" role="status">
+                      <span>{tr(`本地工作区有 ${conflicts} 个文件冲突，请先处理。`, `This local workspace has ${conflicts} file conflicts to resolve.`)}</span>
+                      <div className="banner-actions">
+                        <button type="button" className="quiet-button is-primary" onClick={openLocalSettings}>{tr("处理冲突", "Resolve conflicts")}</button>
+                      </div>
+                    </div>
+                  );
+                }
+                if (localProgress?.phase === "permission" && localProgress.handle) {
+                  return (
+                    <div className="banner is-warning local-banner" role="status">
+                      <span>{tr("本地工作区需要重新授权读写权限才能继续同步。", "Local workspace needs folder permission again to keep syncing.")}</span>
+                      <div className="banner-actions">
+                        <button type="button" className="quiet-button is-primary" onClick={requestAccess}>{tr("重新授权并同步", "Authorize and sync")}</button>
+                      </div>
+                    </div>
+                  );
+                }
+                if (localProgress?.phase === "error") {
+                  return (
+                    <div className="banner is-warning local-banner" role="status">
+                      <span>{localProblemText(localProgress.error)}</span>
+                      <div className="banner-actions">
+                        <button type="button" className="quiet-button is-primary" onClick={() => localProgress.run?.()}>{tr("重试同步", "Retry sync")}</button>
+                        <button type="button" className="quiet-button" onClick={openLocalSettings}>{tr("设置", "Settings")}</button>
+                      </div>
+                    </div>
+                  );
+                }
+                if (localProgress?.phase === "ready" && !localProgress.last) {
+                  return (
+                    <div className="banner local-banner" role="status">
+                      <span>{tr("云端副本尚未同步，点此立即上传本地文件再开始对话。", "Cloud copy has not synced yet. Sync your local files before starting.")}</span>
+                      <div className="banner-actions">
+                        <button type="button" className="quiet-button is-primary" onClick={() => localProgress.run?.()}>{tr("立即同步", "Sync now")}</button>
+                      </div>
+                    </div>
+                  );
+                }
+                return null;
+              })()}
 
               <MessageList session={session} state={state ?? PLACEHOLDER} />
 
@@ -1046,7 +1280,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                 />
               )}
 
-              <ActionDock
+              {localProject?.localMode !== "ondemand" && <ActionDock
                 tool={target.tool}
                 id={target.id}
                 workspacePath={workspacePath}
@@ -1055,13 +1289,13 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                 onCmd={isMember() ? undefined : () => { setCmdMode("cmd"); setCmdOpen((open) => cmdMode === "cmd" ? !open : true); }}
                 onFiles={() => setFilesOpen((open) => !open)}
                 mobile={mobile}
-              />
+              />}
 
-              {filesOpen && target && workspacePath && (
+              {filesOpen && target && workspacePath && localProject?.localMode !== "ondemand" && (
                 <FileBrowser tool={target.tool} id={target.id} cwd={workspacePath} mobile={mobile} reveal={fileRequest} onClose={() => setFilesOpen(false)} />
               )}
 
-              {cmdOpen && target && workspacePath && (
+              {cmdOpen && target && workspacePath && localProject?.localMode !== "ondemand" && (
                 <CmdBox
                   tool={target.tool}
                   id={target.id}
@@ -1161,6 +1395,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
           pluginBusy={pluginBusy}
           onPlugin={(id, add) => void changePlugin(id, add)}
           startAt={settingsStart}
+          localProjectId={localProject?.localId}
+          onStartLocalProject={startLocalProject}
           onToggle={toggleTool}
           onLanguageChange={(language) => void changeLanguage(language)}
           onRestoreDefaults={restoreDefaults}
@@ -1224,6 +1460,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
           pluginBusy={pluginBusy}
           onPlugin={(id, add) => void changePlugin(id, add)}
           startAt={settingsStart}
+          localProjectId={localProject?.localId}
+          onStartLocalProject={startLocalProject}
           onToggle={toggleTool}
           onLanguageChange={(language) => void changeLanguage(language)}
           onRestoreDefaults={restoreDefaults}

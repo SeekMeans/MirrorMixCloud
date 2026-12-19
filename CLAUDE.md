@@ -34,8 +34,9 @@ Every server restart kills the Claude/Codex CLIs it hosts in node-pty, cutting t
 `npm run dev` any edit under `src/` restarts it, so the instance people actually use (from a phone, say) should run
 with `npm run serve` or `npm start`, never under `tsx watch` while AI sessions are editing this repo.
 
-Default URL `http://127.0.0.1:3789` (`AIMISS_PORT`). With `npm start` (not `npm run dev`) client changes need a
-rebuild, because the server then serves the static `dist/`.
+The `start` and `dev` sections of `mirrormix.config.json` define `port` and `previewPort`.
+`npm start` serves the static `dist/` on port 3789 by default. Rebuild after client changes.
+`npm run dev` and `npm run serve` default to 4789 and keep MMC settings in `~/.mirrormixcloud/dev`.
 
 ## Architecture
 

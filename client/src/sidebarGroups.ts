@@ -18,7 +18,8 @@ export function sessionTime(session: Pick<SessionSummary, "repliedAt" | "updated
  * A workspace's name on the page. A 用户管理 user's own catalog names each folder by where it sits inside their
  * folder: that folder is named after the user (their user id), which the page never shows them.
  */
-export function groupName(group: { path: string; label?: string; projectName?: string; memberPath?: string }): string {
+export function groupName(group: { path: string; label?: string; projectName?: string; memberPath?: string; localId?: string }): string {
+  if (group.localId) return tr("本地 · ", "Local · ") + group.projectName;
   if (group.label) return group.label;
   if (group.memberPath !== undefined) return group.memberPath || tr("我的文件夹", "My folder");
   return group.projectName ?? splitPath(group.path).name;

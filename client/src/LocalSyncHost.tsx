@@ -1,0 +1,264 @@
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { AgentStatus } from "../../src/local/agent";
+import type { LocalProject, LocalView } from "../../src/shared/local";
+import { apiRequest } from "./api";
+import { browserSupported, forgetBinding, getBinding, projectLock, setBinding } from "./localBindings";
+import {
+  browserFiles, cloudFiles, handleFileRequest, localApi, reconcile,
+  type Conflict, type FileSide, type FolderHandle, type Resolution,
+} from "./localSync";
+
+export interface LocalProgress {
+  phase: "unbound" | "permission" | "ready" | "syncing" | "connected" | "other" | "error";
+  conflicts?: Conflict[];
+  error?: string;
+  last?: number;
+  uploaded?: number;
+  downloaded?: number;
+  handle?: FolderHandle;
+  run?: (choice?: Resolution, background?: boolean) => void;
+  disconnect?: () => Promise<void>;
+}
+
+export interface LocalSnapshot {
+  view?: LocalView;
+  offline?: boolean;
+  error?: string;
+  progress: Record<string, LocalProgress>;
+  agents: Record<string, AgentStatus>;
+}
+
+/** Keep existing per-project sync progress and agent status across unrelated view refreshes. */
+export function mergeLocalSnapshot(current: LocalSnapshot, next: LocalView): LocalSnapshot {
+  const sameOwner = current.view?.owner === next.owner;
+  const keepProgress: Record<string, LocalProgress> = {};
+  const keepAgents: Record<string, AgentStatus> = {};
+  if (sameOwner && next.settings.enabled) {
+    const projectIds = new Set(next.projects.map((p) => p.id));
+    const agentIds = new Set(next.agentProjects ?? []);
+    for (const [id, item] of Object.entries(current.progress)) {
+      if (projectIds.has(id) && !agentIds.has(id)) keepProgress[id] = item;
+    }
+    for (const [id, item] of Object.entries(current.agents)) {
+      if (projectIds.has(id) && agentIds.has(id)) keepAgents[id] = item;
+    }
+  }
+  return { view: next, offline: false, error: undefined, progress: keepProgress, agents: keepAgents };
+}
+
+// One authenticated host lives outside Settings. Settings subscribes only while visible.
+let snapshot: LocalSnapshot = { progress: {}, agents: {} };
+const changes = new EventTarget();
+const current = () => snapshot;
+function subscribe(refresh: () => void) {
+  changes.addEventListener("change", refresh);
+  return () => changes.removeEventListener("change", refresh);
+}
+function update(patch: Partial<LocalSnapshot>) {
+  snapshot = { ...snapshot, ...patch };
+  changes.dispatchEvent(new Event("change"));
+}
+export function setLocalAgents(list: AgentStatus[]) {
+  const next: Record<string, AgentStatus> = {};
+  for (const item of list) next[item.id] = item;
+  if (JSON.stringify(snapshot.agents) !== JSON.stringify(next)) update({ agents: next });
+}
+export function useLocalState() {
+  return useSyncExternalStore(subscribe, current, current);
+}
+
+function serve(owner: string, id: string, files: FileSide, signal: AbortSignal, ready: () => void) {
+  const url = new URL("/api/local/browser", location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.search = new URLSearchParams({ owner, id }).toString();
+  return new Promise<void>((resolve) => {
+    const ws = new WebSocket(url);
+    const close = () => ws.close();
+    signal.addEventListener("abort", close, { once: true });
+    ws.onopen = ready;
+    // Serialize compare-and-swap requests even when the tool issues several writes in parallel.
+    let queue = Promise.resolve();
+    ws.onmessage = ({ data }) => {
+      queue = queue.then(async () => {
+        if (signal.aborted || ws.readyState !== WebSocket.OPEN) return;
+        const message = JSON.parse(data);
+        const { requestId } = message;
+        try {
+          const result = await handleFileRequest(files, message);
+          ws.send(JSON.stringify({ requestId, result }));
+        } catch (error) {
+          const code = error instanceof Error ? error.message : "";
+          const reason = code === "local_too_large" ? "local_limit" :
+            ["local_conflict", "local_missing"].includes(code) ? code : "local_denied";
+          ws.send(JSON.stringify({ requestId, error: reason }));
+        }
+      }).catch(close);
+    };
+    ws.onclose = () => {
+      signal.removeEventListener("abort", close);
+      void queue.finally(resolve);
+    };
+  });
+}
+
+function FolderSync({ view, project }: { view: LocalView; project: LocalProject }) {
+  const { owner, settings } = view;
+  const { id, mode } = project;
+  const auto = settings.auto;
+  const excludeKey = JSON.stringify(settings.exclude);
+  const exclude = useMemo(() => JSON.parse(excludeKey) as string[], [excludeKey]);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let running = false;
+    const disconnect = async () => {
+      // Close this tab's on-demand socket before waiting for its directory lock.
+      controller.abort();
+      try {
+        await navigator.locks.request(projectLock(owner, id), { signal: AbortSignal.timeout(5000) },
+          () => forgetBinding(owner, id));
+      } finally {
+        setRevision((n) => n + 1);
+      }
+    };
+    const report = (progress: LocalProgress) => {
+      if (!signal.aborted) update({ progress: { ...snapshot.progress, [id]: { run, disconnect, ...progress } } });
+    };
+    const run = async (choice?: Resolution, background = false) => {
+      if (running || signal.aborted || snapshot.offline) return;
+      running = true;
+      try {
+        await navigator.locks.request(projectLock(owner, id), { ifAvailable: true }, async (lock) => {
+          if (!lock) return report({ phase: "other" });
+          const binding = await getBinding(owner, id);
+          if (!binding) return report({ phase: "unbound" });
+          if (await binding.handle.queryPermission({ mode: "readwrite" }) !== "granted") {
+            return report({ phase: "permission", handle: binding.handle });
+          }
+          signal.throwIfAborted();
+          const files = browserFiles(binding.handle, exclude, signal);
+          if (mode === "ondemand") {
+            await serve(owner, id, files, signal, () => report({ phase: "connected" }));
+            return report({ phase: "error", error: "offline" });
+          }
+          if (background && !auto) {
+            const status = snapshot.progress[id];
+            if (status?.run !== run || ["permission", "unbound", "other"].includes(status.phase)) {
+              report({
+                phase: "ready",
+                ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded } : {}),
+                ...(status?.conflicts ? { conflicts: status.conflicts } : {}),
+              });
+            }
+            return;
+          }
+          const prior = snapshot.progress[id];
+          report({
+            phase: "syncing",
+            ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded } : {}),
+          });
+          const cloud = cloudFiles(owner, id, signal);
+          try {
+            const result = await reconcile(files, cloud, binding.base, exclude, choice);
+            report({ phase: "ready", last: Date.now(), ...result });
+          } finally {
+            // Preserve progress across reconnects, including transfers before a later file failed.
+            if (!signal.aborted) await setBinding(owner, id, binding);
+          }
+        });
+      } catch (error) {
+        const prior = snapshot.progress[id];
+        report({
+          phase: "error",
+          error: error instanceof Error ? error.message : "",
+          ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded } : {}),
+        });
+      } finally {
+        running = false;
+      }
+    };
+    const tick = () => void run(undefined, true);
+    tick();
+    const timer = window.setInterval(tick, 15_000);
+    window.addEventListener("online", tick);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("online", tick);
+    };
+  }, [owner, id, mode, auto, exclude, revision]);
+  return null;
+}
+
+export function LocalSyncHost() {
+  const { view, offline } = useLocalState();
+  useEffect(() => {
+    let request: AbortController | undefined;
+    const refresh = async () => {
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      const { signal } = controller;
+      try {
+        const owner = snapshot.view?.owner;
+        const next = owner ? await localApi<LocalView>(owner, "", "GET", undefined, signal) :
+          await apiRequest<LocalView>("/api/local", { signal, cache: "no-store" });
+        if (signal.aborted) return;
+        if (JSON.stringify(snapshot.view) !== JSON.stringify(next)) {
+          update(mergeLocalSnapshot(snapshot, next));
+        } else if (snapshot.offline || snapshot.error) {
+          update({ offline: false, error: undefined });
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        const code = (error as { code?: string })?.code;
+        if (code) update({ offline: false, error: code });
+        else update({ offline: true, error: undefined });
+      }
+    };
+    const timer = window.setInterval(refresh, 15_000);
+    void refresh();
+    window.addEventListener("local-workspaces-changed", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      request?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("local-workspaces-changed", refresh);
+      window.removeEventListener("online", refresh);
+      update({ view: undefined, offline: false, error: undefined, progress: {}, agents: {} });
+    };
+  }, []);
+
+  const agentOwner = view?.settings.enabled && (view.agentProjects?.length ?? 0) > 0 && !offline ? view.owner : "";
+  const agentKey = JSON.stringify(view?.agentProjects ?? []);
+  useEffect(() => {
+    if (!agentOwner) return;
+    let request: AbortController | undefined;
+    const refreshAgents = async () => {
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      try {
+        const list = await localApi<AgentStatus[]>(agentOwner, "/agents", "GET", undefined, controller.signal);
+        if (!controller.signal.aborted) setLocalAgents(list);
+      } catch {
+        /* keep last known status until the next poll */
+      }
+    };
+    void refreshAgents();
+    const timer = window.setInterval(refreshAgents, 5_000);
+    window.addEventListener("local-workspaces-changed", refreshAgents);
+    window.addEventListener("online", refreshAgents);
+    return () => {
+      request?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("local-workspaces-changed", refreshAgents);
+      window.removeEventListener("online", refreshAgents);
+    };
+  }, [agentOwner, agentKey]);
+
+  if (offline || !view?.settings.enabled || !browserSupported()) return null;
+  return <>{view.projects.map((project) => view.agentProjects?.includes(project.id) ? null :
+    <FolderSync key={project.id} project={project} view={view} />)}</>;
+}

@@ -1,6 +1,7 @@
 import { cpSync, existsSync, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { serverMode } from "./serverConfig";
 
 /**
  * MirrorMixCloud keeps its own state in ~/.mirrormixcloud. It used to share ~/.mirrormix with the older MirrorMix,
@@ -10,9 +11,11 @@ export const DATA_DIR_NAME = ".mirrormixcloud";
 /** The folder the older MirrorMix still uses; read once, to carry this PC's state over. */
 export const LEGACY_DATA_DIR_NAME = ".mirrormix";
 
-/** Where MirrorMixCloud's state lives: AIMISS_DATA_DIR, else ~/.mirrormixcloud. */
-export function dataDir(home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string {
-  return env.AIMISS_DATA_DIR || path.join(home, DATA_DIR_NAME);
+/** Resolve per process so a terminal started by dev can launch production without inheriting dev's folder. */
+export function dataDir(home = os.homedir(), env: NodeJS.ProcessEnv = process.env, mode = serverMode): string {
+  if (env.AIMISS_DATA_DIR) return env.AIMISS_DATA_DIR;
+  const base = path.join(home, DATA_DIR_NAME);
+  return mode === "dev" ? path.join(base, "dev") : base;
 }
 
 /** A file or folder inside the data folder. */

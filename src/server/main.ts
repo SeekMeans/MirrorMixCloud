@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { LocalWorkspaces } from "../local/workspaces";
 import { chmodSync, existsSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -33,6 +34,7 @@ import { projectCliPaths, resolveBins, runnableClaude, terminalEnv } from "../pr
 import { createSupervisor } from "../process/supervisor";
 import { bundledFrpcFile, createTunnel, loadRemoteServer } from "../remote/tunnel";
 import { dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataDir";
+import { readServerConfig, serverMode as mode, serverPorts } from "../settings/serverConfig";
 import { createSettingsStore, detectTools } from "../settings/toolSettings";
 import { readStatusLineQuota } from "../catalog/quotas";
 import { codexDesktopSession } from "../catalog/codexDesktop";
@@ -69,6 +71,15 @@ if (!isWindows) {
   );
   if (extra.length) process.env.PATH = [...have, ...extra].join(path.delimiter);
 }
+
+/**
+ * Windows: started from a terminal inside the Claude app (or any shell Claude Code runs), MirrorMixCloud inherits
+ * NoDefaultCurrentDirectoryInExePath=1, and with it every cmd.exe it starts stops looking in the working folder: a
+ * 服务管理 command `reeye.cmd restart` with cwd set to that script's folder fails with "'reeye.cmd' 不是内部或外部命令",
+ * as do the same commands in 任务 and the page terminals. Started from Explorer or the tray it never has the variable,
+ * so drop it here to make the commands behave the same however the server was launched.
+ */
+if (isWindows) delete process.env.NoDefaultCurrentDirectoryInExePath;
 
 let processCache: { at: number; rows: ProcessInfo[] } = { at: 0, rows: [] };
 let processQueryRunning = false;
@@ -154,10 +165,18 @@ if (!isWindows) {
   }
 }
 
+const dev = mode === "dev";
+const configFile = path.resolve(process.env.MIRRORMIX_CONFIG || "mirrormix.config.json");
+const config = readServerConfig(configFile);
+const { port, previewPort } = serverPorts(config, mode);
 const home = os.homedir();
-// MirrorMixCloud's own state folder, apart from the older MirrorMix's ~/.mirrormix; filled from it on the first start.
+// Migrate the parent before dev creates its subfolder. Never copy a live tunnel into a dev instance.
+const baseDir = dataDir(home, process.env, "start");
+if ((!dev || !process.env.AIMISS_DATA_DIR) && migrateDataDir(baseDir, path.join(home, LEGACY_DATA_DIR_NAME))) {
+  console.log(`[setup] 已把 ~/${LEGACY_DATA_DIR_NAME} 复制到 ${baseDir}，此后两者分开保存。`);
+}
 const dataHome = dataDir(home);
-if (migrateDataDir(dataHome, path.join(home, LEGACY_DATA_DIR_NAME))) console.log(`[setup] 已把 ~/${LEGACY_DATA_DIR_NAME} 复制到 ${dataHome}，此后两者分开保存。`);
+console.log(`[config] ${configFile} (${mode}) port=${port} previewPort=${previewPort} dataDir=${dataHome}`);
 // MirrorMixCloud sends through the command-line tools only. Typing into the desktop apps' windows kept failing
 // ("发不出去"), so it is not wired in at all: whatever connection-mode.json says, sessions are resumed in a CLI here.
 const connectionMode = "legacy" as const;
@@ -333,14 +352,32 @@ const supervisor = createSupervisor({
         workstationLocked: () => workstation.locked(),
       }
     : {}),
-  queueCodex: (id, cwd, text) => queueCodexMessage(bins, id, cwd, text, codexGuard(cwd)),
+  queueCodex: async (id, cwd, text) => {
+    if (localWorkspaces.forLaunch(cwd, "codex")?.project.mode === "ondemand") {
+      throw new Error("按需工作区需要保持会话终端连接。On-demand workspaces require a connected CLI.");
+    }
+    await queueCodexMessage(bins, id, cwd, text, codexGuard(cwd));
+  },
   spawn(spec) {
     if (desktopOnly) throw new Error("Desktop mode does not launch agent CLIs");
-    const terminal = pty.spawn(spec.file, spec.args, {
-      name: "xterm-256color", useConptyDll: process.platform === "win32",
-      cols: spec.cols, rows: spec.rows, cwd: spec.cwd,
-      env: spec.file === bins.claudeExe ? terminalEnv(claudeChildEnv(process.env, readClaudeSettingsEnv(), claudeHostAuthForLaunch())) : plainEnv(),
-    });
+    const claude = spec.file === bins.claudeExe;
+    const launch = localWorkspaces.launch(spec.cwd, claude ? "claude" : "codex", port);
+    const args = [...spec.args];
+    if (launch) args.splice(spec.file === bins.nodeExe ? 1 : 0, 0,
+      ...launch.args.filter((arg) => arg !== "--no-daemon" || !args.includes(arg)));
+    const env = claude ? terminalEnv(claudeChildEnv(process.env, readClaudeSettingsEnv(), claudeHostAuthForLaunch())) : plainEnv();
+    let terminal: pty.IPty;
+    try {
+      terminal = pty.spawn(spec.file, args, {
+        name: "xterm-256color", useConptyDll: process.platform === "win32",
+        cols: spec.cols, rows: spec.rows, cwd: spec.cwd,
+        env: { ...env, ...launch?.env },
+      });
+    } catch (err) {
+      launch?.release();
+      throw err;
+    }
+    if (launch) terminal.onExit(launch.release);
     return {
       pid: terminal.pid,
       write: (data: string) => terminal.write(data),
@@ -352,9 +389,6 @@ const supervisor = createSupervisor({
   },
 });
 
-const port = Number(process.env.AIMISS_PORT ?? 3789);
-// Pages running on this PC (a dev server) are shown through this second listener, at the root of their own address.
-const previewPort = Number(process.env.AIMISS_PREVIEW_PORT ?? port + 1);
 const preview = createPreview({ port: previewPort, blocked: [port, previewPort] });
 /**
  * Which tools can be used from here. Every transport goes through the command line, so what counts is whether
@@ -370,14 +404,13 @@ const cliReady = (): Record<ToolId, boolean> => ({
 });
 const settings = createSettingsStore(process.env.AIMISS_SETTINGS || path.join(dataHome, "settings.json"), listProcesses, cliReady);
 // Reaching this PC from outside through your own server, switched on in Settings.
-const remoteConfigFile = path.resolve(process.env.MIRRORMIX_CONFIG || "mirrormix.config.json");
-const remoteServer = loadRemoteServer(remoteConfigFile);
+const remoteServer = loadRemoteServer(config);
 for (const problem of remoteServer.problems) console.warn(`[config] ${problem}`);
 const remote = createTunnel({
   dir: path.join(dataHome),
   localPort: port,
   server: remoteServer.server,
-  configFile: remoteConfigFile,
+  configFile,
   bundledFrpc: path.resolve(bundledFrpcFile()),
   previewPort,
 });
@@ -386,7 +419,6 @@ const remote = createTunnel({
 // instance that is still running.
 process.on("exit", () => remote.dispose());
 // `npm run dev`: the page comes from Vite and reloads itself on edits; the server restarts on its own edits.
-const dev = process.argv.includes("--dev");
 let devPages: PageServer["handle"] | null = null;
 const pages: PageServer | undefined = dev
   ? {
@@ -415,6 +447,7 @@ const usage = createUsageStore(process.env.AIMISS_USAGE || path.join(dataHome, "
 });
 usage.start();
 const sshPlugin = { store: sshStore, manager: createSshManager(sshStore, (target) => connectTarget(target, sshStore)) };
+const localWorkspaces = new LocalWorkspaces(dataHome, users, supervisor.activeWorkspaces);
 const server = createApp(supervisor, settings, {
   // From outside, the access password set under 外网访问; on this PC itself nothing is asked.
   verify: async (password) => remote.checkAccess(password),
@@ -467,7 +500,7 @@ const server = createApp(supervisor, settings, {
     ai: supervisorAi(supervisor),
     model: ({ modelId, system, prompt, json, timeoutMs, signal }) =>
       modelStore.chat(modelId, [...(system ? [{ role: "system" as const, content: system }] : []), { role: "user", content: prompt }], { json, timeoutMs, signal }),
-  }), modelStore, undefined, users, usage, createServiceManager(path.join(dataHome)));
+  }), modelStore, undefined, users, usage, createServiceManager(path.join(dataHome)), localWorkspaces);
 if (dev) {
   const { createServer } = await import("vite");
   const { default: react } = await import("@vitejs/plugin-react");
@@ -509,7 +542,7 @@ try {
   await preview.listen("127.0.0.1");
 } catch {
   // Without it everything else still works; only the browser button cannot show local pages.
-  console.warn(`[preview] port ${previewPort} is taken; set AIMISS_PREVIEW_PORT to use another one`);
+  console.warn(`[preview] 预览端口 ${previewPort} 不可用 / Cannot listen on ${previewPort}. Check ${mode}.previewPort in ${configFile} or AIMISS_PREVIEW_PORT.`);
 }
 console.log(`Connection mode: ${connectionMode}`);
 
