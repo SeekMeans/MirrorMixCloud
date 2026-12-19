@@ -592,7 +592,8 @@ export const api = {
   myWechatCode: () => request<RemoteBindCode>("/api/me/wechat/code", { method: "POST" }),
   /** The folders directly inside a 用户管理 user's own folder, to start a new session in. Empty for anyone else. */
   sessionFolders: () => request<{ folders: string[] }>("/api/sessions/folders"),
-  create: (tool: ToolId, workspacePath: string, extra: { name?: string; folder?: string } = {}) =>
+  /** `openFolder`: `workspacePath` is a folder the host typed, which no tool has to know yet. */
+  create: (tool: ToolId, workspacePath: string, extra: { name?: string; folder?: string; openFolder?: boolean } = {}) =>
     request<SessionWindow>("/api/sessions/create", { method: "POST", body: JSON.stringify({ tool, workspacePath, ...extra }) }),
   close: (tool: ToolId, id: string) =>
     request<SessionWindow>("/api/sessions/close", { method: "POST", body: JSON.stringify({ tool, id }) }),

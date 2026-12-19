@@ -151,6 +151,8 @@ const ERRORS: Record<string, [string, string]> = {
   answer_failed: ["没能在桌面应用里点下这个选项。到工具里直接回答一下。", "Could not click that option in the desktop app. Answer in the tool directly."],
   create_failed: ["没有等到新会话，进程已结束。", "The new conversation never appeared; the process has ended."],
   unknown_workspace: ["这个工作区不在列表里。", "This workspace is not in the list."],
+  bad_folder_path: ["请输入文件夹的完整路径，例如 /Users/you/project。", "Type the folder's full path, e.g. /Users/you/project."],
+  missing_folder: ["没有找到这个文件夹，检查一下路径。", "That folder was not found. Check the path."],
   bad_folder_name: ["这个文件夹名称不能用，换一个只含普通字符的名字。", "That folder name cannot be used. Try one with ordinary characters only."],
   outside_workspace: ["只能在你自己的文件夹里新建会话。", "Conversations can only be created inside your own folder."],
   no_root: ["管理员还没有为你设置文件夹。", "The admin has not set up a folder for you yet."],

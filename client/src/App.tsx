@@ -6,6 +6,7 @@ import type { LocalProject } from "../../src/shared/local";
 import { LocalSyncHost, localProblemText } from "./LocalWorkspaces";
 import { useLocalState } from "./LocalSyncHost";
 import { NewSessionDialog } from "./NewSessionDialog";
+import { OpenFolderDialog } from "./OpenFolderDialog";
 import { RenameSessionDialog } from "./RenameSessionDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { cleanFolderName } from "../../src/shared/sessionFolder";
@@ -124,6 +125,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   /** A user's new session waiting on its name and folder: the workspace whose button was pressed. */
   const [naming, setNaming] = useState<WorkspaceGroup | null>(null);
   const [namingError, setNamingError] = useState("");
+  /** The host is typing the path of a folder to start the first session of a tool in. */
+  const [openingFolder, setOpeningFolder] = useState(false);
   /** A session whose row was slid open on a phone and 删除 pressed: asked once more before it goes. */
   const [rowDelete, setRowDelete] = useState<{ tool: ToolId; id: string; title: string } | null>(null);
   const [rowDeleting, setRowDeleting] = useState(false);
@@ -528,7 +531,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   );
 
   const createSession = useCallback(
-    async (group: WorkspaceGroup, extra?: { name?: string; folder?: string }) => {
+    async (group: WorkspaceGroup, extra?: { name?: string; folder?: string; openFolder?: boolean }) => {
       if (prefs?.capabilities?.create[toolRef.current] === false) {
         setNotice(errorText("desktop_create_required"));
         return;
@@ -544,6 +547,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       try {
         const created = await api.create(toolRef.current, group.path, extra);
         setNaming(null);
+        setOpeningFolder(false);
         setRailOpen(false);
         select(created.tool, created.id, { seed: created });
         showChat();
@@ -924,6 +928,10 @@ export function App({ onLogout }: { onLogout?: () => void }) {
         }}
         today={mobile && workbenchQuiet ? <TodayStats tools={shownTools} onOpen={chooseIn} compact /> : undefined}
         onCreate={createSession}
+        onOpenFolder={() => {
+          setNamingError("");
+          setOpeningFolder(true);
+        }}
         onDelete={(item, row) => {
           setRowDeleteError("");
           setRowDelete({ tool: item, id: row.id, title: row.title });
@@ -1528,6 +1536,15 @@ export function App({ onLogout }: { onLogout?: () => void }) {
           error={namingError}
           onCancel={() => setNaming(null)}
           onConfirm={(name, folder) => void createSession(naming, { name, folder })}
+        />
+      )}
+
+      {openingFolder && (
+        <OpenFolderDialog
+          busy={creatingPath !== null}
+          error={namingError}
+          onCancel={() => setOpeningFolder(false)}
+          onConfirm={(name, folder) => void createSession({ path: folder, missing: false, sessions: [] }, { name, openFolder: true })}
         />
       )}
 

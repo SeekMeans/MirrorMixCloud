@@ -6,9 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 MirrorMix is a local web desk for AI coding sessions that already exist on this Windows PC. It **never calls model
 APIs for conversations**: it reads each tool's own local records (Claude Code JSONL, Codex JSONL + SQLite, Cursor's
-`state.vscdb`, DeepSeek Harness `~/.dsh`) and writes back by driving the CLI through a PTY or the desktop app window
-through PowerShell UI Automation. Four tools are supported in code (`ToolId = claude | codex | cursor | deepseek`),
-even though the README advertises three.
+`state.vscdb`, DeepSeek Harness `~/.dsh`, Antigravity's app data) and writes back by driving the CLI through a PTY or
+the desktop app window through PowerShell UI Automation. Five tools are supported in code
+(`ToolId = claude | codex | cursor | deepseek | antigravity`), even though the README advertises three.
 
 Requires Node.js 22+ (`node:sqlite`). Built for Windows (PowerShell, `node-pty`, UI Automation, DPAPI) and also runs
 on macOS, where every Windows-only call has a POSIX branch beside it (see "macOS" below). Never change a Windows
@@ -28,7 +28,7 @@ npx vitest run tests/server.test.ts -t "name" # one case
 npx tsc --noEmit  # no lint step in this repo; typecheck is the gate
 ```
 
-`npx tsc --noEmit` currently reports one pre-existing error in `tests/projectTerminals.test.ts`; anything else is yours.
+`npx tsc --noEmit` is clean at the moment, so any error it reports is yours.
 
 Every server restart kills the Claude/Codex CLIs it hosts in node-pty, cutting their replies off mid-round. With
 `npm run dev` any edit under `src/` restarts it, so the instance people actually use (from a phone, say) should run
@@ -54,12 +54,12 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
                    src/server/app.ts  (HTTP routes + WebSocket upgrade) ──> client/src
 ```
 
-- **`src/process/supervisor.ts` (~1.8k lines) is the core.** Everything about "what is this session doing and how do
+- **`src/process/supervisor.ts` (~2.7k lines) is the core.** Everything about "what is this session doing and how do
   I send to it" lives there. It is fully dependency-injected via `SupervisorOptions` (spawn, bins, `CatalogRoots`,
   `listProcesses`, and one optional callback per transport), which is why tests can drive it with fakes and temp
   dirs. `src/server/main.ts` is the only place that wires real PowerShell/node-pty/desktop implementations into it.
-- **`src/server/app.ts` (~1k lines)** is a hand-rolled `http` server: routes are `if (method && url.pathname === …)`
-  chains with regex matches for id'd paths, no framework. `createApp` takes **positional optional arguments** (15 of
+- **`src/server/app.ts` (~1.5k lines)** is a hand-rolled `http` server: routes are `if (method && url.pathname === …)`
+  chains with regex matches for id'd paths, no framework. `createApp` takes **positional optional arguments** (20 of
   them); `main.ts` passes `undefined` placeholders. Adding a dependency means appending a parameter and fixing the
   call site, so prefer extending an existing grouped argument.
 - **Live updates**: `/api/live?tool=&id=` sends one `snapshot` frame then `patch` frames containing only the changed
@@ -75,6 +75,8 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
   queue. By the owner's decision (2026-11-28) `src/server/main.ts` wires none of the desktop-app transports
   (submitDesktop, createDesktop, submitCodex, desktop sessions, window prompts, submitCursor, the DeepSeek app) and
   ignores `connection-mode.json` / `AIMISS_CONNECTION_MODE`; the supervisor code for them stays, unused.
+  The one exception is Antigravity on Windows, where `main.ts` still wires `submitAntigravityDesktop` /
+  `stopAntigravityDesktop` (`antigravityComposer.ps1`) and the screen-lock check beside the `agy` CLI.
   Following from that (2026-12-01): a session the tool's own desktop app is running no longer counts as
   `occupied` — `isOccupied` takes the app's process tree (`desktopAppPids`) as pids to skip, so MirrorMixCloud
   resumes it in its own CLI beside the app; only a command line the person opened themselves still refuses.
@@ -103,8 +105,20 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
   also defines (keep both in step when changing a payload), but imports `src/shared/{projectServices,shortcuts,ssh,
   terminalScope}`, `src/workflow/types` and `src/transcript/cursor` directly across the boundary. Anything imported
   from `src/` into `client/` must stay browser-safe (no `node:` imports).
-- `client/src/features.ts` hides built-but-unreleased features (`WORKFLOWS_SHOWN = false` currently hides 工作流 and
-  模型管理). The server side for those stays active.
+- `client/src/features.ts` holds the switches for built-but-unreleased features. `WORKFLOWS_SHOWN` is currently
+  `true`, so 工作流 and 模型管理 are shown; flipping it hides both while the server side stays active.
+- **用户管理 (`src/users/`)**: several people share this PC, each signing in at `<slug>.<domain>` and kept to
+  `<root>\<slug>`. Every tool still runs as the one OS account, so this separates people without locking them out:
+  the fence is `.claude/settings.json` deny rules for Claude Code and `codexGuard.ts` for Codex (which picks permission
+  profiles or the older `sandbox_mode` by what `~/.codex/config.toml` says). `usageStore.ts` keeps per-user daily use.
+- **本地工作区 (`src/local/`, `docs/local-workspaces.md`)**: a project that lives on the person's own computer, as a
+  synced copy or on demand. `bridge.ts` is an MCP server the hosted Claude/Codex CLI calls to read and write files
+  through the open browser page or the paired Windows client; `Agent.cs` and `Sync.cs` are that client's source,
+  compiled with `csc.exe` on first download, so keep them. The client names a workspace but never its account or
+  storage root (`LocalWorkspaces`); on-demand projects work with Claude and Codex only.
+- **Other plugins**: `src/ssh/` (saved hosts, terminals, SFTP, port forwarding), `src/workflow/` + `src/models/`
+  (工作流 and the API models it uses), `src/services/` + `src/tasks/` (服务管理 and 任务, run by detached `.cjs` runners).
+- `video/` is a separate Remotion project (its own `package.json`) for promo videos; nothing in the app imports it.
 
 ## macOS
 

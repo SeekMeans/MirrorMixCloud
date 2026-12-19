@@ -55,6 +55,8 @@ describe("model names", () => {
     expect(modelName("claude-opus-5-5")).toBe("Opus 5.5");
     expect(modelName("claude-sonnet-4-5-20250929")).toBe("Sonnet 4.5");
     expect(modelName("claude-opus-5-5[1m]")).toBe("Opus 5.5 1M");
+    expect(modelName("claude-fable-5-2")).toBe("Fable 5.2");
+    expect(modelFamily("claude-fable-5-2")).toBe("fable");
     expect(modelName("gpt-6.1-sol")).toBe("GPT 6.1 Sol");
     expect(modelName("composer-2")).toBe("Composer 2");
     expect(modelName("gemini-4-neon-high")).toBe("Neon");

@@ -9,6 +9,14 @@ import { tr } from "./i18n";
 /** What Claude Code's `/model` takes. "default" goes back to what the account would pick. */
 const CLAUDE_CHOICES: Array<{ alias: string; label: string; note: string }> = [
   {
+    // The full id as well: Claude Code has no short alias that is sure to mean Fable 5.2 on every account.
+    alias: "claude-fable-5-2",
+    label: "Fable 5.2",
+    get note() {
+      return tr("最新旗舰，需账号已开通", "Newest flagship, if the account has it");
+    },
+  },
+  {
     // The full id, so the choice is Opus 5.5 itself rather than whatever the alias points at on this account.
     alias: "claude-opus-5-5",
     label: "Opus 5.5",
@@ -202,7 +210,9 @@ export function ModelChip({ tool, sessionId, model, effort, canSwitch, busy, onS
 
   const name = model ? modelName(model) : codex ? "Codex" : "Opus 5.5";
   // A session that has not said which model it is on yet started on Opus 5.5 (MirrorMixCloud launches new ones on it).
-  const current = model ? (/opus-5-5/i.test(model) ? "claude-opus-5-5" : modelFamily(model)) : "claude-opus-5-5";
+  const current = model
+    ? /opus-5-5/i.test(model) ? "claude-opus-5-5" : /fable-5-2/i.test(model) ? "claude-fable-5-2" : modelFamily(model)
+    : "claude-opus-5-5";
 
   const pick = async (alias: string) => {
     setSending(alias);

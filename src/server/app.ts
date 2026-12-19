@@ -941,7 +941,7 @@ export function createApp(
         return sendJson(response, 200, { folders });
       }
       if (request.method === "POST" && url.pathname === "/api/sessions/create") {
-        const body = await readJson<{ tool: string; workspacePath?: string; name?: string; folder?: string }>(request);
+        const body = await readJson<{ tool: string; workspacePath?: string; name?: string; folder?: string; openFolder?: boolean }>(request);
         const tool = asTool(body.tool);
         if (!tool) return sendJson(response, 400, { error: "bad_request" });
         requireUsable(tool);
@@ -963,6 +963,22 @@ export function createApp(
           return sendJson(response, 200, windowOf(await supervisor.create(tool, folder, { allowNew: true, name })));
         }
         if (typeof body.workspacePath !== "string") return sendJson(response, 400, { error: "bad_request" });
+        // 打开文件夹: this PC's owner typed the path of a folder no tool knows yet. Without it a tool with no sessions
+        // has no workspace to pick, so nothing could ever be started from the page (a fresh install, a new project).
+        // Only the host gets here (a 用户管理 user returned above), and the host can already open a shell anywhere.
+        if (body.openFolder === true) {
+          const typed = body.workspacePath.trim();
+          const folder = typed === "~" || typed.startsWith("~/") ? path.join(os.homedir(), typed.slice(1)) : typed;
+          if (!path.isAbsolute(folder)) return sendJson(response, 400, { error: "bad_folder_path" });
+          let isFolder = false;
+          try {
+            isFolder = statSync(folder).isDirectory();
+          } catch {
+            /* not there */
+          }
+          if (!isFolder) return sendJson(response, 409, { error: "missing_folder" });
+          return sendJson(response, 200, windowOf(await supervisor.create(tool, path.resolve(folder), { name, allowNew: true })));
+        }
         const project = local?.binding(body.workspacePath, null, tool);
         return sendJson(response, 200, windowOf(await supervisor.create(tool, body.workspacePath, { name, ...(project ? { allowNew: true } : {}) })));
       }

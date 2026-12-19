@@ -344,6 +344,8 @@ export interface SidebarProps {
   /** Opens a session from the running list, which may belong to another tool than the one on screen. */
   onChooseIn: (tool: ToolId, id: string) => void;
   onCreate: (group: WorkspaceGroup) => void;
+  /** Asks the host for a folder path: the only way to start a tool's first session, when it has no workspace yet. */
+  onOpenFolder?: () => void;
   /** Deletes a session started from this page; on a phone its row slides left to offer it. */
   onDelete?: (tool: ToolId, session: SessionSummary) => void;
   /** Renames a session on this page; on a phone its row slides left to offer it. */
@@ -484,6 +486,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
   const createTargets = !props.mobile && canStartCreate
     ? isMember() ? [memberHome, ...groups.filter((group) => group.localId)] : groups.filter((group) => group.path && !group.label && !group.missing)
     : [];
+
+  // With no workspace to pick, the host types a folder instead; a 用户管理 user always has their own folder.
+  const canOpenFolder = !isMember() && Boolean(props.onOpenFolder);
 
   function toggleCollapsed(path: string) {
     setCollapsed((current) => {
@@ -928,11 +933,12 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                 <button
                   type="button"
                   className="rail-create-button"
-                  disabled={creatingPath !== null || createTargets.length === 0}
-                  title={createTargets.length === 0 ? tr("没有可用的工作区", "No available workspaces") : undefined}
+                  disabled={creatingPath !== null || (createTargets.length === 0 && !canOpenFolder)}
+                  title={createTargets.length > 0 ? undefined : canOpenFolder ? tr("输入一个文件夹路径来新建会话", "Type a folder path to start a conversation") : tr("没有可用的工作区", "No available workspaces")}
                   onClick={() => {
                     const group = createTargets[0];
                     if (group) createIn(group);
+                    else if (canOpenFolder) props.onOpenFolder?.();
                   }}
                 >
                   {creatingPath !== null ? <Spinner /> : <PlusIcon />}
