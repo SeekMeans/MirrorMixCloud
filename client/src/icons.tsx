@@ -43,6 +43,15 @@ export const ServicesIcon = () => (
     <path d="M2.2 11.1 8 14.1l5.8-3" />
   </Icon>
 );
+/** Git branch graph: the Git Manager plugin. */
+export const GitIcon = ({ size = 16 }: { size?: number } = {}) => (
+  <Icon size={size}>
+    <circle cx="4.5" cy="3.8" r="1.6" />
+    <circle cx="11.5" cy="4.8" r="1.6" />
+    <circle cx="4.5" cy="12.2" r="1.6" />
+    <path d="M4.5 5.4v5.2M11.5 6.4c0 2.6-2 3.2-7 3.2" />
+  </Icon>
+);
 export const HomeIcon = () => (
   <Icon size={22}>
     <path d="M2.5 7.2 8 2.8l5.5 4.4" />

@@ -1,5 +1,34 @@
 import type { WechatBinding } from "../../src/shared/types";
+import type {
+  GitActionResult,
+  GitBranchInfo,
+  GitCommitDetail,
+  GitCommitSummary,
+  GitDiffResult,
+  GitDiscoveredRepo,
+  GitHandoffRequest,
+  GitHandoffResult,
+  GitRepoConfig,
+  GitRepoDetail,
+  GitRepoSummary,
+  GitStashItem,
+} from "../../src/shared/git";
 import { setServerPlatform } from "./platform";
+
+export type {
+  GitActionResult,
+  GitBranchInfo,
+  GitCommitDetail,
+  GitCommitSummary,
+  GitDiffResult,
+  GitDiscoveredRepo,
+  GitHandoffRequest,
+  GitHandoffResult,
+  GitRepoConfig,
+  GitRepoDetail,
+  GitRepoSummary,
+  GitStashItem,
+};
 
 export type ToolId = "claude" | "codex" | "cursor" | "deepseek" | "antigravity";
 
@@ -684,6 +713,77 @@ export const api = {
   /** 切换模型 for a Codex session: its command line is started again on the model (`codex resume <id> -m …`). */
   switchModel: (tool: ToolId, id: string, model: string, effort: string) =>
     request<{ model: string; effort: string }>("/api/sessions/model", { method: "POST", body: JSON.stringify({ tool, id, model, effort }) }),
+  gitRepos: (locale: "zh-CN" | "en" = "zh-CN") =>
+    request<{ repos: GitRepoSummary[] }>(`/api/git/repos?locale=${encodeURIComponent(locale)}`),
+  gitDiscover: () => request<{ repos: GitDiscoveredRepo[] }>("/api/git/discover"),
+  gitAddRepos: (paths: string[], options?: { name?: string; locale?: "zh-CN" | "en" }) =>
+    request<{ repos: GitRepoSummary[] }>("/api/git/repos", { method: "POST", body: JSON.stringify({ paths, ...options }) }),
+  gitUpdateRepo: (id: string, patch: { name?: string; pinned?: boolean }) =>
+    request<GitRepoConfig>(`/api/git/repos/${id}`, { method: "PUT", body: JSON.stringify(patch) }),
+  gitRemoveRepo: (id: string) => request<{ ok: true }>(`/api/git/repos/${id}`, { method: "DELETE" }),
+  gitFetchAll: (locale: "zh-CN" | "en" = "zh-CN") =>
+    request<{ repos: GitRepoSummary[]; errors: Array<{ id: string; name: string; error: string }> }>("/api/git/fetch-all", {
+      method: "POST",
+      body: JSON.stringify({ locale }),
+    }),
+  gitDetail: (id: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitRepoDetail>(`/api/git/repos/${id}/detail?locale=${encodeURIComponent(locale)}`),
+  gitFetch: (id: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitActionResult>(`/api/git/repos/${id}/fetch`, { method: "POST", body: JSON.stringify({ locale }) }),
+  gitStage: (id: string, paths?: string[], locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitRepoDetail>(`/api/git/repos/${id}/stage`, { method: "POST", body: JSON.stringify({ paths, locale }) }),
+  gitUnstage: (id: string, paths?: string[], locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitRepoDetail>(`/api/git/repos/${id}/unstage`, { method: "POST", body: JSON.stringify({ paths, locale }) }),
+  gitDiscard: (id: string, path: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitRepoDetail>(`/api/git/repos/${id}/discard`, { method: "POST", body: JSON.stringify({ path, locale }) }),
+  gitDiscardAll: (id: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitActionResult>(`/api/git/repos/${id}/discard-all`, { method: "POST", body: JSON.stringify({ locale }) }),
+  gitDiff: (id: string, path: string, staged = false) =>
+    request<GitDiffResult>(`/api/git/repos/${id}/diff?path=${encodeURIComponent(path)}&staged=${staged ? "1" : "0"}`),
+  gitCommitPush: (
+    id: string,
+    options?: { message?: string; locale?: "zh-CN" | "en"; pullIfBehind?: boolean; commitOnly?: boolean },
+  ) =>
+    request<GitActionResult>(`/api/git/repos/${id}/commit-push`, { method: "POST", body: JSON.stringify(options ?? {}) }),
+  gitPull: (
+    id: string,
+    options?: { mode?: "normal" | "commit_then_pull" | "autostash"; message?: string; locale?: "zh-CN" | "en"; pushAfter?: boolean },
+  ) => request<GitActionResult>(`/api/git/repos/${id}/pull`, { method: "POST", body: JSON.stringify(options ?? {}) }),
+  gitPush: (id: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitActionResult>(`/api/git/repos/${id}/push`, { method: "POST", body: JSON.stringify({ locale }) }),
+  gitResolve: (id: string, path: string, side: "ours" | "theirs", locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitRepoDetail>(`/api/git/repos/${id}/resolve`, { method: "POST", body: JSON.stringify({ path, side, locale }) }),
+  gitCompleteMerge: (id: string, options?: { pushAfter?: boolean; message?: string; locale?: "zh-CN" | "en" }) =>
+    request<GitActionResult>(`/api/git/repos/${id}/complete-merge`, { method: "POST", body: JSON.stringify(options ?? {}) }),
+  gitAbort: (id: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitActionResult>(`/api/git/repos/${id}/abort`, { method: "POST", body: JSON.stringify({ locale }) }),
+  gitUndoCommit: (id: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitActionResult>(`/api/git/repos/${id}/undo-commit`, { method: "POST", body: JSON.stringify({ locale }) }),
+  gitRevertCommit: (id: string, hash: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitActionResult>(`/api/git/repos/${id}/revert`, { method: "POST", body: JSON.stringify({ hash, locale }) }),
+  gitBranches: (id: string) => request<{ branches: GitBranchInfo[] }>(`/api/git/repos/${id}/branches`),
+  gitCheckout: (
+    id: string,
+    options: { name: string; create?: boolean; startPoint?: string; locale?: "zh-CN" | "en" },
+  ) => request<GitActionResult>(`/api/git/repos/${id}/checkout`, { method: "POST", body: JSON.stringify(options) }),
+  gitMerge: (id: string, branch: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitActionResult>(`/api/git/repos/${id}/merge`, { method: "POST", body: JSON.stringify({ branch, locale }) }),
+  gitStashes: (id: string) => request<{ stashes: GitStashItem[] }>(`/api/git/repos/${id}/stashes`),
+  gitStashSave: (id: string, message?: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitActionResult>(`/api/git/repos/${id}/stashes`, { method: "POST", body: JSON.stringify({ message, locale }) }),
+  gitStashApply: (id: string, ref: string, pop = true, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitActionResult>(`/api/git/repos/${id}/stashes/apply`, { method: "POST", body: JSON.stringify({ ref, pop, locale }) }),
+  gitStashDrop: (id: string, ref: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitActionResult>(`/api/git/repos/${id}/stashes?ref=${encodeURIComponent(ref)}&locale=${encodeURIComponent(locale)}`, {
+      method: "DELETE",
+    }),
+  gitLog: (id: string, limit = 30) => request<{ commits: GitCommitSummary[] }>(`/api/git/repos/${id}/log?limit=${limit}`),
+  gitCommitDetail: (id: string, hash: string) =>
+    request<GitCommitDetail>(`/api/git/repos/${id}/commits/${encodeURIComponent(hash)}`),
+  gitCommitFileDiff: (id: string, hash: string, path: string) =>
+    request<GitDiffResult>(`/api/git/repos/${id}/commits/${encodeURIComponent(hash)}/diff?path=${encodeURIComponent(path)}`),
+  gitHandoffAi: (id: string, body: GitHandoffRequest) =>
+    request<GitHandoffResult>(`/api/git/repos/${id}/handoff-ai`, { method: "POST", body: JSON.stringify(body) }),
 };
 
 /** A model the installed Codex offers (mirrors `CodexModel` in src/settings/modelChoices.ts). */

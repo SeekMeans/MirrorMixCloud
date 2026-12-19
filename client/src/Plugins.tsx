@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import type { ScheduleJob } from "./api";
+import type { Catalog, ScheduleJob, ToolId, ToolPrefs } from "./api";
 import { CommandTasks } from "./CommandTasks";
-import { BackIcon, ChevronIcon, ClockIcon, CloseIcon, ConsoleIcon, PuzzleIcon, ServerIcon, ServicesIcon, StoreIcon } from "./icons";
+import { GitManager } from "./GitManager";
+import { BackIcon, ChevronIcon, ClockIcon, CloseIcon, ConsoleIcon, GitIcon, PuzzleIcon, ServerIcon, ServicesIcon, StoreIcon } from "./icons";
 import { ServiceManager } from "./ServiceManager";
 import { SshPlugin } from "./SshPlugin";
 import { jobStatus, oneLine, toolName } from "./text";
 
 import { tr } from "./i18n";
-export type PluginId = "commands" | "services" | "schedules" | "ssh";
+export type PluginId = "commands" | "services" | "schedules" | "ssh" | "git";
 
 const LAST_PLUGIN = "mirrormix.plugin";
 
@@ -19,6 +20,9 @@ export interface PluginContext {
   mobile?: boolean;
   /** Phone: the right end of the bar with the plugin's name, where it may put its main button. */
   headerSlot?: HTMLElement | null;
+  catalog?: Catalog | null;
+  prefs?: ToolPrefs | null;
+  onOpenSession?: (tool: ToolId, id: string) => void;
 }
 
 interface PluginInfo {
@@ -120,6 +124,29 @@ export const PLUGINS: PluginInfo[] = [
     },
     Icon: ServerIcon,
     render: (context) => <SshPlugin mobile={context.mobile} headerSlot={context.headerSlot} />,
+    wide: true,
+  },
+  {
+    id: "git",
+    get name() {
+      return tr("Git 管理", "Git manager");
+    },
+    get lead() {
+      return tr(
+        "多仓库状态看板、一键提交推送、拉取提醒、Diff 预览与分支切换，冲突可一键移交 AI 处理。桌面端和手机小程序都好用。",
+        "Multi-repo board, one-click commit & push, pull reminders, diff preview, branches, and AI conflict handoff for desktop and mobile.",
+      );
+    },
+    Icon: GitIcon,
+    render: (context) => (
+      <GitManager
+        mobile={context.mobile}
+        headerSlot={context.headerSlot}
+        catalog={context.catalog}
+        prefs={context.prefs}
+        onOpenSession={context.onOpenSession}
+      />
+    ),
     wide: true,
   },
 ];

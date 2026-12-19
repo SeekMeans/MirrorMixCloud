@@ -838,7 +838,23 @@ export function App({ onLogout }: { onLogout?: () => void }) {
 
       {!mobile && pluginsOpen && (
         <main className="conversation plugin-page">
-          <PluginsDialog variant="desk" installed={installed} context={{ jobs, placeOf }} onOpenMarket={openMarket} onClose={() => setPluginsOpen(false)} />
+          <PluginsDialog
+            variant="desk"
+            installed={installed}
+            context={{
+              jobs,
+              placeOf,
+              catalog,
+              prefs,
+              onOpenSession: (nextTool, id) => {
+                setPluginsOpen(false);
+                chooseIn(nextTool, id);
+                void refreshCatalog();
+              },
+            }}
+            onOpenMarket={openMarket}
+            onClose={() => setPluginsOpen(false)}
+          />
         </main>
       )}
 
@@ -1134,7 +1150,25 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       )}
 
       {mobile && screen === "plugins" && (
-        <PluginsDialog key={pluginStart ?? "list"} variant="page" startWith={pluginStart} installed={installed} context={{ jobs, placeOf, mobile: true }} onOpenMarket={openMarket} onClose={leavePlugins} />
+        <PluginsDialog
+          key={pluginStart ?? "list"}
+          variant="page"
+          startWith={pluginStart}
+          installed={installed}
+          context={{
+            jobs,
+            placeOf,
+            mobile: true,
+            catalog,
+            prefs,
+            onOpenSession: (nextTool, id) => {
+              chooseIn(nextTool, id);
+              void refreshCatalog();
+            },
+          }}
+          onOpenMarket={openMarket}
+          onClose={leavePlugins}
+        />
       )}
 
       {mobile && screen === "admin" && <AdminDialog variant="page" onClose={leaveAdmin} />}
