@@ -42,6 +42,7 @@ import { resolveClaudeDataDir } from "../catalog/claudeData";
 import { createApp, listenLocal, type PageServer } from "./app";
 import { createCommandTasks } from "../tasks/commandTasks";
 import { createServiceManager } from "../services/serviceManager";
+import { createGitManager } from "../git/gitManager";
 import { createWorkflowEngine } from "../workflow/engine";
 import { supervisorAi } from "../workflow/aiBridge";
 import { createModelStore } from "../models/modelStore";
@@ -500,7 +501,7 @@ const server = createApp(supervisor, settings, {
     ai: supervisorAi(supervisor),
     model: ({ modelId, system, prompt, json, timeoutMs, signal }) =>
       modelStore.chat(modelId, [...(system ? [{ role: "system" as const, content: system }] : []), { role: "user", content: prompt }], { json, timeoutMs, signal }),
-  }), modelStore, undefined, users, usage, createServiceManager(path.join(dataHome)), localWorkspaces);
+  }), modelStore, undefined, users, usage, createServiceManager(path.join(dataHome)), localWorkspaces, createGitManager(path.join(dataHome)));
 if (dev) {
   const { createServer } = await import("vite");
   const { default: react } = await import("@vitejs/plugin-react");
