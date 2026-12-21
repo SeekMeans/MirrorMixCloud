@@ -353,6 +353,47 @@ export function buildConflictPrompt(
   ].join("\n");
 }
 
+export function buildGitAssistPrompt(
+  detail: GitRepoDetail,
+  instruction: string,
+  options: { locale?: "zh-CN" | "en" } = {},
+): string {
+  const { repo, files, conflicts } = detail;
+  const isEn = options.locale === "en";
+  const listedFiles = files.slice(0, 30).map((f) => `- [${f.kind}] ${f.path}`);
+  if (files.length > 30) {
+    listedFiles.push(isEn ? `- ... and ${files.length - 30} more files` : `- ……其余还有 ${files.length - 30} 个文件`);
+  }
+
+  if (isEn) {
+    const lines = [
+      "Please help me handle the following Git task in this repository:",
+      `- Repository: ${repo.path}`,
+      `- Current branch: ${repo.branch}${repo.upstream ? ` (upstream: ${repo.upstream})` : ""}`,
+      `- Sync status: ahead ${repo.ahead}, behind ${repo.behind}`,
+      `- Working tree: ${files.length} changed file(s), ${conflicts.length} conflict(s), ${repo.stashCount} stash(es)`,
+    ];
+    if (listedFiles.length > 0) {
+      lines.push("- Changed files:", ...listedFiles);
+    }
+    lines.push("", "My request:", instruction.trim(), "", "Please execute safely and summarize what branches/commits changed when done.");
+    return lines.join("\n");
+  }
+
+  const lines = [
+    "请帮我在当前仓库中处理以下 Git 操作：",
+    `- 仓库路径：${repo.path}`,
+    `- 当前分支：${repo.branch}${repo.upstream ? `（追踪远端：${repo.upstream}）` : ""}`,
+    `- 同步状态：领先远端 ${repo.ahead} 条，落后远端 ${repo.behind} 条`,
+    `- 工作区：${files.length} 个变动文件，${conflicts.length} 个冲突，${repo.stashCount} 条暂存`,
+  ];
+  if (listedFiles.length > 0) {
+    lines.push("- 当前变动文件：", ...listedFiles);
+  }
+  lines.push("", "我的要求：", instruction.trim(), "", "请安全执行并在完成后简明总结分支、提交及是否推送的状态。");
+  return lines.join("\n");
+}
+
 export interface GitManager {
   listRepos(): GitRepoConfig[];
   listSummaries(locale?: "zh-CN" | "en"): Promise<GitRepoSummary[]>;
@@ -373,6 +414,17 @@ export interface GitManager {
     id: string,
     options?: { message?: string; locale?: "zh-CN" | "en"; pullIfBehind?: boolean; commitOnly?: boolean },
   ): Promise<GitActionResult>;
+  commitToBranch(
+    id: string,
+    options: {
+      branchName: string;
+      message?: string;
+      syncBase?: boolean;
+      mergeBase?: boolean;
+      pushNewBranch?: boolean;
+      locale?: "zh-CN" | "en";
+    },
+  ): Promise<GitActionResult>;
   pull(
     id: string,
     options?: { mode?: "normal" | "commit_then_pull" | "autostash"; message?: string; locale?: "zh-CN" | "en"; pushAfter?: boolean },
@@ -390,6 +442,7 @@ export interface GitManager {
     options?: { create?: boolean; startPoint?: string; locale?: "zh-CN" | "en" },
   ): Promise<GitActionResult>;
   mergeBranch(id: string, branch: string, locale?: "zh-CN" | "en"): Promise<GitActionResult>;
+  syncBranchAndMerge(id: string, branch: string, locale?: "zh-CN" | "en"): Promise<GitActionResult>;
   stashes(id: string): Promise<GitStashItem[]>;
   stashSave(id: string, message?: string, locale?: "zh-CN" | "en"): Promise<GitActionResult>;
   stashApply(id: string, ref: string, options?: { pop?: boolean; locale?: "zh-CN" | "en" }): Promise<GitActionResult>;
@@ -643,6 +696,36 @@ export function createGitManager(dir: string): GitManager {
   async function hasHeadCommit(repoPath: string): Promise<boolean> {
     const res = await runGit(repoPath, ["rev-parse", "--verify", "HEAD"]);
     return res.code === 0;
+  }
+
+  async function resolveBranchUpstream(repoPath: string, branchName: string): Promise<string | null> {
+    const upRes = await runGit(repoPath, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branchName}@{u}`]);
+    if (upRes.code === 0 && upRes.stdout.trim()) return upRes.stdout.trim();
+    const remoteName = await defaultRemoteName(repoPath);
+    if (!remoteName) return null;
+    const candidate = `${remoteName}/${branchName}`;
+    const check = await runGit(repoPath, ["show-ref", "--verify", "--quiet", `refs/remotes/${candidate}`]);
+    return check.code === 0 ? candidate : null;
+  }
+
+  async function fastForwardBranchToUpstream(
+    repoPath: string,
+    branchName: string,
+    upstreamRef: string,
+  ): Promise<{ updated: boolean; targetToMerge: string; note?: string }> {
+    const anc = await runGit(repoPath, ["merge-base", "--is-ancestor", `refs/heads/${branchName}`, upstreamRef]);
+    if (anc.code === 0) {
+      const ff = await runGit(repoPath, ["branch", "-f", branchName, upstreamRef]);
+      if (ff.code === 0) {
+        return { updated: true, targetToMerge: branchName };
+      }
+      return { updated: false, targetToMerge: upstreamRef, note: combineOutput(ff) };
+    }
+    return {
+      updated: false,
+      targetToMerge: upstreamRef,
+      note: `${branchName} has local commits not on ${upstreamRef}; kept ${branchName} intact and used ${upstreamRef}.`,
+    };
   }
 
   return {
@@ -1092,6 +1175,145 @@ export function createGitManager(dir: string): GitManager {
       });
     },
 
+    async commitToBranch(id, options) {
+      const repo = getRepo(id);
+      const locale = options.locale ?? "zh-CN";
+      const branchName = (options.branchName ?? "").trim();
+      if (!isValidBranchName(branchName)) {
+        throw new GitManagerError(400, "git_bad_branch");
+      }
+      return withLock(id, async () => {
+        await ensureValidRepo(repo);
+        const before = await inspectDetail(repo, locale);
+        if (before.repo.state !== "none" || before.conflicts.length > 0) {
+          return { ok: false, outcome: "conflict", detail: before, repo: before.repo, conflicts: before.conflicts };
+        }
+        if (before.files.length === 0) {
+          return { ok: false, outcome: "no_changes", detail: before, repo: before.repo };
+        }
+
+        const existsRef = await runGit(repo.path, ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`]);
+        if (existsRef.code === 0) {
+          throw new GitManagerError(409, "git_branch_exists");
+        }
+
+        const baseBranch = before.repo.branch;
+        const baseDetached = before.repo.detached;
+
+        // 1. Create and switch to the new branch while keeping baseBranch untouched.
+        const coRes = await runGit(repo.path, ["checkout", "-b", branchName]);
+        if (coRes.code !== 0) {
+          const after = await inspectDetail(repo, locale);
+          return { ok: false, outcome: "error", detail: after, repo: after.repo, output: combineOutput(coRes) };
+        }
+
+        // 2. Stage (if nothing staged yet) and commit on the new branch.
+        if (before.repo.stagedCount === 0) {
+          const addRes = await runGit(repo.path, ["add", "-A"]);
+          if (addRes.code !== 0) {
+            const after = await inspectDetail(repo, locale);
+            return { ok: false, outcome: "error", detail: after, repo: after.repo, output: combineOutput(addRes) };
+          }
+        }
+        const ready = await inspectDetail(repo, locale);
+        const commitMessage = (options.message ?? "").trim() || ready.repo.autoMessage || (locale === "en" ? "Update files" : "更新文件");
+        const commitRes = await runGit(repo.path, ["commit", "-m", commitMessage]);
+        if (commitRes.code !== 0) {
+          const after = await inspectDetail(repo, locale);
+          return { ok: false, outcome: "error", detail: after, repo: after.repo, output: combineOutput(commitRes) };
+        }
+
+        const notes: string[] = [];
+        let pulled = false;
+
+        // 3. Optionally fetch remote, fast-forward base branch, and merge into the new branch.
+        if (options.syncBase && !baseDetached && before.repo.hasRemote) {
+          const fetchRes = await runGit(repo.path, ["fetch", "--prune"], NETWORK_TIMEOUT_MS);
+          const fetchOut = combineOutput(fetchRes);
+          if (fetchRes.code !== 0) {
+            const after = await inspectDetail(repo, locale);
+            return {
+              ok: false,
+              outcome: "error",
+              detail: after,
+              repo: after.repo,
+              message: commitMessage,
+              committed: true,
+              pulled: false,
+              pushed: false,
+              output: fetchOut,
+            };
+          }
+
+          const upstreamRef = await resolveBranchUpstream(repo.path, baseBranch);
+          if (upstreamRef) {
+            const ff = await fastForwardBranchToUpstream(repo.path, baseBranch, upstreamRef);
+            if (ff.note) notes.push(ff.note);
+            pulled = ff.updated;
+
+            if (options.mergeBase) {
+              const mergeRes = await runGit(repo.path, ["merge", ff.targetToMerge]);
+              const mergeOut = combineOutput(mergeRes);
+              if (mergeOut) notes.push(mergeOut);
+              if (mergeRes.code !== 0) {
+                const afterConflict = await inspectDetail(repo, locale);
+                const conflicted = afterConflict.conflicts.length > 0 || afterConflict.repo.state !== "none" || isConflictOutput(mergeOut);
+                return {
+                  ok: false,
+                  outcome: conflicted ? "conflict" : "error",
+                  detail: afterConflict,
+                  repo: afterConflict.repo,
+                  message: commitMessage,
+                  committed: true,
+                  pulled,
+                  pushed: false,
+                  conflicts: afterConflict.conflicts,
+                  output: notes.join("\n"),
+                };
+              }
+              pulled = true;
+            }
+          }
+        }
+
+        // 4. Optionally push the new branch (default false).
+        let pushed = false;
+        if (options.pushNewBranch && before.repo.hasRemote) {
+          const prePush = await inspectDetail(repo, locale);
+          const pushRes = await doPush(repo, prePush.repo);
+          if (pushRes.output) notes.push(pushRes.output);
+          pushed = pushRes.ok;
+          if (!pushRes.ok) {
+            const after = await inspectDetail(repo, locale);
+            return {
+              ok: false,
+              outcome: pushRes.needsPull ? "needs_pull" : "error",
+              detail: after,
+              repo: after.repo,
+              message: commitMessage,
+              committed: true,
+              pulled,
+              pushed: false,
+              output: notes.join("\n"),
+            };
+          }
+        }
+
+        const finalDetail = await inspectDetail(repo, locale);
+        return {
+          ok: true,
+          outcome: "ok",
+          detail: finalDetail,
+          repo: finalDetail.repo,
+          message: commitMessage,
+          committed: true,
+          pulled,
+          pushed,
+          output: notes.join("\n") || undefined,
+        };
+      });
+    },
+
     async pull(id, options = {}) {
       const repo = getRepo(id);
       const locale = options.locale ?? "zh-CN";
@@ -1411,6 +1633,57 @@ export function createGitManager(dir: string): GitManager {
           };
         }
         return { ok: true, outcome: "ok", detail: after, repo: after.repo, output };
+      });
+    },
+
+    async syncBranchAndMerge(id, branch, locale = "zh-CN") {
+      const repo = getRepo(id);
+      const trimmed = branch.trim();
+      if (!isValidBranchName(trimmed)) throw new GitManagerError(400, "git_bad_branch");
+      return withLock(id, async () => {
+        await ensureValidRepo(repo);
+        const before = await inspectDetail(repo, locale);
+        if (before.repo.state !== "none" || before.conflicts.length > 0) {
+          return { ok: false, outcome: "conflict", detail: before, repo: before.repo, conflicts: before.conflicts };
+        }
+        if (before.files.length > 0) {
+          return { ok: false, outcome: "dirty_pull", detail: before, repo: before.repo };
+        }
+
+        const notes: string[] = [];
+        let targetToMerge = trimmed;
+        if (before.repo.hasRemote) {
+          const fetchRes = await runGit(repo.path, ["fetch", "--prune"], NETWORK_TIMEOUT_MS);
+          const fetchOut = combineOutput(fetchRes);
+          if (fetchRes.code !== 0) {
+            const after = await inspectDetail(repo, locale);
+            return { ok: false, outcome: "error", detail: after, repo: after.repo, output: fetchOut };
+          }
+          const upstreamRef = await resolveBranchUpstream(repo.path, trimmed);
+          if (upstreamRef) {
+            const ff = await fastForwardBranchToUpstream(repo.path, trimmed, upstreamRef);
+            if (ff.note) notes.push(ff.note);
+            targetToMerge = ff.targetToMerge;
+          }
+        }
+
+        const mergeRes = await runGit(repo.path, ["merge", targetToMerge]);
+        const mergeOut = combineOutput(mergeRes);
+        if (mergeOut) notes.push(mergeOut);
+        const after = await inspectDetail(repo, locale);
+        if (mergeRes.code !== 0) {
+          const conflicted = after.conflicts.length > 0 || after.repo.state !== "none" || isConflictOutput(mergeOut);
+          return {
+            ok: false,
+            outcome: conflicted ? "conflict" : "error",
+            detail: after,
+            repo: after.repo,
+            pulled: true,
+            conflicts: after.conflicts,
+            output: notes.join("\n"),
+          };
+        }
+        return { ok: true, outcome: "ok", detail: after, repo: after.repo, pulled: true, output: notes.join("\n") || undefined };
       });
     },
 

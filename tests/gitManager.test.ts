@@ -277,6 +277,55 @@ describe("GitManager", () => {
     expect(reverted.ok).toBe(true);
     expect(existsSync(path.join(repoA, "feature.txt"))).toBe(false);
   }, 30_000);
+
+  it("commits local changes to a new branch, fast-forwards base branch from remote, and merges remote updates into the new branch", async () => {
+    const { root, repoA, repoB } = setupRemotePair();
+    const manager = createGitManager(path.join(root, "state"));
+    const [repo] = await manager.addRepos([repoA]);
+
+    // Colleague pushes an update to origin/main
+    writeFileSync(path.join(repoB, "colleague.txt"), "from colleague\n", "utf8");
+    git(repoB, "add", "-A");
+    git(repoB, "commit", "-m", "colleague update");
+    git(repoB, "push");
+
+    // Local user has uncommitted feature work on main
+    writeFileSync(path.join(repoA, "my-feature.txt"), "pump model page\n", "utf8");
+
+    const res = await manager.commitToBranch(repo.id, {
+      branchName: "feat/pump-page",
+      syncBase: true,
+      mergeBase: true,
+      pushNewBranch: false,
+      locale: "zh-CN",
+    });
+    expect(res.ok).toBe(true);
+    expect(res.committed).toBe(true);
+    expect(res.pulled).toBe(true);
+    expect(res.pushed).toBe(false);
+    expect(res.detail?.repo.branch).toBe("feat/pump-page");
+    expect(res.detail?.files).toHaveLength(0);
+    // New branch has both local feature and colleague update
+    expect(existsSync(path.join(repoA, "my-feature.txt"))).toBe(true);
+    expect(existsSync(path.join(repoA, "colleague.txt"))).toBe(true);
+
+    // Base branch main stays clean and fast-forwarded to colleague's commit (without my-feature.txt)
+    const mainFiles = git(repoA, "ls-tree", "--name-only", "main").split(/\r?\n/);
+    expect(mainFiles).toContain("colleague.txt");
+    expect(mainFiles).not.toContain("my-feature.txt");
+
+    // Next day: colleague pushes day2.txt to origin/main; sync-merge updates main and merges into feat/pump-page
+    writeFileSync(path.join(repoB, "day2.txt"), "day 2 update\n", "utf8");
+    git(repoB, "add", "-A");
+    git(repoB, "commit", "-m", "colleague day2");
+    git(repoB, "push");
+
+    const synced = await manager.syncBranchAndMerge(repo.id, "main", "zh-CN");
+    expect(synced.ok).toBe(true);
+    expect(synced.detail?.repo.branch).toBe("feat/pump-page");
+    expect(existsSync(path.join(repoA, "day2.txt"))).toBe(true);
+    expect(git(repoA, "ls-tree", "--name-only", "main")).toContain("day2.txt");
+  }, 30_000);
 });
 
 describe("Git API routes, security, AI handoff & plugin market UI", () => {
@@ -386,6 +435,23 @@ describe("Git API routes, security, AI handoff & plugin market UI", () => {
       expect(createdArgs).toHaveLength(1);
       expect(sent).toHaveLength(1);
       expect(sent[0].id).toBe("sess-conflict-1");
+
+      // General AI assist mode works even after aborting conflict
+      await manager.abortOperation(repo.id);
+      const assistRes = await fetch(`http://127.0.0.1:${port}/api/git/repos/${repo.id}/handoff-ai`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          tool: "claude",
+          mode: "assist",
+          instruction: "把本地改动存到新分支并合并远端",
+          locale: "zh-CN",
+        }),
+      });
+      expect(assistRes.status).toBe(200);
+      const assistBody = (await assistRes.json()) as { tool: string; sessionId: string; prompt: string };
+      expect(assistBody.prompt).toContain("把本地改动存到新分支并合并远端");
+      expect(sent).toHaveLength(2);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

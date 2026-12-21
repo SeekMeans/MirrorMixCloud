@@ -7718,8 +7718,49 @@ button.pref-row:active { background: var(--rail); }
   cursor: pointer;
 }
 
+.git-check-row.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .git-check-row input {
   margin-top: 3px;
+}
+
+.git-branch-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.git-assist-input-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.git-chip.is-template {
+  height: 30px;
+  font-size: 12px;
+  background: var(--bubble);
+}
+
+.git-assist-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--page);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+  resize: vertical;
 }
 
 .git-handoff-fallback {

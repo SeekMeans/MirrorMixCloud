@@ -134,6 +134,10 @@ export interface GitHandoffRequest {
   tool: ToolId;
   sessionId?: string;
   autoPush?: boolean;
+  /** "conflict" (default) for resolving conflicts; "assist" for general natural-language Git tasks. */
+  mode?: "conflict" | "assist";
+  /** Natural-language instruction when mode="assist". */
+  instruction?: string;
   locale?: "zh-CN" | "en";
 }
 

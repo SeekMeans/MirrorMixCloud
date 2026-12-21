@@ -117,6 +117,10 @@ function errorMessage(error: unknown): string {
       return tr("当前处于游离 HEAD 状态，请先切换到某个分支再推送。", "HEAD is detached. Switch to a branch before pushing.");
     case "git_bad_branch":
       return tr("分支名称不合法，请换一个名称。", "Invalid branch name.");
+    case "git_branch_exists":
+      return tr("这个分支名已经存在了，请换一个新的分支名。", "A branch with that name already exists. Choose another name.");
+    case "git_instruction_required":
+      return tr("请填写想让 AI 处理的具体要求。", "Please enter what you want AI to do.");
     case "git_bad_stash":
       return tr("暂存记录已失效，请刷新后再试。", "That stash entry is no longer valid.");
     case "git_cannot_undo":
@@ -510,19 +514,153 @@ function ImportRepoModal({
   );
 }
 
+function defaultFeatureBranchName(): string {
+  const now = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `feat/${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}`;
+}
+
+function CommitToBranchModal({
+  repo,
+  initialMessage,
+  onClose,
+  onDone,
+}: {
+  repo: GitRepoSummary;
+  initialMessage: string;
+  onClose: () => void;
+  onDone: (result: GitActionResult, branchName: string) => void;
+}) {
+  const [branchName, setBranchName] = useState(() => defaultFeatureBranchName());
+  const [message, setMessage] = useState(initialMessage);
+  const canSyncRemote = repo.hasRemote && !repo.detached;
+  const [syncBase, setSyncBase] = useState(canSyncRemote);
+  const [mergeBase, setMergeBase] = useState(canSyncRemote);
+  const [pushNewBranch, setPushNewBranch] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async () => {
+    const trimmed = branchName.trim();
+    if (!trimmed) {
+      setError(tr("请填写新分支名称。", "Enter a new branch name."));
+      return;
+    }
+    setError("");
+    setBusy(true);
+    try {
+      const res = await api.gitCommitToBranch(repo.id, {
+        branchName: trimmed,
+        message: message.trim() || undefined,
+        syncBase: canSyncRemote && syncBase,
+        mergeBase: canSyncRemote && syncBase && mergeBase,
+        pushNewBranch: canSyncRemote && pushNewBranch,
+        locale: currentLanguage(),
+      });
+      onDone(res, trimmed);
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ConfirmDialog
+      title={tr("提交到新分支（保护当前分支）", "Commit to new branch")}
+      confirmLabel={
+        canSyncRemote && syncBase
+          ? tr("存到新分支并同步远端", "Save to branch & sync")
+          : tr("创建分支并提交", "Create branch & commit")
+      }
+      busyLabel={tr("正在执行", "Working")}
+      busy={busy}
+      error={error}
+      confirmDisabled={!branchName.trim()}
+      centered
+      onConfirm={() => void submit()}
+      onCancel={onClose}
+    >
+      <p className="git-handoff-lead">
+        {tr(
+          `将把本地 ${repo.changedCount} 个改动安全提交到新分支，不污染原分支「${repo.branch}」。`,
+          `Commits your ${repo.changedCount} local change(s) onto a new branch without polluting "${repo.branch}".`,
+        )}
+      </p>
+      <div className="git-manual-form">
+        <label>
+          {tr("新分支名称", "New branch name")}
+          <input
+            value={branchName}
+            onChange={(e) => setBranchName(e.target.value)}
+            placeholder="feat/my-feature"
+            spellCheck={false}
+            autoFocus
+          />
+        </label>
+        <label>
+          {tr("提交说明（留空自动生成）", "Commit message (auto-filled if blank)")}
+          <input
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder={repo.autoMessage || tr("留空自动生成改动摘要", "Auto summary if blank")}
+          />
+        </label>
+      </div>
+      {canSyncRemote && (
+        <div className="git-branch-options">
+          <label className="git-check-row">
+            <input
+              type="checkbox"
+              checked={syncBase}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setSyncBase(next);
+                if (!next) setMergeBase(false);
+              }}
+            />
+            <span>
+              {tr(`同时将原分支「${repo.branch}」拉取到远端最新`, `Also fast-forward "${repo.branch}" to remote latest`)}
+            </span>
+          </label>
+          <label className={syncBase ? "git-check-row" : "git-check-row is-disabled"}>
+            <input
+              type="checkbox"
+              checked={syncBase && mergeBase}
+              disabled={!syncBase}
+              onChange={(e) => setMergeBase(e.target.checked)}
+            />
+            <span>
+              {tr("顺便把远端最新更新合并进这个新分支（如有冲突可一键移交 AI）", "Also merge those remote updates into the new branch")}
+            </span>
+          </label>
+          <label className="git-check-row">
+            <input type="checkbox" checked={pushNewBranch} onChange={(e) => setPushNewBranch(e.target.checked)} />
+            <span>{tr("完成后顺便推送新分支到远端（默认不推送）", "Also push the new branch to remote (off by default)")}</span>
+          </label>
+        </div>
+      )}
+    </ConfirmDialog>
+  );
+}
+
 function AiHandoffModal({
+  mode: handoffMode = "conflict",
   detail,
   catalog,
   prefs,
   onClose,
   onHandedOff,
 }: {
+  mode?: "conflict" | "assist";
   detail: GitRepoDetail;
   catalog?: Catalog | null;
   prefs?: ToolPrefs | null;
   onClose: () => void;
   onHandedOff: (tool: ToolId, sessionId: string) => void;
 }) {
+  const isAssist = handoffMode === "assist";
   const repoNorm = normPath(detail.repo.path);
 
   const usableTools = useMemo(() => {
@@ -558,19 +696,53 @@ function AiHandoffModal({
     existingSessions[0] ? `${existingSessions[0].tool}:${existingSessions[0].session.id}` : "",
   );
   const [autoPush, setAutoPush] = useState(false);
+  const [instruction, setInstruction] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
 
-  const canSubmit = mode === "new" ? creatableTools.length > 0 : Boolean(selectedSessionKey);
+  const templates = useMemo(
+    () => [
+      {
+        label: tr("存新分支 + 拉远端并合并", "New branch + pull & merge"),
+        text: tr(
+          "先把我本地的改动提交到一个新分支（结合改动内容起个清晰的分支名和提交说明），再把远端更新拉下来更新原分支，并合并进这个新分支，先不要推送远端。",
+          "Commit my local changes to a new feature branch with a clear branch name and commit message, update the base branch from remote, and merge those updates into the new branch without pushing.",
+        ),
+      },
+      {
+        label: tr("结合业务写说明并提交推送", "Smart commit & push"),
+        text: tr(
+          "请查看我当前工作区的改动，结合业务含义写一条清晰的提交说明，提交并推送到远端。",
+          "Review my working tree changes, write a clear meaningful commit message, and commit & push.",
+        ),
+      },
+      {
+        label: tr("对比我和远端的差异", "Inspect remote diff"),
+        text: tr(
+          "先 fetch 远端更新，对比我当前本地改动和远端新提交的差异，告诉我合并是否有风险，先不要改动代码。",
+          "Fetch remote updates and compare them with my local changes. Summarize any overlap or risks without modifying files.",
+        ),
+      },
+    ],
+    [],
+  );
+
+  const canSubmit = (mode === "new" ? creatableTools.length > 0 : Boolean(selectedSessionKey)) && (!isAssist || Boolean(instruction.trim()));
 
   const fallbackPrompt = useMemo(() => {
+    if (isAssist) {
+      return tr(
+        `当前仓库 ${detail.repo.path}（分支 ${detail.repo.branch}，${detail.files.length} 个变动文件）：\n${instruction.trim()}`,
+        `Repository ${detail.repo.path} (branch ${detail.repo.branch}, ${detail.files.length} changed files):\n${instruction.trim()}`,
+      );
+    }
     const files = detail.conflicts.map((f) => `- ${f}`).join("\n");
     return tr(
       `当前仓库 ${detail.repo.path}（分支 ${detail.repo.branch}）在合并时发生冲突，冲突文件：\n${files}\n请帮我检查冲突标记并保留双方有效改动完成合并。`,
       `Repository ${detail.repo.path} (branch ${detail.repo.branch}) has Git merge conflicts in:\n${files}\nPlease inspect the conflict markers and merge both sides cleanly.`,
     );
-  }, [detail]);
+  }, [isAssist, detail, instruction]);
 
   const submit = async () => {
     setError("");
@@ -584,7 +756,13 @@ function AiHandoffModal({
         tool = selectedSessionKey.slice(0, sep) as ToolId;
         sessionId = selectedSessionKey.slice(sep + 1);
       }
-      const res = await api.gitHandoffAi(detail.repo.id, { tool, sessionId, autoPush, locale });
+      const res = await api.gitHandoffAi(detail.repo.id, {
+        tool,
+        sessionId,
+        mode: isAssist ? "assist" : "conflict",
+        ...(isAssist ? { instruction: instruction.trim() } : { autoPush }),
+        locale,
+      });
       onHandedOff(res.tool, res.sessionId);
       onClose();
     } catch (err) {
@@ -605,7 +783,7 @@ function AiHandoffModal({
 
   return (
     <ConfirmDialog
-      title={tr("移交 AI 处理冲突", "Hand off conflict to AI")}
+      title={isAssist ? tr("让 AI 处理 Git 操作", "Ask AI to handle Git") : tr("移交 AI 处理冲突", "Hand off conflict to AI")}
       confirmLabel={tr("发送并打开会话", "Send & open chat")}
       busyLabel={tr("正在移交 AI", "Handing off")}
       busy={busy}
@@ -616,17 +794,42 @@ function AiHandoffModal({
       onCancel={onClose}
     >
       <p className="git-handoff-lead">
-        {tr(
-          `将把 ${detail.conflicts.length} 个冲突文件及仓库上下文发给 AI，并直接跳转到对话页面查看处理进度。`,
-          `Sends ${detail.conflicts.length} conflicted file(s) and repo context to AI, then opens the conversation.`,
-        )}
+        {isAssist
+          ? tr(
+              `自动附带仓库路径、当前分支（${detail.repo.branch}）、改动清单和同步状态发给 AI，并直接跳转到对话页面。`,
+              `Sends repo path, branch (${detail.repo.branch}), changed files, and sync state to AI, then opens the chat.`,
+            )
+          : tr(
+              `将把 ${detail.conflicts.length} 个冲突文件及仓库上下文发给 AI，并直接跳转到对话页面查看处理进度。`,
+              `Sends ${detail.conflicts.length} conflicted file(s) and repo context to AI, then opens the conversation.`,
+            )}
       </p>
+
+      {isAssist && (
+        <div className="git-assist-input-box">
+          <div className="git-chip-row">
+            {templates.map((item) => (
+              <button key={item.label} type="button" className="git-chip is-template" onClick={() => setInstruction(item.text)}>
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <textarea
+            className="git-assist-textarea"
+            rows={3}
+            value={instruction}
+            onChange={(e) => setInstruction(e.target.value)}
+            placeholder={tr("例如：先把我本地的提交到新分支，远端有更新先拉下来，最好给新分支也拉下来…", "e.g. Commit my local changes to a new branch, pull remote updates, and merge them into the new branch…")}
+            autoFocus
+          />
+        </div>
+      )}
 
       {creatableTools.length === 0 && existingSessions.length === 0 ? (
         <div className="git-handoff-fallback">
-          <p>{tr("当前没有检测到可用的 AI 工具会话，你可以先复制冲突说明自行粘贴给 AI：", "No ready AI tool is currently available. Copy the prompt below instead:")}</p>
+          <p>{tr("当前没有检测到可用的 AI 工具会话，你可以先复制提示词自行粘贴给 AI：", "No ready AI tool is currently available. Copy the prompt below instead:")}</p>
           <button type="button" className="quiet-button" onClick={() => void copyFallback()}>
-            {copied ? tr("已复制提示词", "Copied prompt") : tr("一键复制冲突提示词", "Copy conflict prompt")}
+            {copied ? tr("已复制提示词", "Copied prompt") : tr("一键复制提示词", "Copy prompt")}
           </button>
         </div>
       ) : (
@@ -640,7 +843,7 @@ function AiHandoffModal({
               disabled={creatableTools.length === 0}
               onClick={() => setMode("new")}
             >
-              {tr("新建冲突会话（推荐）", "New session (recommended)")}
+              {isAssist ? tr("新建 Git 助手会话", "New assistant session") : tr("新建冲突会话（推荐）", "New session (recommended)")}
             </button>
             <button
               type="button"
@@ -690,12 +893,14 @@ function AiHandoffModal({
             </label>
           )}
 
-          <label className="git-check-row">
-            <input type="checkbox" checked={autoPush} onChange={(e) => setAutoPush(e.target.checked)} />
-            <span>
-              {tr("解决冲突并合并后，顺便自动 git push（默认关闭，更稳妥）", "Also run git push after resolving (off by default)")}
-            </span>
-          </label>
+          {!isAssist && (
+            <label className="git-check-row">
+              <input type="checkbox" checked={autoPush} onChange={(e) => setAutoPush(e.target.checked)} />
+              <span>
+                {tr("解决冲突并合并后，顺便自动 git push（默认关闭，更稳妥）", "Also run git push after resolving (off by default)")}
+              </span>
+            </label>
+          )}
         </div>
       )}
     </ConfirmDialog>
@@ -729,8 +934,10 @@ export function GitManager({ mobile: mobileProp, headerSlot, catalog, prefs, onO
   const [revertTarget, setRevertTarget] = useState<GitCommitSummary | null>(null);
   const [branchFromCommit, setBranchFromCommit] = useState<{ commit: GitCommitSummary; name: string } | null>(null);
   const [mergeTarget, setMergeTarget] = useState<string | null>(null);
+  const [syncMergeTarget, setSyncMergeTarget] = useState<string | null>(null);
+  const [commitToBranchRepo, setCommitToBranchRepo] = useState<GitRepoSummary | null>(null);
   const [dropStashTarget, setDropStashTarget] = useState<GitStashItem | null>(null);
-  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffMode, setHandoffMode] = useState<"conflict" | "assist" | null>(null);
   const [pendingPrompt, setPendingPrompt] = useState<PendingPromptModal | null>(null);
   const [promptBusy, setPromptBusy] = useState(false);
 
@@ -1277,6 +1484,22 @@ export function GitManager({ mobile: mobileProp, headerSlot, catalog, prefs, onO
     }
   };
 
+  const confirmSyncMergeBranch = async () => {
+    if (!activeId || !detail || !syncMergeTarget) return;
+    setActionBusy(true);
+    try {
+      const res = await api.gitSyncMerge(activeId, syncMergeTarget, locale);
+      if (mounted.current) {
+        setSyncMergeTarget(null);
+        applyActionResult(activeId, detail.repo.name, res, "merge");
+      }
+    } catch (err) {
+      if (mounted.current) flash("bad", errorMessage(err));
+    } finally {
+      if (mounted.current) setActionBusy(false);
+    }
+  };
+
   const togglePin = async (repo: GitRepoSummary) => {
     try {
       await api.gitUpdateRepo(repo.id, { pinned: !repo.pinned });
@@ -1764,6 +1987,69 @@ export function GitManager({ mobile: mobileProp, headerSlot, catalog, prefs, onO
         </ConfirmDialog>
       )}
 
+      {syncMergeTarget && detail && (
+        <ConfirmDialog
+          title={tr(`拉取 ${syncMergeTarget} 并合并到 ${detail.repo.branch}？`, `Pull ${syncMergeTarget} & merge into ${detail.repo.branch}?`)}
+          confirmLabel={tr("拉取并合并", "Pull & merge")}
+          busy={actionBusy}
+          centered
+          onConfirm={() => void confirmSyncMergeBranch()}
+          onCancel={() => setSyncMergeTarget(null)}
+        >
+          <p>
+            {tr(
+              `会先从远端拉取「${syncMergeTarget}」的最新代码更新本地「${syncMergeTarget}」，再把更新合并进你当前的分支「${detail.repo.branch}」。如果发生冲突，可一键移交 AI 处理。`,
+              `Fetches and fast-forwards "${syncMergeTarget}" from remote, then merges it into "${detail.repo.branch}". Conflicts can be handed off to AI.`,
+            )}
+          </p>
+        </ConfirmDialog>
+      )}
+
+      {commitToBranchRepo && (
+        <CommitToBranchModal
+          repo={commitToBranchRepo}
+          initialMessage={activeId === commitToBranchRepo.id ? commitMessage : ""}
+          onClose={() => setCommitToBranchRepo(null)}
+          onDone={(res, branchName) => {
+            if (res.detail) {
+              if (activeId === commitToBranchRepo.id) setDetail(res.detail);
+              syncSummaryInList(res.detail.repo);
+            } else if (res.repo) {
+              syncSummaryInList(res.repo);
+            }
+            setBranches(null);
+            setCommits(null);
+            if (res.outcome === "conflict") {
+              flash(
+                "warn",
+                tr(
+                  `已提交到新分支「${branchName}」并拉取远端更新，合并时有 ${res.conflicts?.length ?? 0} 个冲突文件，可一键移交 AI 处理。`,
+                  `Committed to "${branchName}" and fetched remote, with ${res.conflicts?.length ?? 0} conflict(s) to resolve.`,
+                ),
+                res.output,
+              );
+              if (activeId !== commitToBranchRepo.id) openRepo(commitToBranchRepo.id);
+              if (mobile) setMobileTab("workspace");
+              return;
+            }
+            if (!res.ok) {
+              flash("bad", tr("操作未能全部完成，请查看详情。", "Operation partially failed. Check details."), res.output);
+              return;
+            }
+            setCommitMessage("");
+            flash(
+              "ok",
+              res.pulled
+                ? tr(
+                    `已将改动提交到新分支「${branchName}」，原分支已更新到远端最新并已合并进新分支${res.pushed ? "（已推送）" : "（未推送远端）"}。`,
+                    `Committed to "${branchName}", updated base branch from remote, and merged${res.pushed ? " (pushed)" : " (not pushed)"}.`,
+                  )
+                : tr(`已将改动提交到新分支「${branchName}」${res.pushed ? "并推送" : ""}。`, `Committed to new branch "${branchName}"${res.pushed ? " and pushed" : ""}.`),
+            );
+          }}
+        />
+      )}
+
       {dropStashTarget && (
         <ConfirmDialog
           title={tr("删除这条暂存记录？", "Delete this stash?")}
@@ -1778,14 +2064,15 @@ export function GitManager({ mobile: mobileProp, headerSlot, catalog, prefs, onO
         </ConfirmDialog>
       )}
 
-      {handoffOpen && detail && (
+      {handoffMode && detail && (
         <AiHandoffModal
+          mode={handoffMode}
           detail={detail}
           catalog={catalog}
           prefs={prefs}
-          onClose={() => setHandoffOpen(false)}
+          onClose={() => setHandoffMode(null)}
           onHandedOff={(tool, sessionId) => {
-            flash("ok", tr("已将冲突移交 AI 处理，正在打开会话…", "Conflict handed off to AI. Opening conversation…"));
+            flash("ok", tr("已移交 AI 处理，正在打开会话…", "Handed off to AI. Opening conversation…"));
             onOpenSession?.(tool, sessionId);
           }}
         />
@@ -1854,6 +2141,18 @@ export function GitManager({ mobile: mobileProp, headerSlot, catalog, prefs, onO
                 type="button"
                 className="quiet-button is-primary"
                 disabled={promptBusy}
+                onClick={() => {
+                  const target = repos?.find((r) => r.id === pendingPrompt.repoId);
+                  setPendingPrompt(null);
+                  if (target) setCommitToBranchRepo(target);
+                }}
+              >
+                {tr("存到新分支，拉取并合并进新分支（不污染主分支）", "Save to new branch, pull & merge (keeps base branch clean)")}
+              </button>
+              <button
+                type="button"
+                className="quiet-button"
+                disabled={promptBusy}
                 onClick={async () => {
                   setPromptBusy(true);
                   const target = repos?.find((r) => r.id === pendingPrompt.repoId);
@@ -1862,7 +2161,7 @@ export function GitManager({ mobile: mobileProp, headerSlot, catalog, prefs, onO
                   if (target) await runPull(target, "commit_then_pull");
                 }}
               >
-                {tr("先提交本地改动，再拉取（推荐）", "Commit local changes, then pull (recommended)")}
+                {tr("先提交到当前分支，再拉取", "Commit to current branch, then pull")}
               </button>
               <button
                 type="button"
@@ -1918,7 +2217,7 @@ export function GitManager({ mobile: mobileProp, headerSlot, catalog, prefs, onO
 
             <div className="git-conflict-actions">
               {detail.conflicts.length > 0 ? (
-                <button type="button" className="quiet-button is-primary" disabled={actionBusy} onClick={() => setHandoffOpen(true)}>
+                <button type="button" className="quiet-button is-primary" disabled={actionBusy} onClick={() => setHandoffMode("conflict")}>
                   {tr("移交 AI 处理冲突", "Hand off to AI")}
                 </button>
               ) : (
@@ -2050,6 +2349,15 @@ export function GitManager({ mobile: mobileProp, headerSlot, catalog, prefs, onO
                 </form>
 
                 <div className="git-rescue-row">
+                  <button
+                    type="button"
+                    className="quiet-button is-small"
+                    disabled={actionBusy}
+                    title={tr("将当前改动隔离提交到新分支，可选同步远端更新到原分支并合入新分支", "Commit local changes to a new branch and optionally sync remote")}
+                    onClick={() => setCommitToBranchRepo(repo)}
+                  >
+                    {tr("存到新分支", "Commit to branch")}
+                  </button>
                   <button
                     type="button"
                     className="quiet-button is-small"
@@ -2353,11 +2661,22 @@ export function GitManager({ mobile: mobileProp, headerSlot, catalog, prefs, onO
                       >
                         {tr("切换", "Switch")}
                       </button>
+                      {repo?.hasRemote && (branch.upstream || branch.name === "master" || branch.name === "main") && (
+                        <button
+                          type="button"
+                          className="quiet-button is-small is-active"
+                          disabled={actionBusy}
+                          title={tr(`从远端拉取 ${branch.name} 最新提交并合并到当前分支`, `Fetch & fast-forward ${branch.name}, then merge into current branch`)}
+                          onClick={() => setSyncMergeTarget(branch.name)}
+                        >
+                          {tr("拉取并合并", "Pull & merge")}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="quiet-button is-small"
                         disabled={actionBusy}
-                        title={tr(`将 ${branch.name} 合并到当前分支`, `Merge ${branch.name} into current branch`)}
+                        title={tr(`将本地 ${branch.name} 合并到当前分支`, `Merge local ${branch.name} into current branch`)}
                         onClick={() => setMergeTarget(branch.name)}
                       >
                         {tr("合并到当前", "Merge")}
@@ -2524,6 +2843,15 @@ export function GitManager({ mobile: mobileProp, headerSlot, catalog, prefs, onO
                   {tr("检查远端", "Fetch")}
                 </button>
               )}
+              <button
+                type="button"
+                className="quiet-button is-small"
+                disabled={actionBusy || !detail}
+                title={tr("用自然语言让 AI 处理复杂 Git 操作", "Ask AI to handle complex Git tasks")}
+                onClick={() => setHandoffMode("assist")}
+              >
+                {tr("AI 处理", "AI assist")}
+              </button>
               <button
                 type="button"
                 className="icon-button is-tiny"

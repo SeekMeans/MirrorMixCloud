@@ -745,6 +745,18 @@ export const api = {
     options?: { message?: string; locale?: "zh-CN" | "en"; pullIfBehind?: boolean; commitOnly?: boolean },
   ) =>
     request<GitActionResult>(`/api/git/repos/${id}/commit-push`, { method: "POST", body: JSON.stringify(options ?? {}) }),
+  gitCommitToBranch: (
+    id: string,
+    options: {
+      branchName: string;
+      message?: string;
+      syncBase?: boolean;
+      mergeBase?: boolean;
+      pushNewBranch?: boolean;
+      locale?: "zh-CN" | "en";
+    },
+  ) =>
+    request<GitActionResult>(`/api/git/repos/${id}/commit-to-branch`, { method: "POST", body: JSON.stringify(options) }),
   gitPull: (
     id: string,
     options?: { mode?: "normal" | "commit_then_pull" | "autostash"; message?: string; locale?: "zh-CN" | "en"; pushAfter?: boolean },
@@ -768,6 +780,8 @@ export const api = {
   ) => request<GitActionResult>(`/api/git/repos/${id}/checkout`, { method: "POST", body: JSON.stringify(options) }),
   gitMerge: (id: string, branch: string, locale: "zh-CN" | "en" = "zh-CN") =>
     request<GitActionResult>(`/api/git/repos/${id}/merge`, { method: "POST", body: JSON.stringify({ branch, locale }) }),
+  gitSyncMerge: (id: string, branch: string, locale: "zh-CN" | "en" = "zh-CN") =>
+    request<GitActionResult>(`/api/git/repos/${id}/sync-merge`, { method: "POST", body: JSON.stringify({ branch, locale }) }),
   gitStashes: (id: string) => request<{ stashes: GitStashItem[] }>(`/api/git/repos/${id}/stashes`),
   gitStashSave: (id: string, message?: string, locale: "zh-CN" | "en" = "zh-CN") =>
     request<GitActionResult>(`/api/git/repos/${id}/stashes`, { method: "POST", body: JSON.stringify({ message, locale }) }),

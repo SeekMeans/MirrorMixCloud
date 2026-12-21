@@ -21,7 +21,7 @@ import type { SshStore } from "../ssh/store";
 import { CommandError, createCommandStore, type CommandStore } from "../settings/commandStore";
 import { TaskError, type CommandTasks } from "../tasks/commandTasks";
 import { ServiceManagerError, type ServiceManager } from "../services/serviceManager";
-import { buildConflictPrompt, GitManagerError, type GitManager } from "../git/gitManager";
+import { buildConflictPrompt, buildGitAssistPrompt, GitManagerError, type GitManager } from "../git/gitManager";
 import { workspaceTerminalKey, type TerminalProject } from "../shared/terminalScope";
 import { createPreviewPickStore, PreviewPickError, type PreviewPickStore } from "../settings/previewPicks";
 import { ATTACHMENTS_FOLDER, saveUpload, UploadError } from "./uploads";
@@ -678,7 +678,7 @@ export function createApp(
           }
 
           const repoMatch = url.pathname.match(
-            /^\/api\/git\/repos\/([0-9a-f]{1,32})(?:\/(detail|fetch|stage|unstage|discard|discard-all|diff|commit-push|pull|push|resolve|complete-merge|abort|undo-commit|revert|branches|checkout|merge|stashes|log|handoff-ai))?$/,
+            /^\/api\/git\/repos\/([0-9a-f]{1,32})(?:\/(detail|fetch|stage|unstage|discard|discard-all|diff|commit-push|commit-to-branch|pull|push|resolve|complete-merge|abort|undo-commit|revert|branches|checkout|merge|sync-merge|stashes|log|handoff-ai))?$/,
           );
           if (!repoMatch) return sendJson(response, 404, { error: "not_found" });
           const [, repoId, action] = repoMatch;
@@ -734,6 +734,29 @@ export function createApp(
                 locale: localeOf(body.locale ?? queryLocale),
                 pullIfBehind: body.pullIfBehind === true,
                 commitOnly: body.commitOnly === true,
+              }),
+            );
+          }
+          if (action === "commit-to-branch" && request.method === "POST") {
+            const body = await readJson<{
+              branchName?: unknown;
+              message?: unknown;
+              syncBase?: unknown;
+              mergeBase?: unknown;
+              pushNewBranch?: unknown;
+              locale?: unknown;
+            }>(request, 16_384);
+            if (typeof body.branchName !== "string") return sendJson(response, 400, { error: "git_bad_branch" });
+            return sendJson(
+              response,
+              200,
+              await gitManager.commitToBranch(repoId, {
+                branchName: body.branchName,
+                message: typeof body.message === "string" ? body.message : undefined,
+                syncBase: body.syncBase !== false,
+                mergeBase: body.mergeBase !== false,
+                pushNewBranch: body.pushNewBranch === true,
+                locale: localeOf(body.locale ?? queryLocale),
               }),
             );
           }
@@ -812,6 +835,11 @@ export function createApp(
             if (typeof body.branch !== "string") return sendJson(response, 400, { error: "git_bad_branch" });
             return sendJson(response, 200, await gitManager.mergeBranch(repoId, body.branch, localeOf(body.locale ?? queryLocale)));
           }
+          if (action === "sync-merge" && request.method === "POST") {
+            const body = await readJson<{ branch?: unknown; locale?: unknown }>(request, 4_096);
+            if (typeof body.branch !== "string") return sendJson(response, 400, { error: "git_bad_branch" });
+            return sendJson(response, 200, await gitManager.syncBranchAndMerge(repoId, body.branch, localeOf(body.locale ?? queryLocale)));
+          }
           if (action === "stashes" && request.method === "GET") {
             return sendJson(response, 200, { stashes: await gitManager.stashes(repoId) });
           }
@@ -834,16 +862,34 @@ export function createApp(
             return sendJson(response, 200, { commits: await gitManager.log(repoId, limit) });
           }
           if (action === "handoff-ai" && request.method === "POST") {
-            const body = await readJson<{ tool?: unknown; sessionId?: unknown; autoPush?: unknown; locale?: unknown }>(request, 8_192);
+            const body = await readJson<{
+              tool?: unknown;
+              sessionId?: unknown;
+              autoPush?: unknown;
+              mode?: unknown;
+              instruction?: unknown;
+              locale?: unknown;
+            }>(request, 16_384);
             const tool = asTool(String(body.tool ?? ""));
             if (!tool) return sendJson(response, 400, { error: "bad_request" });
             requireUsable(tool);
             const locale = localeOf(body.locale ?? queryLocale);
+            const mode = body.mode === "assist" ? "assist" : "conflict";
             const detail = await gitManager.detail(repoId, locale);
-            if (detail.conflicts.length === 0 && detail.repo.state === "none") {
-              return sendJson(response, 409, { error: "git_no_conflict" });
+            let prompt: string;
+            let defaultTitle: string;
+            if (mode === "assist") {
+              const instruction = typeof body.instruction === "string" ? body.instruction.trim() : "";
+              if (!instruction) return sendJson(response, 400, { error: "git_instruction_required" });
+              prompt = buildGitAssistPrompt(detail, instruction, { locale });
+              defaultTitle = locale === "en" ? `Git assist: ${detail.repo.name}` : `Git 助手：${detail.repo.name}`;
+            } else {
+              if (detail.conflicts.length === 0 && detail.repo.state === "none") {
+                return sendJson(response, 409, { error: "git_no_conflict" });
+              }
+              prompt = buildConflictPrompt(detail, { autoPush: body.autoPush === true, locale });
+              defaultTitle = locale === "en" ? `Resolve Git conflict: ${detail.repo.name}` : `解决 Git 冲突：${detail.repo.name}`;
             }
-            const prompt = buildConflictPrompt(detail, { autoPush: body.autoPush === true, locale });
             let sessionId = typeof body.sessionId === "string" && body.sessionId.trim() ? body.sessionId.trim() : "";
             if (sessionId) {
               try {
@@ -852,8 +898,7 @@ export function createApp(
                 /* a session that cannot be held open here may still accept a message */
               }
             } else {
-              const title = locale === "en" ? `Resolve Git conflict: ${detail.repo.name}` : `解决 Git 冲突：${detail.repo.name}`;
-              const created = await supervisor.create(tool, detail.repo.path, { allowNew: true, name: title });
+              const created = await supervisor.create(tool, detail.repo.path, { allowNew: true, name: defaultTitle });
               sessionId = created.id;
             }
             await supervisor.send(tool, sessionId, prompt);
