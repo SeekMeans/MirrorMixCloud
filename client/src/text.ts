@@ -160,6 +160,7 @@ const ERRORS: Record<string, [string, string]> = {
   local_disabled: ["本地工作区未启用，请先在设置中打开。", "Local workspaces are disabled. Enable them in Settings first."],
   local_missing: ["这个本地工作区已移除或不支持当前 AI 工具。", "This local workspace was removed or is not supported by this AI tool."],
   local_project_missing: ["这个本地工作区项目已经不存在了。", "This local workspace project no longer exists."],
+  local_remote: ["远程计算项目请使用配对电脑上的客户端。", "Use the paired Windows Agent for remote compute projects."],
   local_ondemand: ["按需访问工作区仅支持在 Claude Code 或 Codex 中通过浏览器读写。", "On-demand workspaces only support browser file access in Claude Code or Codex."],
   local_bad_path: ["路径不符合本地工作区同步规则，请检查排除项。", "Path is not allowed by local workspace sync rules."],
   local_too_large: ["文件或项目超出本地工作区同步上限。", "File or project exceeds local workspace sync limits."],

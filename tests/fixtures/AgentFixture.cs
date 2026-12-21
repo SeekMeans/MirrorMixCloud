@@ -5,9 +5,17 @@ using System.Threading;
 
 // Exercise the shipped transport and sync code in a temporary directory. Approve only fixed fixture commands.
 internal static class AgentFixture {
+  static bool declineFirstMirror = true;
   static bool Confirm(string prompt, CancellationToken token) {
     Console.WriteLine(prompt);
-    return prompt.Contains("Sync files both ways") || prompt.EndsWith("echo 测试") || prompt.EndsWith("ping -n 20 127.0.0.1");
+    if (declineFirstMirror && prompt.Contains("Sync files both ways with this account")) {
+      declineFirstMirror = false;
+      return false;
+    }
+    return prompt.Contains("Sync files both ways") || prompt.Contains("Remote compute:") ||
+      prompt.Contains("Capture this site") || prompt.EndsWith("type example.txt") ||
+      prompt.EndsWith("Get-Content \"example.txt\"") ||
+      prompt.EndsWith("echo 测试") || prompt.EndsWith("ping -n 20 127.0.0.1");
   }
 
   public static int Main(string[] args) {

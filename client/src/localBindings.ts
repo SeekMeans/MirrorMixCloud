@@ -54,3 +54,23 @@ export function browserSupported() {
   return typeof window !== "undefined" && window.isSecureContext && "showDirectoryPicker" in window &&
     "indexedDB" in window && !!navigator.locks && !!crypto.subtle;
 }
+
+export function browserKey(owner: string) {
+  if (!browserSupported()) return;
+  const key = "mmc-device:" + owner;
+  try {
+    if (!localStorage.getItem(key)) localStorage.setItem(key, crypto.randomUUID());
+    return localStorage.getItem(key) ?? undefined;
+  } catch { return; }
+}
+
+export function computerName(owner: string) {
+  const key = browserKey(owner);
+  if (!key) return "";
+  const os = /Windows/.test(navigator.userAgent) ? "Windows" : /Macintosh/.test(navigator.userAgent) ? "Mac" : "PC";
+  return localStorage.getItem("mmc-device-name:" + owner) || os + " · " + key.slice(-4);
+}
+
+export function renameComputer(owner: string, name: string) {
+  localStorage.setItem("mmc-device-name:" + owner, name.trim());
+}

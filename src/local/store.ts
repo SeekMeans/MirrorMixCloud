@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { opendir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { usesCopy } from "../shared/local";
 import { excluded, MAX_FILE_BYTES, MAX_FILES, MAX_PROJECT_BYTES, validPath, type LocalProject, type LocalSettings, type LocalView } from "../shared/local";
 
 export class LocalError extends Error {
@@ -35,7 +36,7 @@ function io<T>(action: () => T): T {
 
 function checkSettings(settings: LocalSettings): LocalSettings {
   const { enabled, mode, auto, exclude, hours } = settings;
-  if (typeof enabled !== "boolean" || typeof auto !== "boolean" || !["temporary", "persistent", "ondemand"].includes(mode) ||
+  if (typeof enabled !== "boolean" || typeof auto !== "boolean" || !["temporary", "persistent", "ondemand", "remote"].includes(mode) ||
       !Number.isInteger(hours) || hours < 1 || hours > 720 || !Array.isArray(exclude) || exclude.length > 100 ||
       exclude.some((pattern) => typeof pattern !== "string" || pattern.length > 255)) throw new LocalError("local_invalid");
   return { enabled, mode, auto, exclude, hours };
@@ -55,7 +56,9 @@ function location(copy: Copy): string {
 }
 
 function project(copy: Copy): LocalProject {
-  return { id: copy.id, name: copy.name, mode: copy.mode, path: location(copy) };
+  return { id: copy.id, name: copy.name, mode: copy.mode, path: location(copy),
+    ...(copy.mirror !== undefined && { mirror: copy.mirror }),
+    ...(copy.devices && { devices: copy.devices, syncDevice: copy.syncDevice }) };
 }
 
 // A path can be reused after someone moves a copy. Never remove or serve a replacement.
@@ -222,6 +225,31 @@ export class LocalStore {
     return { accounts, account, copy };
   }
 
+  updateDevices(owner: string, root: string, id: string, change: (project: LocalProject) => void) {
+    io(() => {
+      const { accounts, account, copy } = this.find(owner, root, id);
+      if (!account.settings.enabled || !usesCopy(copy.mode)) throw new LocalError("local_disabled", 403);
+      const next = project(copy);
+      change(next);
+      copy.devices = next.devices;
+      copy.syncDevice = next.syncDevice;
+      this.save(accounts);
+    });
+  }
+
+  setMirror(owner: string, root: string, id: string, enabled: boolean) {
+    return io(() => {
+      const { accounts, account, copy } = this.find(owner, root, id);
+      if (!account.settings.enabled) throw new LocalError("local_disabled", 403);
+      if (copy.mode !== "remote" || typeof enabled !== "boolean") throw new LocalError("local_invalid");
+      if (enabled !== !!copy.mirror) {
+        copy.mirror = enabled ? randomUUID() : null;
+        this.save(accounts);
+      }
+      return project(copy);
+    });
+  }
+
   remove(owner: string, root: string, id: string): void {
     io(() => {
       const { accounts, account, copy } = this.find(owner, root, id);
@@ -235,6 +263,7 @@ export class LocalStore {
     const { accounts, account, copy } = this.find(owner, root, id);
     if (!account.settings.enabled) throw new LocalError("local_disabled", 403);
     if (sync && copy.mode === "ondemand") throw new LocalError("local_ondemand", 403);
+    if (sync && copy.mode === "remote" && !copy.mirror) throw new LocalError("local_remote", 403);
     const folder = checkedFolder(copy);
     const now = Date.now();
     if (copy.mode === "temporary" && copy.touched !== now) {

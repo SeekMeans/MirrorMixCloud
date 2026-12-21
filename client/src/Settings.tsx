@@ -16,7 +16,6 @@ import {
   FlowIcon,
   FolderIcon,
   PuzzleIcon,
-  RefreshIcon,
   ShieldIcon,
   SlidersIcon,
   Spinner,
@@ -127,11 +126,9 @@ const PAGES = (): Record<MenuPage, { title: string; lead: string; Icon: () => Re
   const headings = HEADINGS();
   return {
     tools: { title: tr("AI 工具", "AI tools"), lead: "", Icon: SlidersIcon },
-    appearance: {
-      title: tr("外观", "Appearance"),
-      lead: tr("选择浅色或深色。只影响这个浏览器，手机和电脑可以各选各的。", "Choose light or dark. It only affects this browser, so a phone and a computer can each have their own."),
-      Icon: ContrastIcon,
-    },
+    appearance: isMember()
+      ? { title: tr("外观", "Appearance"), lead: "", Icon: ContrastIcon }
+      : { ...headings.general, Icon: SlidersIcon },
     remote: { title: tr("外网访问", "Remote access"), lead: "", Icon: GlobeIcon },
     local: { ...headings.local, Icon: FolderIcon },
     models: { title: headings.models.title, lead: headings.models.lead, Icon: () => <FlowIcon /> },
@@ -216,7 +213,11 @@ export function SettingsDialog({
   const page = variant === "page";
 
   // A phone page opened from the menu is a history entry, so the back gesture returns to the menu.
-  const [sub, setSub] = useState<MenuPage | null>(page && (!member || startAt === "local") && startAt && MENU_PAGES.includes(startAt as MenuPage) ? (startAt as MenuPage) : null);
+  const [sub, setSub] = useState<MenuPage | null>(
+    page && startAt && (!member || startAt === "local" || startAt === "appearance") && MENU_PAGES.includes(startAt as MenuPage)
+      ? startAt as MenuPage
+      : null,
+  );
   const subEntry = useRef(false);
   const openSub = useCallback((next: MenuPage) => {
     setSub(next);
@@ -237,6 +238,7 @@ export function SettingsDialog({
     const onPop = () => {
       if (!subEntry.current) return;
       subEntry.current = false;
+      setConfirmRestore(false);
       setSub(null);
     };
     window.addEventListener("popstate", onPop);
@@ -385,26 +387,24 @@ export function SettingsDialog({
   );
 
   const languageLabel = tr("语言", "Language");
-  /** The language buttons; `on` is the selected class of the container they sit in. */
-  const languageButtons = (on: string) =>
-    LANGUAGES.map(({ id, label }) => (
-      <button key={id} type="button" role="radio" lang={id} aria-checked={language === id} className={language === id ? on : ""} onClick={() => onLanguageChange(id)}>
-        {label}
-      </button>
-    ));
-
-  const appearance = (
+  const generalSettings = (
     <>
-    <div className="setting">
-      <div className="setting-label">
-        <h3>{languageLabel}</h3>
-      </div>
-      <div className="setting-control">
-        <div className="theme-choice" role="radiogroup" aria-label={languageLabel}>
-          {languageButtons("active")}
+    {!member && (
+      <div className="setting">
+        <div className="setting-label">
+          <h3>{languageLabel}</h3>
+        </div>
+        <div className="setting-control">
+          <div className="theme-choice" role="radiogroup" aria-label={languageLabel}>
+            {LANGUAGES.map(({ id, label }) => (
+              <button key={id} type="button" role="radio" lang={id} aria-checked={language === id} className={language === id ? "active" : ""} onClick={() => onLanguageChange(id)}>
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
-    </div>
+    )}
     <div className="setting">
       <div className="setting-label">
         <h3>{tr("外观", "Appearance")}</h3>
@@ -427,7 +427,7 @@ export function SettingsDialog({
       </div>
     </div>
     {/* It clears this PC's remote access: the owner's to do, not a user's. */}
-    {!isMember() && <div className="setting is-inline-control">
+    {!member && <div className="setting is-inline-control">
       <div className="setting-label">
         <h3>{tr("恢复默认", "Restore defaults")}</h3>
         <p>{tr("清掉这台电脑上保存的外网访问配置，语言改回跟随浏览器，外观改回跟随系统。", "Clears the remote access saved on this computer. Language follows the browser again, and appearance follows the system.")}</p>
@@ -451,6 +451,8 @@ export function SettingsDialog({
   const market = <PluginMarket installed={installed} busy={pluginBusy} onChange={onPlugin} />;
 
   if (page) {
+    const pages = PAGES();
+    const GeneralIcon = pages.appearance.Icon;
     /** What each menu entry says about its page before it is opened. */
     const summary: Record<MenuPage, string> = {
       tools: prefs
@@ -458,7 +460,7 @@ export function SettingsDialog({
           ? tr(`显示 ${prefs.tools.map((tool) => toolName[tool]).join("、")}`, `Shows ${prefs.tools.map((tool) => toolName[tool]).join(", ")}`)
           : tr("没有显示任何工具", "No tools shown")
         : tr("正在读取", "Loading"),
-      appearance: THEME_LABEL()[theme],
+      appearance: member ? THEME_LABEL()[theme] : `${tr("中文", "English")} · ${THEME_LABEL()[theme]}`,
       remote: tr("从手机或别的电脑打开", "Open from a phone or another computer"),
       local: tr("文件夹与同步", "Folders and sync"),
       models: tr("根目录和模型管理", "Root folder and models"),
@@ -468,9 +470,10 @@ export function SettingsDialog({
     const online = prefs ? prefs.tools.filter((tool) => prefs.status[tool]?.running).length : 0;
 
     if (sub) {
-      const info = PAGES()[sub];
+      const info = pages[sub];
       return (
         <section className={`settings-page is-sub${sub === "models" ? " is-flows" : ""}`} aria-labelledby="settings-title">
+          {restoreDialog}
           <header className="settings-head settings-subhead">
             <button type="button" className="icon-button settings-back" aria-label={tr("返回设置", "Back to settings")} onClick={closeSub}>
               <BackIcon />
@@ -482,11 +485,11 @@ export function SettingsDialog({
             </div>
           </header>
           <div className="settings-body">
-            {error && sub === "tools" && <p className="banner is-warning">{error}</p>}
+            {error && (sub === "tools" || sub === "appearance") && <p className="banner is-warning">{error}</p>}
             {sub === "local" ? <LocalWorkspaces projectId={localProjectId} onStartSession={onStartLocalProject} /> : sub === "tools"
               ? tools
               : sub === "appearance"
-                ? appearance
+                ? generalSettings
                 : sub === "remote"
                   ? remote
                   : sub === "market"
@@ -508,7 +511,6 @@ export function SettingsDialog({
         </header>
         <div className="settings-body">
           {error && <p className="banner is-warning">{error}</p>}
-          {restoreDialog}
 
           {/* This computer first: what the phone is driving, whether its AI tools are up, and the way out. */}
           <section className="me-card" aria-label={tr("这台电脑", "This computer")}>
@@ -535,38 +537,19 @@ export function SettingsDialog({
           </section>
 
           <div className="pref-group">
-            {/* Three choices fit in the row: switched here, no page to open. */}
-            <div className="pref-row is-static">
-              <span className="pref-icon"><ContrastIcon /></span>
-              <span className="pref-title">{tr("外观", "Appearance")}</span>
-              <span className="pref-segment" role="radiogroup" aria-label={tr("外观", "Appearance")}>
-                {(["system", "light", "dark"] as Theme[]).map((option) => (
-                  <button key={option} type="button" role="radio" aria-checked={theme === option} className={theme === option ? "is-on" : ""} onClick={() => setTheme(option)}>
-                    {THEME_LABEL()[option]}
-                  </button>
-                ))}
-              </span>
-            </div>
+            <button type="button" className="pref-row" onClick={() => openSub("appearance")}>
+              <span className="pref-icon"><GeneralIcon /></span>
+              <span className="pref-title">{pages.appearance.title}</span>
+              <span className="pref-value">{summary.appearance}</span>
+              <span className="pref-caret"><ChevronIcon /></span>
+            </button>
             {isMember() && <MyWechatRow />}
             <button type="button" className="pref-row" onClick={() => openSub("local")}>
               <span className="pref-icon"><FolderIcon /></span>
-              <span className="pref-title">{PAGES().local.title}</span>
+              <span className="pref-title">{pages.local.title}</span>
               <span className="pref-value">{summary.local}</span>
               <span className="pref-caret"><ChevronIcon /></span>
             </button>
-            {/* The language sits under 外观 and is switched the same way, in the row itself. It is saved on this PC,
-                so a user of 用户管理 does not get to change it; their browser decides. */}
-            {!isMember() && (
-            <div className="pref-row is-static">
-              <span className="pref-icon"><SlidersIcon /></span>
-              <span className="pref-title">{languageLabel}</span>
-              <span className="pref-segment" role="radiogroup" aria-label={languageLabel}>
-                {languageButtons("is-on")}
-              </span>
-            </div>
-            )}
-            {/* AI tools and remote access sit under the language row on a phone. Which tools are shown is this PC's
-                own choice too, so it is not offered to a user of 用户管理 either. */}
             {!isMember() && (
             <button type="button" className="pref-row" onClick={() => openSub("tools")}>
               <span className="pref-icon"><ComputerIcon /></span>
@@ -586,16 +569,9 @@ export function SettingsDialog({
             {!isMember() && (
               <button type="button" className="pref-row" onClick={() => openSub("remote")}>
                 <span className="pref-icon"><GlobeIcon /></span>
-                <span className="pref-title">{PAGES().remote.title}</span>
+                <span className="pref-title">{pages.remote.title}</span>
                 <span className="pref-value">{summary.remote}</span>
                 <span className="pref-caret"><ChevronIcon /></span>
-              </button>
-            )}
-            {!isMember() && (
-              <button type="button" className="pref-row" disabled={restoring} onClick={restoreDefaults}>
-                <span className="pref-icon"><RefreshIcon /></span>
-                <span className="pref-title">{tr("恢复默认", "Restore defaults")}</span>
-                <span className="pref-value">{restoring ? tr("正在恢复", "Restoring") : ""}</span>
               </button>
             )}
           </div>
@@ -632,7 +608,7 @@ export function SettingsDialog({
           {((WORKFLOWS_SHOWN && !isMember()) || onAdmin) && (
             <div className="pref-group">
               {(isMember() || !WORKFLOWS_SHOWN ? [] : ["models"] as MenuPage[]).map((key) => {
-                const { title, Icon } = PAGES()[key];
+                const { title, Icon } = pages[key];
                 return (
                   <button key={key} type="button" className="pref-row" onClick={() => openSub(key)}>
                     <span className="pref-icon">
@@ -683,7 +659,7 @@ export function SettingsDialog({
       ) : activeSection === "market" ? (
         market
       ) : (
-        appearance
+        generalSettings
       )}
     </div>
   );

@@ -3,10 +3,12 @@ import type { IncomingMessage } from "node:http";
 import type { Catalog } from "../catalog/readCatalog";
 import type { UserRecord, UserStore } from "../users/userStore";
 import type { LocalProject, LocalSettings } from "../shared/local";
+import { usesCopy } from "../shared/local";
 import type { ToolId } from "../shared/types";
 import { AgentBroker } from "./agent";
 import { LocalBridge } from "./bridge";
 import { LocalError, LocalStore } from "./store";
+import { deviceId, SyncDevices } from "./syncDevices";
 
 export interface Scope { owner: string; root: string }
 export interface Binding extends Scope { project: LocalProject }
@@ -15,14 +17,15 @@ export function localOwner(account: UserRecord | null): string {
   return account ? `user-${account.slug}-${account.generation ?? account.createdAt}` : "host";
 }
 
-const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|file|pair|revoke|command|stop|preview))?$/;
+const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror))?$/;
 const supported: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 const compatible = (tool: ToolId, project: LocalProject) =>
-  project.mode !== "ondemand" || tool === "claude" || tool === "codex";
+  usesCopy(project.mode) || tool === "claude" || tool === "codex";
 
 /** The client can identify a workspace, but never supply its account or storage root. */
 export class LocalWorkspaces {
   readonly store: LocalStore;
+  private readonly devices: SyncDevices;
   readonly agents: AgentBroker;
   readonly bridge: LocalBridge;
   private readonly hostRoot: string;
@@ -30,13 +33,14 @@ export class LocalWorkspaces {
 
   constructor(dataDir: string, private readonly users: UserStore, private readonly activeWorkspaces = (): string[] => []) {
     this.store = new LocalStore(dataDir);
+    this.devices = new SyncDevices(this.store);
     this.agents = new AgentBroker(dataDir);
     this.bridge = new LocalBridge(this.agents, (binding) => {
       const scope = this.current(binding.owner);
       if (scope.root !== binding.root) throw new LocalError("forbidden", 403);
       this.project(scope, binding.project.id);
       return this.store.view(scope.owner, scope.root).settings.exclude;
-    });
+    }, this.store);
     this.hostRoot = path.join(dataDir, "local-workspaces");
     this.cleanupTimer = setInterval(() => this.cleanup(), 5 * 60_000);
     this.cleanupTimer.unref();
@@ -59,6 +63,7 @@ export class LocalWorkspaces {
   }
 
   revokeOwner(owner: string) {
+    this.devices.clear(owner);
     this.bridge.revoke(owner);
     this.agents.revokeOwner(owner);
   }
@@ -147,6 +152,7 @@ export class LocalWorkspaces {
   async route(request: IncomingMessage, url: URL, scope: Scope, read: (limit: number) => Promise<unknown>) {
     const { owner, root } = scope;
     const method = request.method;
+    const browserId = deviceId(owner, request.headers["x-local-device"]);
     const route = projectRoute.exec(url.pathname);
     const agent = request.headers.authorization ? this.agents.authenticate(request) : undefined;
     if (request.headers.authorization) {
@@ -162,23 +168,48 @@ export class LocalWorkspaces {
         const next = this.store.settings(owner, root, await read(32_768) as Partial<LocalSettings>);
         if (!next.settings.enabled) this.revokeOwner(owner);
       }
-      if (method === "GET" || method === "PUT") return this.view(scope);
+      if (method === "GET" || method === "PUT") return this.devices.describe(this.view(scope));
+    }
+    if (url.pathname === "/api/local/devices" && method === "POST") {
+      const body = await read(128 * 1024);
+      const view = this.view(scope);
+      if (view.settings.enabled) this.devices.report(scope, view, browserId, body);
+      return { ...this.devices.describe(this.view(scope)), thisDevice: browserId };
     }
     if (url.pathname === "/api/local/projects" && method === "POST") {
-      return this.store.create(owner, root, (await read(2048) as { name: string })?.name);
+      const body = await read(2048) as { name: string; mode?: string };
+      // A different open device can change the default mode while this form is still visible.
+      if (body?.mode !== undefined && body.mode !== this.store.view(owner, root).settings.mode) throw new LocalError("local_mode_changed", 409);
+      return this.store.create(owner, root, body?.name);
     }
     if (url.pathname === "/api/local/agents" && method === "GET") return this.agents.list(owner);
     if (!route) throw new LocalError("not_found", 404);
     const [, id, action] = route;
     if (!action && method === "DELETE") {
       this.store.remove(owner, root, id);
+      this.devices.clear(owner, id);
       this.bridge.revoke(owner, id);
       this.agents.revoke(owner, id);
       return { ok: true };
     }
     const checkWriter = () => {
       if (!agent && this.agents.list(owner).some((d) => d.id === id)) throw new LocalError("agent_bound", 409);
+      const project = this.store.view(owner, root).projects.find((p) => p.id === id);
+      if (project?.mode === "remote" && (!agent || !project.mirror || request.headers["x-local-mirror"] !== project.mirror)) {
+        throw new LocalError("local_remote", 403);
+      }
+      if (!agent && project?.syncDevice !== undefined && project.syncDevice !== browserId) throw new LocalError("sync_device", 409);
     };
+    if (method === "POST" && ["device", "unlink", "sync", "begin", "finish"].includes(action)) {
+      const body = await read(1024) as { device?: string | null; requested?: boolean };
+      const view = this.view(scope);
+      const project = view.projects.find((p) => p.id === id);
+      if (!project) throw new LocalError("local_project_missing", 404);
+      if (!view.settings.enabled || !usesCopy(project.mode)) throw new LocalError("local_disabled", 403);
+      if (view.agentProjects.includes(id)) throw new LocalError("agent_bound", 409);
+      this.devices.action(scope, project, browserId, action, body?.device, body?.requested);
+      return { ok: true };
+    }
     if (action === "manifest" || action === "file") checkWriter();
     if (action === "manifest" && method === "GET") return this.store.manifest(owner, root, id);
     if (action === "file") {
@@ -190,16 +221,32 @@ export class LocalWorkspaces {
       }
     }
     const project = this.project(scope, id);
-    if (!action && method === "GET" && agent) return { exclude: this.store.view(owner, root).settings.exclude };
+    if (!action && method === "GET" && agent) return {
+      exclude: this.store.view(owner, root).settings.exclude,
+      ...(request.headers["x-local-client"] === "mirror" && { mirror: project.mirror }),
+    };
     if (method !== "POST" || project.mode === "ondemand") throw new LocalError("local_invalid", 400);
+    if (action === "mirror") {
+      const body = await read(1024) as { enabled: boolean };
+      const result = this.store.setMirror(owner, root, id, body?.enabled);
+      this.agents.refreshSync(owner, id);
+      return result;
+    }
     if (action === "pair") {
       if (this.agents.list(owner).some((device) => device.id === id)) throw new LocalError("agent_bound", 409);
-      return this.agents.pair(owner, id, project.name);
+      return this.agents.pair(owner, id, project.name, project.mode === "remote");
     }
     if (action === "revoke") this.agents.revoke(owner, id);
-    else if (action === "command") this.agents.command(owner, id, (await read(16_384) as { command: string })?.command);
+    else if (action === "command") {
+      const body = await read(16_384) as { command: string; shell?: string };
+      this.agents.command(owner, id, body?.command, body?.shell);
+    }
     else if (action === "stop") this.agents.stop(owner, id);
     else if (action === "preview") this.agents.preview(owner, id, (await read(1024) as { port: number })?.port);
+    else if (action === "screenshot" && project.mode === "remote") {
+      const data = await this.agents.screenshot(owner, id, (await read(1024) as { port: number })?.port);
+      return { data };
+    }
     else throw new LocalError("not_found", 404);
     return { ok: true };
   }

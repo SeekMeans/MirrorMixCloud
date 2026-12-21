@@ -9,10 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { AgentBroker, agentDownload } from "../src/local/agent";
 import { LocalStore } from "../src/local/store";
+import { LocalBridge } from "../src/local/bridge";
+import { LocalWorkspaces } from "../src/local/workspaces";
+import { createUserStore } from "../src/users/userStore";
 
 let dir: string, origin: string, root: string;
 let broker: AgentBroker, server: Server, store: LocalStore;
 let permitted: boolean;
+let local: LocalWorkspaces;
 const owner = "alice:1";
 const auth = (token: string) => ({ headers: { authorization: "Bearer " + token } }) as IncomingMessage;
 const message = async (ws: WebSocket) => JSON.parse((await once(ws, "message"))[0].toString());
@@ -20,25 +24,22 @@ const message = async (ws: WebSocket) => JSON.parse((await once(ws, "message"))[
 beforeEach(async () => {
   dir = mkdtempSync(path.join(tmpdir(), "mirror-agent-"));
   root = path.join(dir, "cloud");
-  broker = new AgentBroker(dir);
-  store = new LocalStore(dir);
+  local = new LocalWorkspaces(dir, createUserStore(path.join(dir, "users.json")));
+  broker = local.agents;
+  store = local.store;
   store.settings(owner, root, { enabled: true, exclude: ["*.log"] });
   server = createServer(async (request, response) => {
+    if (request.url === "/") return response.writeHead(200, { "content-type": "text/html" }).end("<h1>MMC test page</h1>");
     const scope = broker.authenticate(request);
     if (!scope || scope.owner !== owner) return response.writeHead(401).end();
-    const args = [owner, root, scope.id] as const;
     const url = new URL(request.url!, origin);
-    const base = "/api/local/projects/" + scope.id;
-    const send = (data: unknown) => response.writeHead(200).end(JSON.stringify(data));
     try {
-      if (url.pathname === base) return send({ exclude: ["*.log"] });
-      if (url.pathname === base + "/manifest") return send(await store.manifest(...args));
-      if (url.pathname !== base + "/file") throw new Error("unknown");
-      if (request.method === "GET") return send(await store.read(...args, url.searchParams.get("path")!));
-      let body = "";
-      for await (const chunk of request) body += chunk;
-      const { path, base: previous, data } = JSON.parse(body);
-      send(await store.write(...args, path, previous, data));
+      const result = await local.route(request, url, { owner, root }, async () => {
+        let body = "";
+        for await (const chunk of request) body += chunk;
+        return JSON.parse(body);
+      });
+      response.writeHead(200).end(JSON.stringify(result));
     } catch (e) {
       response.writeHead((e as any).status ?? 500).end(JSON.stringify({ error: (e as Error).message }));
     }
@@ -51,7 +52,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  broker.close();
+  if (broker !== local.agents) broker.close();
+  local.close();
   server.closeAllConnections();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
@@ -139,8 +141,7 @@ describe("Windows agent", () => {
     await denied("Bearer " + token);
   });
 
-  it.runIf(process.platform === "win32")("compiles the download and syncs a native client over loopback", async () => {
-    expect((await agentDownload()).subarray(0, 2).toString()).toBe("MZ");
+  function compileFixture() {
     const compiler = path.join(process.env.SystemRoot!, "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe");
     const exe = path.join(dir, "fixture.exe");
     execFileSync(compiler, [
@@ -148,6 +149,128 @@ describe("Windows agent", () => {
       "/reference:System.Web.Extensions.dll,System.Net.Http.dll,System.Security.dll",
       path.resolve("src/local/Agent.cs"), path.resolve("src/local/Sync.cs"), path.resolve("tests/fixtures/AgentFixture.cs"),
     ], { windowsHide: true });
+    return exe;
+  }
+
+  it("requires a remote-capable Agent and drops pending requests on disconnect", async () => {
+    const first = connect("Pair " + broker.pair(owner, "x", "Remote", true).code);
+    expect(await message(first)).toMatchObject({ mode: "remote" });
+    first.send(JSON.stringify({ type: "ready", folder: "C:\\demo" }));
+    await once(first, "close");
+    expect(broker.list(owner)).toEqual([]);
+    const ws = connect("Pair " + broker.pair(owner, "x", "Remote", true).code);
+    await message(ws);
+    ws.send(JSON.stringify({ type: "ready", mode: "remote", folder: "C:\\demo" }));
+    await message(ws);
+    await expect(broker.request("bob", "x", { op: "list" })).rejects.toThrow("agent_offline");
+    const result = expect(broker.request(owner, "x", { op: "list" })).rejects.toThrow("agent_offline");
+    expect(await message(ws)).toMatchObject({ op: "list", type: "remote" });
+    broker.revoke(owner, "x");
+    await result;
+  });
+
+  it.runIf(process.platform === "win32")("runs native remote tools and syncs both ways only after mirror approval", async () => {
+    const exe = compileFixture();
+    store.settings(owner, root, { mode: "remote" });
+    const project = store.create(owner, root, "Remote");
+    const client = path.join(dir, "client");
+    mkdirSync(client);
+    writeFileSync(path.join(client, "example.txt"), "from-PC");
+    writeFileSync(path.join(client, ".env"), "hidden");
+    writeFileSync(path.join(client, "private.log"), "excluded");
+    const bridge = new LocalBridge(broker, () => ["*.log"], store);
+    const launch = bridge.launch({ owner, root, project }, "codex", 1234);
+    expect(launch.args).toContain("features.shell_tool=false");
+    const bearer = "Bearer " + launch.env.MIRRORMIX_LOCAL_TOKEN;
+    const tool = async (name: string, args = {}) => {
+      const reply = await bridge.rpc(bearer, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
+      const [item] = reply.result.content;
+      if (reply.result.isError) throw new Error(item.text);
+      return item.type === "image" ? item.data : JSON.parse(item.text);
+    };
+    const { code } = broker.pair(owner, project.id, project.name, true);
+    const child = spawn(exe, [origin, client, dir, code], { windowsHide: true });
+    const done = once(child, "close");
+    let log = "";
+    child.stdout.on("data", (data) => { log += data; });
+    child.stderr.on("data", (data) => { log += data; });
+    try {
+      await vi.waitFor(() => expect(broker.list(owner)[0]?.online).toBe(true), { timeout: 5000 });
+      await expect(store.manifest(owner, root, project.id)).rejects.toThrow("local_remote");
+      const files = await tool("list_files");
+      expect(Object.keys(files)).toEqual(["example.txt"]);
+      await expect(tool("read_file", { path: ".env" })).rejects.toThrow("local_bad_path");
+      await expect(tool("read_file", { path: "../other" })).rejects.toThrow("local_bad_path");
+      expect(await tool("read_file", { path: "example.txt" })).toEqual({ text: "from-PC", hash: files["example.txt"] });
+      const args = { path: "example.txt", base: files["example.txt"], text: "remote-output" };
+      await tool("write_file", args);
+      await expect(tool("write_file", args)).rejects.toThrow("local_conflict");
+      await tool("local_command", { command: "type example.txt" });
+      await vi.waitFor(() => expect(broker.list(owner)[0]).toMatchObject({ exitCode: 0, output: "remote-output" }), { timeout: 4000 });
+      expect(broker.list(owner)[0].computer).toBeTruthy();
+      await tool("local_powershell", { command: 'Get-Content "example.txt"' });
+      await vi.waitFor(() => expect(broker.list(owner)[0]).toMatchObject({ exitCode: 0, output: expect.stringContaining("remote-output") }), { timeout: 5000 });
+      const big = { path: "sub/big.txt", base: null, text: "中".repeat(60000) };
+      const next = await tool("write_file", big);
+      expect((await tool("read_file", { path: big.path })).text).toBe(big.text);
+      await tool("write_file", { path: big.path, base: next.hash, text: null });
+      expect(existsSync(path.join(client, big.path))).toBe(false);
+      const browser = ["ProgramFiles", "ProgramFiles(x86)"].some((key) => ["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"]
+        .some((file) => existsSync(path.join(process.env[key] ?? "", file))));
+      if (browser) {
+        const png = await tool("local_screenshot", { port: (server.address() as AddressInfo).port });
+        expect(Buffer.from(png, "base64").readUInt32BE(16)).toBe(1440);
+      }
+      expect(existsSync(path.join(project.path, "example.txt"))).toBe(false);
+      await expect(tool("host_list_files")).rejects.toThrow("local_remote");
+      const toggle = async (enabled: boolean) => {
+        const request = { method: "POST", headers: { "x-local-owner": owner } } as unknown as IncomingMessage;
+        await local.route(request, new URL("/api/local/projects/" + project.id + "/mirror", origin), { owner, root }, async () => ({ enabled }));
+      };
+      const progress = () => broker.list(owner)[0]?.sync;
+      writeFileSync(path.join(project.path, "host.txt"), "from-MMC");
+      await toggle(true);
+      await vi.waitFor(() => expect(progress()?.phase).toBe("declined"), { timeout: 6000 });
+      expect(existsSync(path.join(project.path, "example.txt"))).toBe(false);
+      expect(existsSync(path.join(client, "host.txt"))).toBe(false);
+      await toggle(false);
+      await toggle(true);
+      await vi.waitFor(() => expect(progress()).toMatchObject({ phase: "done", uploaded: 1, downloaded: 1, total: 2 }), { timeout: 6000 });
+      expect(log).toContain("Sync files both ways");
+      expect(readFileSync(path.join(client, "host.txt"), "utf8")).toBe("from-MMC");
+      expect((await tool("host_read_file", { path: "example.txt" })).text).toBe("remote-output");
+      expect(existsSync(path.join(project.path, ".env"))).toBe(false);
+      expect(existsSync(path.join(project.path, "private.log"))).toBe(false);
+      await tool("host_write_file", { path: "ai.txt", base: null, text: "AI edit" });
+      rmSync(path.join(client, "example.txt"));
+      broker.refreshSync(owner, project.id);
+      await vi.waitFor(() => expect(existsSync(path.join(client, "ai.txt"))).toBe(true), { timeout: 6000 });
+      expect(readFileSync(path.join(client, "ai.txt"), "utf8")).toBe("AI edit");
+      await vi.waitFor(() => expect(existsSync(path.join(project.path, "example.txt"))).toBe(false));
+      writeFileSync(path.join(client, "host.txt"), "new local");
+      writeFileSync(path.join(project.path, "host.txt"), "new host");
+      broker.refreshSync(owner, project.id);
+      await vi.waitFor(() => expect(progress()).toMatchObject({ phase: "conflict", conflicts: 1 }), { timeout: 6000 });
+      expect(readFileSync(path.join(client, "host.txt"), "utf8")).toBe("new local");
+      expect(readFileSync(path.join(project.path, "host.txt"), "utf8")).toBe("new host");
+      await toggle(false);
+      await expect(tool("host_list_files")).rejects.toThrow("local_remote");
+      expect((await tool("read_file", { path: "ai.txt" })).text).toBe("AI edit");
+      broker.revokeOwner(owner);
+      await expect(tool("list_files")).rejects.toThrow("agent_offline");
+      expect((await done)[0]).toBe(0);
+    } catch (error) {
+      throw new Error(String(error) + "\n" + log);
+    } finally {
+      bridge.close();
+      if (child.exitCode === null) child.kill();
+      await done;
+    }
+  }, 30000);
+
+  it.runIf(process.platform === "win32")("compiles the download and syncs a native client over loopback", async () => {
+    expect((await agentDownload()).subarray(0, 2).toString()).toBe("MZ");
+    const exe = compileFixture();
     const project = store.create(owner, root, "项目");
     const client = path.join(dir, "client");
     mkdirSync(client);

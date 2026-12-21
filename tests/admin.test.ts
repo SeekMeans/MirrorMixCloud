@@ -164,7 +164,7 @@ describe("设置", () => {
 
   it("keeps the owner's own page whole", () => {
     const page = settings("page");
-    expect(page).toContain('<span class="pref-title">语言</span>');
+    expect(page).toContain('<span class="pref-title">通用设置</span>');
     expect(page).toContain('<span class="pref-title">AI 工具</span>');
   });
 

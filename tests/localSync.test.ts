@@ -26,6 +26,16 @@ function memory(initial: Record<string, string> = {}) {
 }
 
 describe("browser workspace sync", () => {
+  it("counts only changed files and reports the direction of each transfer", async () => {
+    const local = memory({ a: "upload", same: "unchanged", ".env": "skip" });
+    const cloud = memory({ b: "download", same: "unchanged" });
+    const progress = vi.fn();
+    await reconcile(local.side, cloud.side, {}, [], undefined, progress);
+    expect(progress.mock.calls.map(([event]) => event)).toEqual([
+      { phase: "upload", total: 2, uploaded: 0, downloaded: 0 },
+      { phase: "download", total: 2, uploaded: 1, downloaded: 0 },
+    ]);
+  });
   it("merges additions both ways, skips unchanged files and propagates deletions", async () => {
     const local = memory({ a: "A", b: "", ["__proto__"]: "safe" });
     const cloud = memory({ c: "C", constructor: "name" });

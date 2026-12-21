@@ -73,6 +73,10 @@
 .local-workspaces input[type="number"] { width: 84px; margin-left: 8px; }
 .local-workspaces form { display: grid; gap: 8px; }
 .local-workspaces form > button { justify-self: start; }
+.local-workspaces .local-name {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
 .local-workspaces .local-row, .local-actions {
   display: flex;
   flex-wrap: wrap;
@@ -89,6 +93,21 @@
   min-width: 0;
 }
 .local-picker .mm-select-icon { color: var(--muted); }
+.local-transfer {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.local-transfer progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--signal);
+}
+.local-transfer strong { font-variant-numeric: tabular-nums; }
+.local-banner .local-transfer { flex: 1 1 180px; }
+.local-banner .local-transfer p { margin: 0; }
 @media (max-width: 640px) {
   .local-picker { grid-template-columns: minmax(0, 1fr); }
   .local-picker .mm-select { height: 44px; }

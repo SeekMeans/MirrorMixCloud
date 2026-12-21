@@ -85,7 +85,8 @@ export function launchSpec(
       cwd,
     };
   }
-  codexOptions = [...(bins.codexArgs ?? []), ...codexOptions];
+  // Suppress the update menu before the TUI renders it, only for MMC-launched sessions.
+  codexOptions = [...(bins.codexArgs ?? []), "-c", "check_for_update_on_startup=false", ...codexOptions];
   const args = sessionId ? [...codexOptions, "resume", sessionId] : codexOptions;
   if (initialPrompt) args.push("--", initialPrompt);
   return {

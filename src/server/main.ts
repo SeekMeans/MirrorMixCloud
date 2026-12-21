@@ -353,8 +353,9 @@ const supervisor = createSupervisor({
       }
     : {}),
   queueCodex: async (id, cwd, text) => {
-    if (localWorkspaces.forLaunch(cwd, "codex")?.project.mode === "ondemand") {
-      throw new Error("按需工作区需要保持会话终端连接。On-demand workspaces require a connected CLI.");
+    const mode = localWorkspaces.forLaunch(cwd, "codex")?.project.mode;
+    if (mode === "ondemand" || mode === "remote") {
+      throw new Error("此工作区需要保持会话终端连接。This workspace requires a connected CLI.");
     }
     await queueCodexMessage(bins, id, cwd, text, codexGuard(cwd));
   },

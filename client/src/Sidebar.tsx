@@ -915,7 +915,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                     value: group.path,
                     label: groupName(group),
                     hint: group.localId
-                      ? group.localMode === "ondemand"
+                      ? group.localMode === "remote" ? tr("远程计算", "Remote compute") : group.localMode === "ondemand"
                         ? tr("按需访问", "On demand")
                         : group.localMode === "temporary"
                           ? tr("临时副本", "Temporary copy")

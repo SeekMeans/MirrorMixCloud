@@ -3,7 +3,10 @@ import { ALL_TOOLS, api, type Catalog, type ScheduleJob, type ToolId, type ToolP
 import { CmdBox } from "./CmdBox";
 import { isMember } from "./role";
 import type { LocalProject } from "../../src/shared/local";
-import { LocalSyncHost, localProblemText } from "./LocalWorkspaces";
+import { usesCopy } from "../../src/shared/local";
+import { localApi } from "./localSync";
+import { LocalSyncHost, computerStatus, localProblemText } from "./LocalWorkspaces";
+import { AgentSyncProgress } from "./LocalAgentPanel";
 import { useLocalState } from "./LocalSyncHost";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { OpenFolderDialog } from "./OpenFolderDialog";
@@ -685,11 +688,23 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   localModeRef.current = localProject?.localMode;
   const localState = useLocalState();
   const localId = localProject?.localId ?? "";
+  const remoteCompute = localProject?.localMode === "remote";
+  const hostFiles = !localProject?.localMode || usesCopy(localProject.localMode);
   const localAgentBound = Boolean(localId && localState.view?.agentProjects?.includes(localId));
   const localAgent = localId && localAgentBound ? localState.agents[localId] : undefined;
-  const localProgress = localId && !localAgentBound ? localState.progress[localId] : undefined;
+  const copy = localState.view?.projects.find((project) => project.id === localId);
+  const remoteComputer = !localAgentBound && copy?.syncDevice && copy.syncDevice !== localState.view?.thisDevice
+    ? copy.devices?.find((item) => item.id === copy.syncDevice) : undefined;
+  const paused = !localAgentBound && copy?.syncDevice === null;
+  const localProgress = localId && !localAgentBound && !remoteComputer && !paused ? localState.progress[localId] : undefined;
   const localBadge = useMemo(() => {
     if (!localProject) return null;
+    if (localProject.localMode === "remote") {
+      if (!localAgentBound) return { tone: "is-warn", label: tr("远程计算 · 待配对", "Remote · Pair Agent") };
+      if (!localAgent?.online || localState.offline) return { tone: "is-warn", label: tr("远程计算 · 离线", "Remote · Offline") };
+      if (localAgent.running) return { tone: "is-live", label: tr("远程计算 · 执行中", "Remote · Running") };
+      return { tone: "is-ok", label: tr("远程计算 · 在线", "Remote · Online") };
+    }
     if (localProject.localMode === "ondemand") {
       if (localProgress?.phase === "connected") return { tone: "is-ok", label: tr("按需 · 已连接", "On demand · Connected") };
       if (localProgress?.phase === "permission") return { tone: "is-warn", label: tr("按需 · 需授权", "On demand · Authorize") };
@@ -705,6 +720,13 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       if (localAgent && !localAgent.online) return { tone: "is-warn", label: tr("本机 · 离线", "PC · Offline") };
       return { tone: "is-muted", label: tr("本机客户端", "PC Agent") };
     }
+    if (paused) return { tone: "is-muted", label: tr("同步已暂停", "Sync paused") };
+    if (remoteComputer) {
+      const phase = remoteComputer.phase;
+      if (phase === "syncing" || phase === "pending") return { tone: "is-live", label: tr("远程 · 同步中", "Remote · Syncing") };
+      if (phase === "ready") return { tone: "is-ok", label: tr("远程 · 在线", "Remote · Online") };
+      return { tone: "is-warn", label: phase === "offline" ? tr("远程 · 离线", "Remote · Offline") : tr("远程 · 需处理", "Remote · Check sync") };
+    }
     const conflicts = localProgress?.conflicts?.length ?? 0;
     if (localProgress?.phase === "syncing") return { tone: "is-live", label: tr("本地 · 同步中", "Local · Syncing") };
     if (conflicts > 0) return { tone: "is-warn", label: tr(`本地 · ${conflicts} 个冲突`, `Local · ${conflicts} conflicts`) };
@@ -713,7 +735,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     if (localProgress?.phase === "ready" && !localProgress.last) return { tone: "is-warn", label: tr("本地 · 待同步", "Local · Not synced") };
     if (localProgress?.phase === "ready" && localProgress.last) return { tone: "is-ok", label: tr("本地 · 已同步", "Local · Synced") };
     return { tone: "is-muted", label: tr("本地副本", "Local copy") };
-  }, [localProject, localProgress, localAgentBound, localAgent, localState.offline]);
+  }, [localProject, localProgress, localAgentBound, localAgent, localState.offline, remoteComputer, paused]);
 
   const openLocalSettings = useCallback(() => {
     setSettingsStart("local");
@@ -723,7 +745,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
 
   const startLocalProject = useCallback(
     (project: LocalProject) => {
-      const candidates: ToolId[] = project.mode === "ondemand" ? ["claude", "codex"] : shownTools;
+      const candidates: ToolId[] = usesCopy(project.mode) ? shownTools : ["claude", "codex"];
       const creatable = (candidate: ToolId) =>
         candidates.includes(candidate) &&
         !offlineTools.includes(candidate) &&
@@ -731,8 +753,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       const chosen = creatable(toolRef.current) ? toolRef.current : candidates.find(creatable);
       if (!chosen) {
         setNotice(
-          project.mode === "ondemand"
-            ? tr("按需访问项目需要可用的 Claude Code 或 Codex 命令行。", "On-demand projects require an available Claude Code or Codex CLI.")
+          !usesCopy(project.mode)
+            ? tr("此项目需要可用的 Claude Code 或 Codex 命令行。", "This project requires an available Claude Code or Codex CLI.")
             : tr("当前没有可新建会话的 AI 工具，请先在设置中启用。", "No AI tool available to create a conversation. Enable one in Settings first."),
         );
         return;
@@ -784,6 +806,10 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     const onOpen = (event: Event) => {
       const detail = (event as CustomEvent<OpenFileRequest>).detail;
       if (!detail?.path) return;
+      if (localModeRef.current === "remote") {
+        setNotice(tr("项目文件位于配对电脑，请在该电脑上打开。", "Open this file on the paired computer."));
+        return;
+      }
       if (localModeRef.current === "ondemand") {
         setNotice(tr("按需访问项目的代码在你的浏览器本地目录中，请在本机编辑器打开查看。", "On-demand project files stay on your local computer. Open them in your local editor."));
         return;
@@ -802,6 +828,15 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     const onRun = (event: Event) => {
       const detail = (event as CustomEvent<RunRequest>).detail;
       if (!detail?.command) return;
+      if (localModeRef.current === "remote") {
+        if (!localState.view || !localAgent?.online) {
+          setNotice(tr("请先连接远程计算客户端。", "Connect the remote compute Agent first."));
+          return;
+        }
+        void localApi(localState.view.owner, "/projects/" + localId + "/command", "POST", { command: detail.command })
+          .then(openLocalSettings, () => setNotice(tr("命令未送达，请检查客户端连接和运行状态。", "Command not sent. Check Agent availability and running commands.")));
+        return;
+      }
       if (localModeRef.current === "ondemand") {
         setNotice(tr("按需访问项目不包含服务端命令终端，请在本机运行命令。", "On-demand projects do not provide a server shell. Run the command on your computer."));
         return;
@@ -812,7 +847,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     };
     window.addEventListener(RUN_COMMAND, onRun);
     return () => window.removeEventListener(RUN_COMMAND, onRun);
-  }, []);
+  }, [localId, localState.view, localAgent?.online, openLocalSettings]);
   // A request belongs to the session it was clicked in.
   useEffect(() => setRunRequest(null), [sessionKey]);
 
@@ -1196,6 +1231,12 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                   }
                   return null;
                 }
+                if (remoteCompute && !localAgent?.online) {
+                  return <div className="banner is-warning local-banner" role="status">
+                    <span>{tr("请连接远程计算客户端，文件和命令由配对电脑处理。", "Connect the Windows Agent to access files and run commands on the paired PC.")}</span>
+                    <button type="button" className="quiet-button" onClick={openLocalSettings}>{tr("管理客户端", "Manage Agent")}</button>
+                  </div>;
+                }
                 if (localAgentBound) {
                   if (localAgent && !localAgent.online) {
                     return (
@@ -1228,6 +1269,12 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                     );
                   }
                   return null;
+                }
+                if (remoteComputer && remoteComputer.phase !== "ready") {
+                  return <div className="banner local-banner" role="status">
+                    <span>{remoteComputer.name} · {computerStatus(remoteComputer)}</span>
+                    <button type="button" className="quiet-button" onClick={openLocalSettings}>{tr("同步设置", "Sync settings")}</button>
+                  </div>;
                 }
                 if (conflicts > 0) {
                   return (
@@ -1288,7 +1335,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                 />
               )}
 
-              {localProject?.localMode !== "ondemand" && <ActionDock
+              {hostFiles && <ActionDock
                 tool={target.tool}
                 id={target.id}
                 workspacePath={workspacePath}
@@ -1299,11 +1346,18 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                 mobile={mobile}
               />}
 
-              {filesOpen && target && workspacePath && localProject?.localMode !== "ondemand" && (
+              {remoteCompute && copy?.mirror && <div className="banner local-banner">
+                <AgentSyncProgress device={localAgent} mirror={copy.mirror} />
+                <button type="button" className="quiet-button" onClick={() => {
+                  setFileRequest(null);
+                  setFilesOpen((open) => !open);
+                }}>{tr("主机文件", "Host files")}</button>
+              </div>}
+              {filesOpen && target && workspacePath && (hostFiles || copy?.mirror) && (
                 <FileBrowser tool={target.tool} id={target.id} cwd={workspacePath} mobile={mobile} reveal={fileRequest} onClose={() => setFilesOpen(false)} />
               )}
 
-              {cmdOpen && target && workspacePath && localProject?.localMode !== "ondemand" && (
+              {cmdOpen && target && workspacePath && (hostFiles || (remoteCompute && cmdMode === "terminal")) && (
                 <CmdBox
                   tool={target.tool}
                   id={target.id}

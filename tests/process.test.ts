@@ -93,9 +93,11 @@ describe("launchSpec", () => {
   it("launches native Codex directly, including resume and config overrides", () => {
     const native = { ...bins, codexExe: "C:\\Codex\\codex.exe" };
     expect(launchSpec("codex", "C:\\work", native, "thread", ["-c", 'service_tier="fast"'])).toEqual({
-      file: native.codexExe, args: ["-c", 'service_tier="fast"', "resume", "thread"], cwd: "C:\\work",
+      file: native.codexExe, args: ["-c", "check_for_update_on_startup=false", "-c", 'service_tier="fast"', "resume", "thread"], cwd: "C:\\work",
     });
-    expect(launchSpec("codex", "C:\\work", native)).toEqual({ file: native.codexExe, args: [], cwd: "C:\\work" });
+    expect(launchSpec("codex", "C:\\work", native)).toEqual({
+      file: native.codexExe, args: ["-c", "check_for_update_on_startup=false"], cwd: "C:\\work",
+    });
   });
   it("resumes an existing session and starts a new one without an id", () => {
     expect(launchSpec("claude", "D:\\AutoWork", bins, "sess-1")).toEqual({
@@ -110,11 +112,13 @@ describe("launchSpec", () => {
     });
     expect(launchSpec("codex", "E:\\WM\\efp", bins)).toEqual({
       file: bins.nodeExe,
-      args: [bins.codexJs],
+      args: [bins.codexJs, "-c", "check_for_update_on_startup=false"],
       cwd: "E:\\WM\\efp",
     });
     expect(launchSpec("codex", "E:\\WM\\efp", bins, "codex-1").args).toEqual([
       bins.codexJs,
+      "-c",
+      "check_for_update_on_startup=false",
       "resume",
       "codex-1",
     ]);
@@ -195,7 +199,7 @@ describe("resolveBins", () => {
     const resolved = resolveBins((name) => name === "codex" ? [native, script] : [], "node.exe", () => "--no-daemon");
     const cwd = "C:\\work";
     const args = ["queue", "--thread", "thread", "--message=-这条消息\n第二行", "--resume", "-C", cwd, "-c", 'approval_policy="never"'];
-    expect(launchSpec("codex", cwd, resolved)).toMatchObject({ file: native, args: ["--no-daemon"] });
+    expect(launchSpec("codex", cwd, resolved)).toMatchObject({ file: native, args: ["--no-daemon", "-c", "check_for_update_on_startup=false"] });
     expect(codexQueueSpec(resolved, "thread", cwd, "-这条消息\n第二行", ["-c", 'approval_policy="never"'])).toEqual({
       file: "node.exe", args: [script, ...args],
     });
@@ -211,8 +215,10 @@ describe("resolveBins", () => {
   it("preselects standalone mode only when a native CLI advertises it", () => {
     const where = (name: string) => name === "claude" ? "C:\\claude.exe" : "C:\\codex.exe";
     const resolved = resolveBins(where, "node.exe", () => "Options: --no-daemon");
-    expect(launchSpec("codex", "C:\\work", resolved).args).toEqual(["--no-daemon"]);
-    expect(launchSpec("codex", "C:\\work", resolved, "thread", ["-c", 'service_tier="fast"']).args).toEqual(["--no-daemon", "-c", 'service_tier="fast"', "resume", "thread"]);
+    expect(launchSpec("codex", "C:\\work", resolved).args).toEqual(["--no-daemon", "-c", "check_for_update_on_startup=false"]);
+    expect(launchSpec("codex", "C:\\work", resolved, "thread", ["-c", 'service_tier="fast"']).args).toEqual([
+      "--no-daemon", "-c", "check_for_update_on_startup=false", "-c", 'service_tier="fast"', "resume", "thread",
+    ]);
     expect(resolveBins(where, "node.exe", () => "older CLI help").codexArgs).toBeUndefined();
   });
   it("recognizes the executable shipped by the desktop app", () => {

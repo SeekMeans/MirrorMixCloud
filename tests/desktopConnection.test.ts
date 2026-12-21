@@ -144,7 +144,7 @@ describe("original transports", () => {
     try {
       expect(supervisor.capabilities().create).toMatchObject({ codex: true, claude: true });
       expect(supervisor.open("codex", "codex-thread")).toMatchObject({ attached: "process", sendEnabled: true });
-      expect(spawn.mock.calls[0][0]).toMatchObject({ file: "node.exe", args: ["codex.js", "resume", "codex-thread"] });
+      expect(spawn.mock.calls[0][0]).toMatchObject({ file: "node.exe", args: ["codex.js", "-c", "check_for_update_on_startup=false", "resume", "codex-thread"] });
       expect(supervisor.open("claude", "claude-thread")).toMatchObject({ attached: "claude", sendEnabled: true });
       await supervisor.send("claude", "claude-thread", "existing inbox");
       expect(injectClaude).toHaveBeenCalledWith(inbox, "existing inbox");
@@ -204,7 +204,7 @@ describe("original transports", () => {
       const stop = supervisor.subscribe("codex", "codex-thread", (view) => frames.push(view));
       await supervisor.send("codex", "codex-thread", "app is closed");
       stop();
-      expect(spawn.mock.calls[0][0]).toMatchObject({ file: "node.exe", args: ["codex.js", "resume", "codex-thread"] });
+      expect(spawn.mock.calls[0][0]).toMatchObject({ file: "node.exe", args: ["codex.js", "-c", "check_for_update_on_startup=false", "resume", "codex-thread"] });
       expect(writes).toEqual(["\u001b[200~app is closed\u001b[201~", "\r"]);
       expect(supervisor.getSession("codex", "codex-thread")).toMatchObject({ takenOver: true });
       const firstEcho = frames.findIndex((frame) => frame.messages.some((message) => message.role === "user" && message.text === "app is closed"));

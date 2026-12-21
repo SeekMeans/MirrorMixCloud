@@ -1,9 +1,13 @@
 export interface LocalSettings {
   enabled: boolean;
-  mode: "persistent" | "temporary" | "ondemand";
+  mode: "persistent" | "temporary" | "ondemand" | "remote";
   auto: boolean;
   exclude: string[];
   hours: number;
+}
+
+export function usesCopy(mode: LocalSettings["mode"]) {
+  return mode === "persistent" || mode === "temporary";
 }
 
 export interface LocalProject {
@@ -11,6 +15,25 @@ export interface LocalProject {
   name: string;
   path: string;
   mode: LocalSettings["mode"];
+  devices?: SyncDevice[];
+  syncDevice?: string | null;
+  /** A fresh generation requires approval on the paired PC. Null keeps a paused copy. */
+  mirror?: string | null;
+}
+
+export interface FileTransfer {
+  phase: "upload" | "download";
+  total: number;
+  uploaded: number;
+  downloaded: number;
+}
+
+export interface SyncDevice {
+  id: string;
+  name: string;
+  phase?: "offline" | "permission" | "ready" | "pending" | "syncing" | "error" | "conflict";
+  last?: number;
+  transfer?: FileTransfer;
 }
 
 export interface LocalView {
@@ -18,6 +41,7 @@ export interface LocalView {
   settings: LocalSettings;
   projects: LocalProject[];
   agentProjects?: string[];
+  thisDevice?: string;
 }
 
 export const MAX_FILE_BYTES = 8 * 1024 * 1024;

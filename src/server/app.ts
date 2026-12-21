@@ -305,7 +305,7 @@ export function createApp(
       ? users.view().users.map(({ slug, name }) => ({ slug, name, inside: (target: string) => users.inside(slug, target) }))
       : [];
   /** The folder a session's command lines start in, checked to still exist. */
-  const sessionFolder = (tool: ToolId, id: string) => {
+  const sessionFolder = (tool: ToolId, id: string, browseMirror = false) => {
     let cwd = "";
     try {
       cwd = supervisor.getSession(tool, id).workspacePath;
@@ -313,6 +313,8 @@ export function createApp(
       throw new ApiError(404, "unknown_session");
     }
     const folder = cwd ? path.resolve(cwd) : "";
+    const project = folder ? local?.forLaunch(folder, tool)?.project : undefined;
+    if (project?.mode === "remote" && !(browseMirror && project.mirror)) throw new ApiError(409, "local_remote");
     if (!folder || !existsSync(folder) || !statSync(folder).isDirectory()) throw new ApiError(409, "missing_workspace");
     return folder;
   };
@@ -355,6 +357,7 @@ export function createApp(
   const terminalProject = (tool: ToolId, id: string, creating = false): TerminalProject => {
     const cwd = supervisor.getSession(tool, id).workspacePath;
     if (!cwd) throw new ApiError(409, "missing_workspace");
+    if (local?.forLaunch(cwd, tool)?.project.mode === "remote") throw new ApiError(409, "local_remote");
     let root = path.resolve(cwd);
     try { root = realpathSync.native(root); }
     catch { if (creating) throw new ApiError(409, "missing_workspace"); }
@@ -978,6 +981,7 @@ export function createApp(
             /* not there */
           }
           if (!isFolder) return sendJson(response, 409, { error: "missing_folder" });
+          local?.binding(path.resolve(folder), null, tool);
           return sendJson(response, 200, windowOf(await supervisor.create(tool, path.resolve(folder), { name, allowNew: true })));
         }
         const project = local?.binding(body.workspacePath, null, tool);
@@ -1014,7 +1018,7 @@ export function createApp(
         const id = url.searchParams.get("id");
         if (!tool || !id) return sendJson(response, 400, { error: "bad_request" });
         scopeSession(member, tool, id);
-        const root = sessionFolder(tool, id);
+        const root = sessionFolder(tool, id, true);
         if (url.pathname === "/api/files") {
           const listing = listFolder(root, url.searchParams.get("dir") ?? "");
           if (!listing) return sendJson(response, 404, { error: "not_found" });
@@ -1251,7 +1255,7 @@ export function createApp(
       sendJson(response, 404, { error: "not_found" });
     } catch (error) {
       if (error instanceof ApiError || error instanceof LocalError) sendJson(response, error.status, { error: error.code });
-      else if (error instanceof Error && /^agent_(offline|busy|invalid)$/.test(error.message)) sendJson(response, 409, { error: error.message });
+      else if (error instanceof Error && /^agent_(offline|busy|invalid|timeout|declined|capture)$/.test(error.message)) sendJson(response, 409, { error: error.message });
       else sendJson(response, 500, { error: "failed" });
     }
   });

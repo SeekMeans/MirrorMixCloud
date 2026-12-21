@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { LocalProject, LocalSettings, LocalView } from "../../src/shared/local";
+import type { LocalProject, LocalSettings, LocalView, SyncDevice } from "../../src/shared/local";
+import { usesCopy } from "../../src/shared/local";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { LocalAgentPanel } from "./LocalAgentPanel";
+import { AgentSyncProgress, LocalAgentPanel, TransferProgress } from "./LocalAgentPanel";
 import { Select } from "./Select";
 import { ClockIcon, ComputerIcon, FolderIcon } from "./icons";
 import { useLocalState } from "./LocalSyncHost";
-import { browserSupported, forgetBinding, getBinding, pickFolder, projectLock, setBinding } from "./localBindings";
+import { browserSupported, computerName, forgetBinding, getBinding, pickFolder, projectLock, renameComputer, setBinding } from "./localBindings";
 import { localApi, type Resolution } from "./localSync";
 import { tr, uiLocale } from "./i18n";
 import "./localWorkspaces.css";
@@ -18,6 +19,11 @@ function changed() {
 
 export function localProblemText(code?: string) {
   switch (code) {
+    case "local_mode_changed": return tr("新项目工作模式已变更，请核对后重试。", "The project mode changed. Check it and try again.");
+    case "sync_busy": return tr("同步请求正在处理，请稍后再试。", "A sync is in progress. Try again shortly.");
+    case "sync_offline": return tr("同步电脑离线，请在该电脑上打开 MirrorMixCloud。", "Open MirrorMixCloud on the offline computer.");
+    case "sync_device": return tr("同步电脑已变更，请检查项目设置。", "The sync computer changed. Check project settings.");
+    case "sync_permission": return tr("请在同步电脑上重新授权文件夹。", "Allow folder access again on the sync computer.");
     case "local_case_conflict": return tr("文件名仅大小写不同，请先统一大小写。", "Resolve filenames that differ only in case.");
     case "local_conflict": return tr("文件在同步时发生变化，请重试。", "A file changed during sync. Try again.");
     case "local_too_large": return tr("超出同步上限，请排除大文件或目录。", "Sync limit exceeded. Exclude large files or folders.");
@@ -37,7 +43,22 @@ export function localProblemText(code?: string) {
   }
 }
 
+export function computerStatus(device: SyncDevice) {
+  switch (device.phase) {
+    case "pending": return tr("等待电脑响应…", "Waiting for computer…");
+    case "syncing": return tr("同步中…", "Syncing…");
+    case "permission": return localProblemText("sync_permission");
+    case "error": return tr("同步失败，请在同步电脑上检查。", "Sync failed. Check the sync computer.");
+    case "conflict": return tr("有文件冲突，请在同步电脑上处理。", "Resolve conflicts on the sync computer.");
+    case "ready": return device.last
+      ? tr("上次同步 ", "Last sync ") + new Date(device.last).toLocaleString(uiLocale())
+      : tr("在线，等待同步", "Online, ready to sync");
+    default: return localProblemText("sync_offline");
+  }
+}
+
 export function localModeLabel(mode: LocalSettings["mode"]) {
+  if (mode === "remote") return tr("远程计算", "Remote compute");
   if (mode === "persistent") return tr("长期副本", "Persistent copy");
   if (mode === "temporary") return tr("临时副本", "Temporary copy");
   return tr("按需访问", "On demand");
@@ -53,7 +74,7 @@ async function link(view: LocalView, existing?: LocalProject) {
       throw new Error("duplicate");
     }
   }
-  const project = existing ?? await localApi<LocalProject>(view.owner, "/projects", "POST", { name: handle.name });
+  const project = existing ?? await localApi<LocalProject>(view.owner, "/projects", "POST", { name: handle.name, mode: view.settings.mode });
   try {
     await navigator.locks.request(projectLock(view.owner, project.id), { signal: AbortSignal.timeout(5000) }, async () => {
       if (await getBinding(view.owner, project.id)) throw new Error("duplicate");
@@ -88,17 +109,23 @@ function Panel({
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState<Confirmation>();
   const [agentName, setAgentName] = useState("");
+  const [deviceName, setDeviceName] = useState<string>();
+  const [filter, setFilter] = useState("");
   const [exclude, setExclude] = useState<string>();
   const [hours, setHours] = useState<string>();
   const [agentProjectId, setAgentProjectId] = useState(projectId ?? "");
   const agentPanelRef = useRef<HTMLElement | null>(null);
   const focusedRef = useRef<HTMLDivElement | null>(null);
   const supported = browserSupported();
+  const computers = new Map(projects.flatMap((p) => (p.devices ?? []).map((d) => [d.id, d.name] as const)));
+  const activeFilter = computers.size > 1 && computers.has(filter) ? filter : "";
+  const syncLabel = tr("同步电脑", "Sync computer");
   const showHours = settings.mode === "temporary" || projects.some((project) => project.mode === "temporary");
   const canAdd = exclude === undefined && (!showHours || hours === undefined);
 
   useEffect(() => {
     if (projectId) {
+      setFilter("");
       setAgentProjectId(projectId);
       focusedRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
     }
@@ -130,7 +157,8 @@ function Panel({
   );
   const enable = tr("启用本地工作区", "Enable local workspaces");
   const auto = tr("自动双向同步", "Automatic two-way sync");
-  const storage = tr("新项目存储方式", "Storage for new projects");
+  const storage = tr("新项目工作模式", "Mode for new projects");
+  const remote = settings.mode === "remote";
   const focusAgent = (id: string) => {
     setAgentProjectId(id);
     window.setTimeout(() => agentPanelRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }), 30);
@@ -161,6 +189,19 @@ function Panel({
           {toggle(enable, "enabled")}
         </div>
         {settings.enabled && <>
+          {supported && !remote && <form className="local-group local-name" onSubmit={(event) => {
+            event.preventDefault();
+            void perform(async () => {
+              renameComputer(owner, deviceName ?? "");
+              setDeviceName(undefined);
+            });
+          }}>
+            <label>{tr("本机名称", "This computer")}
+              <input value={deviceName ?? computerName(owner)} maxLength={48} required
+                onChange={(event) => setDeviceName(event.target.value)} />
+            </label>
+            <button className="quiet-button" disabled={!deviceName?.trim()}>{tr("保存", "Save")}</button>
+          </form>}
           <div className="local-group">
             <div className="local-picker">
               <span>{storage}</span>
@@ -169,6 +210,7 @@ function Panel({
                   { value: "persistent", label: localModeLabel("persistent"), icon: <FolderIcon /> },
                   { value: "temporary", label: localModeLabel("temporary"), icon: <ClockIcon /> },
                   { value: "ondemand", label: localModeLabel("ondemand"), icon: <ComputerIcon /> },
+                  { value: "remote", label: localModeLabel("remote"), hint: tr("需 Windows 客户端", "Requires Windows Agent"), icon: <ComputerIcon /> },
                 ]}
                 onChange={(mode) => save({ mode: mode as LocalSettings["mode"] })} />
             </div>
@@ -183,9 +225,9 @@ function Panel({
                 </label>
                 <button className="quiet-button" disabled={hours === undefined}>{tr("保存", "Save")}</button>
               </form>}
-            <div className="local-row">
+            {(usesCopy(settings.mode) || projects.some((p) => usesCopy(p.mode))) && <div className="local-row">
               <span>{auto}</span>{toggle(auto, "auto")}
-            </div>
+            </div>}
             <form onSubmit={(event) => {
               event.preventDefault();
               void save({ exclude: (exclude ?? "").split(/[,，\n]/).map((s) => s.trim()).filter(Boolean) });
@@ -200,29 +242,46 @@ function Panel({
           <div className="local-group">
             <div className="local-row">
               <h3>{tr("关联项目", "Linked projects")}</h3>
-              {supported && <button type="button" className="quiet-button is-primary" disabled={!canAdd}
-                onClick={() => perform(() => link(view))}>{tr("选择本地文件夹", "Choose local folder")}</button>}
+              {supported && !remote && <button type="button" className="quiet-button is-primary" disabled={!canAdd}
+                onClick={() => perform(async () => { await link(view); setFilter(""); })}>{tr("选择本地文件夹", "Choose local folder")}</button>}
             </div>
-            {!supported && <p role="status">{tr("当前浏览器无法授权文件夹，可使用下方 Windows 客户端配对同步。", "Folder access unavailable in this browser. Pair with the Windows Agent below instead.")}</p>}
+            {computers.size > 1 && <div className="local-picker">
+              <span>{tr("按电脑筛选", "Filter by computer")}</span>
+              <Select ariaLabel={tr("按电脑筛选", "Filter by computer")} value={activeFilter} onChange={setFilter}
+                options={[{ value: "", label: tr("全部电脑", "All computers") },
+                  ...Array.from(computers, ([value, label]) => ({ value, label, icon: <ComputerIcon /> }))]} />
+            </div>}
+            {!remote && !supported && !computers.size && <p role="status">{tr("在电脑上用 Chrome 或 Edge 登录同一账号，选择本地文件夹后，即可在这里选择同步电脑。", "Sign in with the same account in Chrome or Edge on a computer and link a folder to select it here.")}</p>}
             {!canAdd && <p role="status">{tr("有未保存的更改，请先保存后再添加或关联项目。", "Save your changes above before adding or linking a project.")}</p>}
-            {projects.length === 0 && (
+            {!remote && supported && projects.length === 0 && (
               <p>{tr("还没有关联项目。选择本地文件夹或为 Windows 客户端新建项目即可开始。", "No linked projects yet. Choose a local folder or create one for Windows Agent.")}</p>
             )}
-            {projects.map((project) => {
+            {projects.filter((p) => !activeFilter || p.devices?.some((d) => d.id === activeFilter)).map((project) => {
               const { id, name, mode } = project;
               const status = progress[id];
               const agent = agentProjects?.includes(id);
               const device = agent ? agents[id] : undefined;
+              const selectable = !agent && usesCopy(mode) && !!project.devices?.length;
+              const source = selectable ? project.devices?.find((d) => d.id === project.syncDevice) : undefined;
+              const here = !!source && source.id === view.thisDevice;
+              const syncing = source?.phase === "syncing" || source?.phase === "pending" || status?.phase === "syncing";
+              const localControl = mode === "ondemand" || here;
+              const transfer = here ? status?.transfer : source?.transfer;
+              const remote = source && !here;
               const phase = status?.phase;
               const conflictCount = status?.conflicts?.length ?? 0;
               const needsInitialSync = !agent && mode !== "ondemand" && phase === "ready" && !status?.last;
               const dotTone = agent
                 ? device?.online ? (device.running ? "is-live" : "is-ok") : "is-warn"
-                : phase === "syncing" ? "is-live"
+                : syncing ? "is-live"
+                : remote ? source.phase === "ready" ? "is-ok" : "is-warn"
+                : selectable && !source ? "is-muted"
                 : conflictCount > 0 || phase === "error" || phase === "permission" || needsInitialSync ? "is-warn"
                 : phase === "connected" || (phase === "ready" && status?.last) ? "is-ok"
                 : "is-muted";
-              const message = agent
+              const message = mode === "remote" && !agent
+                ? tr("等待配对 Windows 客户端", "Waiting for Windows Agent pairing")
+                : agent
                 ? device
                   ? device.online
                     ? device.running
@@ -232,6 +291,8 @@ function Panel({
                         : tr(`Windows 客户端已连接 · ${device.folder}`, `Windows Agent online · ${device.folder}`)
                     : tr(`Windows 客户端离线 · ${device.folder}`, `Windows Agent offline · ${device.folder}`)
                   : tr("由 Windows 客户端管理", "Managed by Windows client")
+                : selectable && !source ? tr("已暂停同步", "Sync paused")
+                : source && (remote || source.phase === "pending") ? computerStatus(source)
                 : !supported || phase === "unbound" ? tr("此浏览器尚未关联", "Unlinked in this browser")
                 : phase === "permission" ? tr("需要读写权限", "Read and write access needed")
                 : phase === "other" ? tr("其他标签页正在处理", "In use in another tab")
@@ -251,14 +312,40 @@ function Panel({
                   </span>
                   <span>{localModeLabel(mode)}</span>
                 </div>
-                <p role="status">{message}</p>
+                {selectable && <div className="local-picker">
+                  <span>{syncLabel}</span>
+                  <Select ariaLabel={name + " · " + syncLabel} value={project.syncDevice ?? ""}
+                    disabled={busy || offline || syncing}
+                    options={[...project.devices!.map((d) => ({
+                      value: d.id, icon: <ComputerIcon />,
+                      label: d.name + (d.id === view.thisDevice ? tr("（本机）", " (this PC)") : ""),
+                      hint: d.phase === "offline" ? tr("离线", "Offline") : tr("在线", "Online"),
+                    })), { value: "", label: tr("暂停同步", "Pause sync") }]}
+                    onChange={(value) => perform(() => localApi(owner, "/projects/" + id + "/device", "POST", { device: value || null }))} />
+                </div>}
+                {selectable && syncing && source?.phase !== "pending"
+                  ? <TransferProgress state={{ phase: "scanning", total: 0, downloaded: 0, uploaded: 0, updated: 0, conflicts: 0, ...transfer }} />
+                  : <p role="status">{device?.computer && device.computer + " · "}{message}</p>}
+                {mode === "remote" && <>
+                  <div className="local-row">
+                    <span>{tr("与 MMC 主机双向同步", "Two-way sync with MMC")}</span>
+                    <button type="button" className="switch" role="switch" aria-checked={!!project.mirror}
+                      aria-label={name + " · " + tr("与 MMC 主机双向同步", "Two-way sync with MMC")}
+                      onClick={() => perform(() => localApi(owner, "/projects/" + id + "/mirror", "POST", { enabled: !project.mirror }))}>
+                      <span />
+                    </button>
+                  </div>
+                  {project.mirror !== undefined && <p>{project.mirror ? tr("主机目录", "Host folder") : tr("已暂停，保留主机目录", "Paused, host folder retained")} · <code>{project.path}</code></p>}
+                </>}
+                {(project.mirror || (agent && usesCopy(mode) && device?.canSync)) &&
+                  <AgentSyncProgress device={device} mirror={project.mirror} />}
                 <div className="local-actions">
-                  {onStartSession && (
+                  {onStartSession && (mode !== "remote" || device?.online) && (
                     <button type="button" className="quiet-button" onClick={() => onStartSession(project)}>
                       {tr("新建会话", "New conversation")}
                     </button>
                   )}
-                  {supported && !agent && phase === "unbound" &&
+                  {supported && !agent && mode !== "remote" && phase === "unbound" &&
                     <button type="button" className="quiet-button" disabled={!canAdd} onClick={() => setConfirm({ action: "link", project })}>
                       {tr("关联已有文件夹", "Link existing folder")}
                     </button>}
@@ -266,7 +353,12 @@ function Panel({
                     if (await status.handle!.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error();
                     status.run?.(undefined, true);
                   })}>{tr("重新授权并连接", "Authorize and connect")}</button>}
-                  {!agent && (phase === "ready" || phase === "error") &&
+                  {remote && <button type="button" className="quiet-button is-primary"
+                    disabled={syncing || !["ready", "error"].includes(source.phase ?? "")}
+                    onClick={() => perform(() => localApi(owner, "/projects/" + id + "/sync", "POST", { device: source.id }))}>
+                    {tr("立即同步", "Sync now")}
+                  </button>}
+                  {!agent && localControl && !syncing && (phase === "ready" || phase === "error") &&
                     <button type="button" className={needsInitialSync ? "quiet-button is-primary" : "quiet-button"} onClick={() => status.run?.()}>
                       {mode === "ondemand" ? tr("重连", "Reconnect") : tr("立即同步", "Sync now")}
                     </button>}
@@ -276,13 +368,13 @@ function Panel({
                     </button>
                   )}
                   {!agent && status?.disconnect && !["unbound", "other"].includes(status.phase) &&
-                    <button type="button" className="quiet-button" onClick={() => setConfirm({ action: "disconnect", project })}>
+                    <button type="button" className="quiet-button" disabled={syncing} onClick={() => setConfirm({ action: "disconnect", project })}>
                       {tr("断开此浏览器", "Unlink browser")}
                     </button>}
-                  <button type="button" className="quiet-button" disabled={phase === "syncing"}
+                  <button type="button" className="quiet-button" disabled={syncing}
                     onClick={() => setConfirm({ action: "remove", project })}>{tr("移除项目", "Remove project")}</button>
                 </div>
-                {!agent && status?.conflicts?.map((conflict) => <div className="local-conflict" key={conflict.path}>
+                {!agent && localControl && status?.conflicts?.map((conflict) => <div className="local-conflict" key={conflict.path}>
                   <strong>{tr("冲突", "Conflict")} · {conflict.path}</strong>
                   <div className="local-actions">
                     {(["local", "cloud"] as const).map((keep) =>
@@ -299,12 +391,13 @@ function Panel({
           {settings.mode !== "ondemand" && <form className="local-group" onSubmit={(event) => {
             event.preventDefault();
             void perform(async () => {
-              const created = await localApi<LocalProject>(owner, "/projects", "POST", { name: agentName.trim() });
+              const created = await localApi<LocalProject>(owner, "/projects", "POST", { name: agentName.trim(), mode: settings.mode });
               setAgentName("");
+              setFilter("");
               focusAgent(created.id);
             });
           }}>
-            <label>{tr("为 Windows 客户端新建项目", "New project for Windows client")}
+            <label>{remote ? tr("新建远程计算项目", "New remote compute project") : tr("为 Windows 客户端新建项目", "New project for Windows client")}
               <input value={agentName} maxLength={255} placeholder={tr("项目名称", "Project name")}
                 onChange={(event) => setAgentName(event.target.value)} />
             </label>
@@ -319,7 +412,11 @@ function Panel({
           : confirm.action === "disconnect" ? tr("断开此浏览器", "Unlink browser")
           : confirm.action === "link" ? tr("选择文件夹", "Choose folder") : tr("确认解决", "Resolve conflict")}
         onCancel={() => setConfirm(undefined)} onConfirm={runConfirm}>
-        {confirm.action === "remove"
+        {confirm.action === "remove" && confirm.project.mode === "remote" && confirm.project.mirror !== undefined
+          ? tr("移除项目将删除 MMC 主机上的副本和未同步的更改。配对电脑上的文件会保留。", "Remove this project and delete its MMC copy, including unsynced changes? Files on the paired PC will remain.")
+          : confirm.action === "remove" && confirm.project.mode === "remote"
+          ? tr("解除配对并移除远程项目？电脑上的文件会保留。", "Unpair and remove this remote project? Files on the PC will be kept.")
+          : confirm.action === "remove"
           ? tr("删除云端副本及未同步的更改，并断开关联？本地文件不受影响。", "Delete the cloud copy, including unsynced changes, and disconnect? Local files will stay on this device.")
           : confirm.action === "disconnect"
             ? tr("清除此浏览器保存的文件夹关联和同步记录？本地文件和云端副本都会保留。", "Forget this browser’s folder and sync history? Both the local files and cloud copy will remain.")

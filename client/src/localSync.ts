@@ -1,5 +1,7 @@
 import { excluded, MAX_FILE_BYTES, MAX_FILES, MAX_PROJECT_BYTES, validPath } from "../../src/shared/local";
 import { apiRequest } from "./api";
+import { browserKey } from "./localBindings";
+import type { FileTransfer } from "../../src/shared/local";
 
 type Hash = string | null;
 export type Manifest = Record<string, string>;
@@ -19,9 +21,10 @@ export interface FileSide {
 }
 
 export function localApi<T>(owner: string, path: string, method = "GET", data?: unknown, signal?: AbortSignal) {
+  const key = browserKey(owner);
   return apiRequest<T>("/api/local" + path, {
     method, body: JSON.stringify(data), signal, cache: "no-store",
-    headers: { "X-Local-Owner": owner },
+    headers: { "X-Local-Owner": owner, ...(key && { "X-Local-Device": key }) },
   });
 }
 
@@ -168,12 +171,14 @@ function hashAt(files: Manifest, path: string): Hash {
 /** Advance each common ancestor only after both sides agree. An interrupted pass can be retried. */
 export async function reconcile(
   local: FileSide, cloud: FileSide, base: Manifest, exclude: string[], choice?: Resolution,
+  progress?: (transfer: FileTransfer) => void,
 ) {
   const [here, there] = await Promise.all([local.list(), cloud.list()]);
   const paths = new Set([...Object.keys(base), ...Object.keys(here), ...Object.keys(there)]);
   const conflicts: Conflict[] = [];
   let uploaded = 0;
   let downloaded = 0;
+  let total = 0;
   const visited = new Set<string>();
   for (const path of paths) {
     if (excluded(path, exclude)) {
@@ -182,6 +187,7 @@ export async function reconcile(
     }
     checkPath(path, exclude);
     // Avoid treating case-only renames on Windows as independent delete and create operations.
+    if (hashAt(here, path) !== hashAt(there, path)) total++;
     const key = path.toLowerCase();
     if (visited.has(key)) throw new Error("local_case_conflict");
     visited.add(key);
@@ -199,6 +205,7 @@ export async function reconcile(
         continue;
       }
       const push = keep === "local";
+      progress?.({ phase: push ? "upload" : "download", total, uploaded, downloaded });
       const source = push ? local : cloud;
       const target = push ? cloud : local;
       next = push ? left : right;
