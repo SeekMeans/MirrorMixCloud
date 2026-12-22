@@ -1,4 +1,4 @@
-import { excluded, LARGE, MAX_FILE_BYTES, validPath } from "../../src/shared/local";
+import { excluded, LARGE, manifestText, MAX_FILE_BYTES, validPath } from "../../src/shared/local";
 import { apiRequest } from "./api";
 import { browserKey } from "./localBindings";
 import type { FileTransfer } from "../../src/shared/local";
@@ -30,6 +30,8 @@ export type HashCache = Map<string, { size: number; modified: number; hash: stri
 export interface FileSide {
   /** Set by `list()` on a side that can tell: the browser's folder. */
   scan?: ScanInfo;
+  /** How many files the last `list()` had to read and hash, the cache not knowing them as they are now. */
+  hashed?: number;
   list(): Promise<Manifest>;
   read(path: string): Promise<{ data: string; hash: string }>;
   write(path: string, base: Hash, data: string | null): Promise<{ hash: Hash }>;
@@ -119,6 +121,7 @@ export function browserFiles(root: FolderHandle, exclude: string[], signal: Abor
     async list() {
       const result: Manifest = Object.create(null);
       const scan: ScanInfo = { files: 0, bytes: 0, skipped: 0, folders: {} };
+      let hashed = 0;
       async function walk(folder: FolderHandle, prefix: string) {
         for await (const entry of folder.values()) {
           signal.throwIfAborted();
@@ -144,6 +147,7 @@ export function browserFiles(root: FolderHandle, exclude: string[], signal: Abor
             result[path] = known.hash;
           } else {
             result[path] = await digest(await file.arrayBuffer());
+            hashed++;
             if (cache && typeof modified === "number") cache.set(path, { size: file.size, modified, hash: result[path] });
           }
           const top = path.includes("/") ? path.slice(0, path.indexOf("/")) : "";
@@ -156,6 +160,9 @@ export function browserFiles(root: FolderHandle, exclude: string[], signal: Abor
       }
       await walk(root, "");
       side.scan = scan;
+      side.hashed = hashed;
+      // A file that is gone is forgotten, so the cache kept with the folder does not grow with every rename.
+      if (cache) for (const path of cache.keys()) if (!Object.hasOwn(result, path)) cache.delete(path);
       return result;
     },
     async read(path) {
@@ -207,6 +214,34 @@ export async function topFolders(root: FolderHandle): Promise<string[]> {
 
 function hashAt(files: Manifest, path: string): Hash {
   return Object.hasOwn(files, path) ? files[path] : null;
+}
+
+/** The hash of a listing, the same one the server gives for its copy (`LocalStore.digest`). */
+export function manifestDigest(manifest: Manifest) {
+  return digest(new TextEncoder().encode(manifestText(manifest)).buffer as ArrayBuffer);
+}
+
+/** How many files a pass would move each way, and how many it would stop at. */
+export interface Difference {
+  upload: number;
+  download: number;
+  conflicts: number;
+}
+
+/** What `reconcile` would do with these two listings, counted and not done. */
+export function differences(here: Manifest, there: Manifest, base: Manifest, exclude: string[]): Difference {
+  const result: Difference = { upload: 0, download: 0, conflicts: 0 };
+  for (const path of new Set([...Object.keys(base), ...Object.keys(here), ...Object.keys(there)])) {
+    if (excluded(path, exclude)) continue;
+    const left = hashAt(here, path);
+    const right = hashAt(there, path);
+    if (left === right || left === LARGE || right === LARGE) continue;
+    const previous = hashAt(base, path);
+    if (right === previous) result.upload++;
+    else if (left === previous) result.download++;
+    else result.conflicts++;
+  }
+  return result;
 }
 
 /** Advance each common ancestor only after both sides agree. An interrupted pass can be retried. */

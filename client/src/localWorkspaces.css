@@ -205,8 +205,16 @@
 .local-syncbar .local-row > strong { font-weight: 500; font-size: 12.5px; color: var(--muted); }
 .local-syncbar.is-syncing .local-row > strong { color: var(--ink); }
 .local-folders { font-size: 13px; min-width: 0; }
-.local-folders summary { cursor: pointer; color: var(--ink); width: fit-content; }
-.local-folders summary span { color: var(--muted); }
+/* One line: the folders on the left, to open; what state the project is in on the right. */
+.local-folders summary { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; cursor: pointer; color: var(--ink); list-style: none; }
+.local-folders summary::-webkit-details-marker { display: none; }
+.local-folders-title::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 8px 1px 2px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform 0.12s; }
+.local-folders[open] .local-folders-title::before { transform: rotate(45deg); }
+.local-folders-title span { color: var(--muted); }
+.local-workspaces .local-folders-aside { margin-left: auto; color: var(--muted); font-size: 12.5px; text-align: right; }
+.local-workspaces .local-folders-aside.is-alone { margin-left: 0; text-align: left; }
+.local-folders summary:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 4px; }
+@media (prefers-reduced-motion: reduce) { .local-folders-title::before { transition: none; } }
 .local-folders ul {
   list-style: none;
   margin: 8px 0 0;
@@ -276,7 +284,8 @@
 .local-tab:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
 .local-tab-count { margin-left: 6px; color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .local-tab-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.local-tab-actions .quiet-button { min-width: 72px; }
+/* Wider than its text, so the text is centred: the button lays its content out from the left by default. */
+.local-tab-actions .quiet-button { min-width: 72px; justify-content: center; }
 
 .local-sheet { border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface); min-width: 0; }
 .local-workspaces .local-sheet > .local-group { border-top: 0; padding: 14px 16px; }
@@ -307,3 +316,14 @@
   .local-sheet .local-picker { grid-template-columns: minmax(0, 1fr); }
 }
 .local-tab-actions:empty { display: none; }
+
+/* The card's first line: name on the left; the computer it syncs with, then its actions, on the right. */
+.local-project-head { flex-wrap: wrap; gap: 8px 10px; }
+.local-project-head .local-status-inline { flex: 1 1 160px; }
+.local-project-head .mm-select { flex: 0 1 200px; }
+.local-project-head .local-actions { flex: none; flex-wrap: nowrap; gap: 6px; margin-left: auto; }
+@media (max-width: 640px) {
+  .local-project-head .local-status-inline { flex: 1 1 100%; }
+  .local-project-head .mm-select { flex: 1 1 100%; }
+  .local-project-head .local-actions { flex-wrap: wrap; margin-left: 0; }
+}

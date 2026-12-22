@@ -17,7 +17,7 @@ export function localOwner(account: UserRecord | null): string {
   return account ? `user-${account.slug}-${account.generation ?? account.createdAt}` : "host";
 }
 
-const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror|exclude|resync|term-close))?$/;
+const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|digest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror|exclude|resync|term-close))?$/;
 const supported: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 const compatible = (tool: ToolId, project: LocalProject) =>
   usesCopy(project.mode) || tool === "claude" || tool === "codex";
@@ -210,7 +210,9 @@ export class LocalWorkspaces {
       this.devices.action(scope, project, browserId, action, body?.device, body?.requested);
       return { ok: true };
     }
-    if (action === "manifest" || action === "file") checkWriter();
+    if (action === "manifest" || action === "digest" || action === "file") checkWriter();
+    // What the syncing computer asks between passes: one hash of MMC's listing, to hold against its own.
+    if (action === "digest" && method === "GET" && !agent) return this.store.digest(owner, root, id);
     if (action === "manifest" && method === "GET") return this.store.manifest(owner, root, id);
     if (action === "file") {
       if (method === "GET") return this.store.read(owner, root, id, url.searchParams.get("path") ?? "");

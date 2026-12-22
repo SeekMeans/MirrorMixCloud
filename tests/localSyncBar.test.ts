@@ -51,6 +51,14 @@ it("lists a project's folders with what each holds and a switch to leave it out"
   expect(html).not.toContain("node_modules · 同步");
   expect(html).not.toContain("cache · 同步");
   expect(html).toContain("（根目录下的文件）");
+  // The project's state sits on the folders' own line, to the right; with no folder known it stands alone.
+  const withState = renderToStaticMarkup(createElement(SyncFolders, { project, rules: [], disabled: false, onChange: () => {}, aside: "尚未同步" }));
+  expect(withState).toMatch(/<summary>.*local-folders-title.*local-folders-aside[^>]*>尚未同步<\/span><\/summary>/);
+  const bare = { id: "e", name: "空", path: "/x", mode: "persistent" } as unknown as LocalProject;
+  expect(renderToStaticMarkup(createElement(SyncFolders, { project: bare, rules: [], disabled: false, onChange: () => {}, aside: "此浏览器尚未关联" })))
+    .toBe('<p class="local-folders-aside is-alone" role="status">此浏览器尚未关联</p>');
+  // The bar no longer repeats it: idle with nothing known, it is the bar alone.
+  expect(renderToStaticMarkup(createElement(SyncBar, { syncing: false, synced: false }))).not.toContain("local-row");
 });
 
 it("shows the settings as two tabs, the client with the basics and the list's actions beside the tabs", async () => {
@@ -67,7 +75,7 @@ it("shows the settings as two tabs, the client with the basics and the list's ac
   expect(basics).not.toContain("新项目工作模式");
   expect(basics).toContain("Windows 客户端");
   expect(basics).toContain("排除规则");
-  expect(basics).not.toContain("local-tab-actions");
+  expect(basics).not.toContain("选择本地文件夹");
   expect(basics).not.toContain("为 Windows 客户端新建项目");
 
   // Opened for one project: the list, with its actions on the tab line and the basics out of the way.
@@ -86,4 +94,17 @@ it("shows the settings as two tabs, the client with the basics and the list's ac
   const off = renderToStaticMarkup(createElement(Panel, { view: { ...(view as object), settings: { enabled: false, auto: false, mode: "persistent", hours: 24, exclude: [] } } as never }));
   expect(off).toContain("未启用");
   expect(off).not.toContain("role=\"tablist\"");
+});
+
+it("offers 同步 and the sync bar only while the folder and MMC's copy differ", async () => {
+  const { readFileSync } = await import("node:fs");
+  const panel = readFileSync("client/src/LocalWorkspaces.tsx", "utf8");
+  expect(panel).toContain("(syncing || waiting) && <SyncBar");
+  expect(panel).toContain("remote && (waiting || source.phase === \"error\")");
+  expect(panel).toContain("(mode === \"ondemand\" || waiting)");
+  expect(panel).not.toContain("尚未同步，点击");
+  // A pass asked for around a turn asks for the two versions first and stops when they agree.
+  const host = readFileSync("client/src/LocalSyncHost.tsx", "utf8");
+  expect(host).toContain("remote.version !== binding.version || mine !== binding.digest");
+  expect(host).toMatch(/if \(!requested && !choice\) \{\s+const diff = await compare\(\);\s+if \(!differing\(diff\)\) return report/);
 });

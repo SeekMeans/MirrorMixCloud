@@ -5,7 +5,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { AgentSyncProgress, LocalAgentPanel } from "./LocalAgentPanel";
 import { Select } from "./Select";
 import { ClockIcon, ComputerIcon, FolderIcon } from "./icons";
-import { useLocalState, type LocalProgress } from "./LocalSyncHost";
+import { differing, useLocalState, type LocalProgress } from "./LocalSyncHost";
 import { browserSupported, computerName, forgetBinding, getBinding, pickFolder, projectLock, renameComputer, setBinding } from "./localBindings";
 import { localApi, type Resolution } from "./localSync";
 import { tr, uiLocale } from "./i18n";
@@ -77,7 +77,9 @@ const countOf = (files: number) => tr(`${files.toLocaleString(uiLocale())} 个�
  * has been moved), full once both sides agree, empty before the first sync. Beside it, what is in sync in all.
  */
 export function SyncBar({ label, syncing, synced, transfer, files, size, detail }: {
-  label: string;
+  /** What to say while idle. Left out where the card says it elsewhere (beside the folders): then the line holds
+      only what is in sync in all, and is not drawn when that is not known either. */
+  label?: string;
   syncing: boolean;
   /** Both sides agreed at the end of the last pass. */
   synced: boolean;
@@ -92,14 +94,14 @@ export function SyncBar({ label, syncing, synced, transfer, files, size, detail 
   const scanning = syncing && !transfer?.total;
   const moved = transfer?.bytes ? tr(` · 已传 ${formatSize(transfer.bytes)}`, ` · ${formatSize(transfer.bytes)} moved`) : "";
   return <div className={syncing ? "local-transfer local-syncbar is-syncing" : "local-transfer local-syncbar"} role="status">
-    <div className="local-row">
+    {(syncing || label || files !== undefined) && <div className="local-row">
       <span>{scanning ? tr("正在扫描文件…", "Scanning files…")
         : syncing ? transfer?.phase === "download" ? tr("正在下载到电脑", "Downloading to PC") : tr("正在上传到 MMC", "Uploading to MMC")
-        : label}</span>
+        : label ?? tr("已同步的内容", "In sync")}</span>
       <strong>{syncing && transfer?.total
         ? `${done}/${transfer.total} · ${percent}%${moved}`
         : files !== undefined ? `${countOf(files)} · ${formatSize(size ?? 0)}` : ""}</strong>
-    </div>
+    </div>}
     <progress aria-label={tr("文件同步进度", "File sync progress")} max={100}
       value={scanning ? undefined : syncing ? percent : synced ? 100 : 0} />
     {detail && <p>{detail}</p>}
@@ -110,7 +112,9 @@ export function SyncBar({ label, syncing, synced, transfer, files, size, detail 
  * The folders directly inside a project, each with a switch to leave it out of sync. On the computer that holds
  * the folder they are read from it, with what each holds; elsewhere only the ones left out are known, to put back.
  */
-export function SyncFolders({ project, status, rules, disabled, onChange }: {
+export function SyncFolders({ project, status, rules, disabled, aside, onChange }: {
+  /** The project's state in words ("尚未同步…", "上次同步 …"), shown on the same line, to the right. */
+  aside?: string;
   project: LocalProject;
   status?: LocalProgress;
   rules: string[];
@@ -121,11 +125,15 @@ export function SyncFolders({ project, status, rules, disabled, onChange }: {
   const isOut = (name: string) => out.some((folder) => folder.toLowerCase() === name.toLowerCase());
   const names = [...new Set([...(status?.folders ?? []), ...out.filter((folder) => !folder.includes("/"))])]
     .sort((a, b) => a.localeCompare(b));
-  if (!names.length) return null;
+  // No folder known yet (nothing linked in this browser, or an empty project): the state alone, on its line.
+  if (!names.length) return aside ? <p className="local-folders-aside is-alone" role="status">{aside}</p> : null;
   const title = tr("同步文件夹", "Synced folders");
   const root = status?.scan?.folders[""];
   return <details className="local-folders">
-    <summary>{title}{out.length > 0 && <span>{tr(` · 已排除 ${out.length} 个`, ` · ${out.length} excluded`)}</span>}</summary>
+    <summary>
+      <span className="local-folders-title">{title}{out.length > 0 && <span>{tr(` · 已排除 ${out.length} 个`, ` · ${out.length} excluded`)}</span>}</span>
+      {aside && <span className="local-folders-aside" role="status">{aside}</span>}
+    </summary>
     <ul>
       {names.map((name) => {
         const fixed = alwaysExcluded(name) ? tr("默认排除", "Always excluded")
@@ -387,14 +395,18 @@ export function Panel({
               const remote = source && !here;
               const phase = status?.phase;
               const conflictCount = status?.conflicts?.length ?? 0;
-              const needsInitialSync = !agent && mode !== "ondemand" && phase === "ready" && !status?.last;
+              // How many files the last check found out of step: by this page for its own folder, by the other
+              // computer for its. Zero means the two versions agree, and then the card offers nothing to do.
+              const differs = remote ? source.differs : differing(status?.diff);
+              const waiting = !agent && usesCopy(mode) && !!differs;
+              const totals = (files?: number, size?: number) => files === undefined ? "" : ` · ${countOf(files)} · ${formatSize(size ?? 0)}`;
               const dotTone = agent
                 ? device?.online ? (device.running ? "is-live" : "is-ok") : "is-warn"
                 : syncing ? "is-live"
                 : remote ? source.phase === "ready" ? "is-ok" : "is-warn"
                 : selectable && !source ? "is-muted"
-                : conflictCount > 0 || phase === "error" || phase === "permission" || needsInitialSync ? "is-warn"
-                : phase === "connected" || (phase === "ready" && status?.last) ? "is-ok"
+                : conflictCount > 0 || phase === "error" || phase === "permission" || waiting ? "is-warn"
+                : phase === "connected" || (phase === "ready" && differs === 0) ? "is-ok"
                 : "is-muted";
               const message = mode === "remote" && !agent
                 ? tr("等待配对 Windows 客户端", "Waiting for Windows Agent pairing")
@@ -409,16 +421,21 @@ export function Panel({
                     : tr(`Windows 客户端离线 · ${device.folder}`, `Windows Agent offline · ${device.folder}`)
                   : tr("由 Windows 客户端管理", "Managed by Windows client")
                 : selectable && !source ? tr("已暂停同步", "Sync paused")
-                : source && (remote || source.phase === "pending") ? computerStatus(source)
+                : source && (remote || source.phase === "pending")
+                  ? source.phase === "ready" && differs !== undefined
+                    ? differs ? tr(`${differs} 个文件待同步`, `${differs} files to sync`)
+                      : tr("已同步", "In sync") + totals(source.files, source.size)
+                    : computerStatus(source)
                 : !supported || phase === "unbound" ? tr("此浏览器尚未关联", "Unlinked in this browser")
                 : phase === "permission" ? tr("需要读写权限", "Read and write access needed")
                 : phase === "other" ? tr("其他标签页正在处理", "In use in another tab")
                 : phase === "connected" ? tr("已连接，等待按需请求", "Connected for on-demand access")
                 : phase === "syncing" ? tr("同步中…", "Syncing…")
                 : phase === "error" ? localProblemText(status.error)
-                : status?.last ? tr(`上次同步 ${new Date(status.last).toLocaleTimeString(uiLocale())} · 上传 ${status.uploaded}，下载 ${status.downloaded}`,
-                  `Last sync ${new Date(status.last).toLocaleTimeString(uiLocale())} · ${status.uploaded} uploaded, ${status.downloaded} downloaded`)
-                : phase === "ready" ? (mode === "ondemand" ? tr("等待连接", "Ready to connect") : tr("尚未同步，点击「同步」上传本地文件", "Not synced yet. Click Sync to upload files"))
+                : phase === "ready" && mode === "ondemand" ? tr("等待连接", "Ready to connect")
+                : differs ? tr(`${differs} 个文件待同步`, `${differs} files to sync`)
+                : differs === 0 ? tr("已同步", "In sync") + totals(status?.scan?.files, status?.scan?.bytes) +
+                  (status?.scan?.skipped ? tr(` · ${status.scan.skipped} 个超过 ${formatSize(MAX_FILE_BYTES)} 未同步`, ` · ${status.scan.skipped} over ${formatSize(MAX_FILE_BYTES)} not synced`) : "")
                 : tr("检查中…", "Checking…");
               const focused = projectId === id;
               return <div className={focused ? "local-project is-focused" : "local-project"} key={id} ref={focused ? focusedRef : undefined}>
@@ -437,10 +454,47 @@ export function Panel({
                       hint: d.phase === "offline" ? tr("离线", "Offline") : tr("在线", "Online"),
                     })), { value: "", label: tr("暂停同步", "Pause sync") }]}
                     onChange={(value) => perform(() => localApi(owner, "/projects/" + id + "/device", "POST", { device: value || null }))} />}
+                  {/* What can be done with the project follows the computer it syncs with, on the card's first line. */}
+                  <div className="local-actions">
+                    {supported && !agent && mode !== "remote" && phase === "unbound" &&
+                      <button type="button" className="quiet-button" disabled={!canAdd} onClick={() => setConfirm({ action: "link", project })}>
+                        {tr("关联已有文件夹", "Link existing folder")}
+                      </button>}
+                    {!agent && status?.handle && <button type="button" className="quiet-button is-primary" onClick={() => perform(async () => {
+                      if (await status.handle!.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error();
+                      status.run?.(undefined, true);
+                    })}>{tr("重新授权并连接", "Authorize and connect")}</button>}
+                    {/* 同步 is offered only where there is something to sync, or a failed pass to try again. */}
+                    {remote && (waiting || source.phase === "error") && <button type="button" className="quiet-button is-primary"
+                      disabled={syncing || !["ready", "error"].includes(source.phase ?? "")}
+                      onClick={() => perform(() => localApi(owner, "/projects/" + id + "/sync", "POST", { device: source.id }))}>
+                      {tr("同步", "Sync")}
+                    </button>}
+                    {!agent && localControl && !syncing && (phase === "error" || (phase === "ready" && (mode === "ondemand" || waiting))) &&
+                      <button type="button" className={waiting ? "quiet-button is-primary" : "quiet-button"} onClick={() => status.run?.()}>
+                        {mode === "ondemand" ? tr("重连", "Reconnect") : tr("同步", "Sync")}
+                      </button>}
+                    {/* A copy synced by a browser needs no client. One that has a client, or cannot work without one
+                        (远程计算), keeps the way to it. */}
+                    {(agent || mode === "remote") && (
+                      <button type="button" className="quiet-button" onClick={() => focusAgent(id)}>
+                        {agent ? tr("管理客户端", "Manage Agent") : tr("配对客户端", "Pair Agent")}
+                      </button>
+                    )}
+                    <button type="button" className="quiet-button" disabled={syncing}
+                      onClick={() => setConfirm({ action: "remove", project })}>{tr("移除项目", "Remove project")}</button>
+                  </div>
                 </div>
+                {/* The bar is there while a pass runs and while the two sides differ; in step, the card is its head
+                    and its folders alone. */}
                 {!agent && usesCopy(mode)
-                  ? <SyncBar label={message} syncing={!!selectable && syncing && source?.phase !== "pending"}
-                      synced={here || !source ? phase === "ready" && !!status?.last && !conflictCount : source.phase === "ready" && !!source.last}
+                  ? (syncing || waiting) && <SyncBar syncing={!!selectable && syncing && source?.phase !== "pending"}
+                      synced={false}
+                      label={status?.diff && !remote
+                        ? [status.diff.upload && tr(`待上传 ${status.diff.upload}`, `${status.diff.upload} to upload`),
+                           status.diff.download && tr(`待下载 ${status.diff.download}`, `${status.diff.download} to download`),
+                           status.diff.conflicts && tr(`冲突 ${status.diff.conflicts}`, `${status.diff.conflicts} conflicts`)].filter(Boolean).join(" · ")
+                        : tr("待同步", "Waiting to sync")}
                       transfer={transfer}
                       files={here || !source ? status?.scan?.files : source.files}
                       size={here || !source ? status?.scan?.bytes : source.size}
@@ -450,8 +504,8 @@ export function Panel({
                         (here || !source) && status?.scan?.skipped
                           ? tr(`${status.scan.skipped} 个文件超过 ${formatSize(MAX_FILE_BYTES)}，未同步`, `${status.scan.skipped} files over ${formatSize(MAX_FILE_BYTES)} were not synced`) : "",
                       ].filter(Boolean).join(" · ")} />
-                  : <p role="status">{device?.computer && device.computer + " · "}{message}</p>}
-                {!agent && mode !== "remote" && <SyncFolders project={project} status={status} rules={settings.exclude}
+                  : (agent || mode === "remote") && <p role="status">{device?.computer && device.computer + " · "}{message}</p>}
+                {!agent && mode !== "remote" && <SyncFolders project={project} status={status} rules={settings.exclude} aside={message}
                   disabled={busy || offline || syncing}
                   onChange={(next) => perform(() => localApi(owner, "/projects/" + id + "/exclude", "POST", { exclude: next }))} />}
                 {mode === "remote" && <>
@@ -467,34 +521,6 @@ export function Panel({
                 </>}
                 {(project.mirror || (agent && usesCopy(mode) && device?.canSync)) &&
                   <AgentSyncProgress device={device} mirror={project.mirror} />}
-                <div className="local-actions">
-                  {supported && !agent && mode !== "remote" && phase === "unbound" &&
-                    <button type="button" className="quiet-button" disabled={!canAdd} onClick={() => setConfirm({ action: "link", project })}>
-                      {tr("关联已有文件夹", "Link existing folder")}
-                    </button>}
-                  {!agent && status?.handle && <button type="button" className="quiet-button is-primary" onClick={() => perform(async () => {
-                    if (await status.handle!.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error();
-                    status.run?.(undefined, true);
-                  })}>{tr("重新授权并连接", "Authorize and connect")}</button>}
-                  {remote && <button type="button" className="quiet-button is-primary"
-                    disabled={syncing || !["ready", "error"].includes(source.phase ?? "")}
-                    onClick={() => perform(() => localApi(owner, "/projects/" + id + "/sync", "POST", { device: source.id }))}>
-                    {tr("同步", "Sync")}
-                  </button>}
-                  {!agent && localControl && !syncing && (phase === "ready" || phase === "error") &&
-                    <button type="button" className={needsInitialSync ? "quiet-button is-primary" : "quiet-button"} onClick={() => status.run?.()}>
-                      {mode === "ondemand" ? tr("重连", "Reconnect") : tr("同步", "Sync")}
-                    </button>}
-                  {/* A copy synced by a browser needs no client. One that has a client, or cannot work without one
-                      (远程计算), keeps the way to it. */}
-                  {(agent || mode === "remote") && (
-                    <button type="button" className="quiet-button" onClick={() => focusAgent(id)}>
-                      {agent ? tr("管理客户端", "Manage Agent") : tr("配对客户端", "Pair Agent")}
-                    </button>
-                  )}
-                  <button type="button" className="quiet-button" disabled={syncing}
-                    onClick={() => setConfirm({ action: "remove", project })}>{tr("移除项目", "Remove project")}</button>
-                </div>
                 {!agent && localControl && status?.conflicts?.map((conflict) => <div className="local-conflict" key={conflict.path}>
                   <strong>{tr("冲突", "Conflict")} · {conflict.path}</strong>
                   <div className="local-actions">

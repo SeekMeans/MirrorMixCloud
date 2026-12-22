@@ -44,6 +44,11 @@ export interface SyncDevice {
   /** What the computer's last scan found in sync: how many files and how many bytes. Shown on the sync bar. */
   files?: number;
   size?: number;
+  /**
+   * How many files its last check found different between its folder and MMC's copy. The list shows the 同步
+   * button and the sync bar only when this is above zero; absent until the computer has checked once.
+   */
+  differs?: number;
 }
 
 export interface LocalView {
@@ -99,6 +104,15 @@ export function excluded(file: string, exclude: string[]): boolean {
     if (pattern.startsWith("*")) return parts.some((part) => part.endsWith(pattern.slice(1)));
     return rooted || pattern.includes("/") ? lower === pattern || lower.startsWith(pattern + "/") : parts.includes(pattern);
   });
+}
+
+/**
+ * A listing as one text, the same on both sides, so that each can hash its own and two hashes say whether the
+ * folders hold the same files without either listing travelling. Paths are sorted by code unit; no valid path
+ * holds a tab or a newline.
+ */
+export function manifestText(manifest: Record<string, string>): string {
+  return Object.keys(manifest).sort().map((file) => file + "\t" + manifest[file] + "\n").join("");
 }
 
 /** The rules in force for one project: the account's, then the project's own folders tied to its root. */

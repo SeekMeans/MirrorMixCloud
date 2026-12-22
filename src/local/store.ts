@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSy
 import { opendir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { usesCopy } from "../shared/local";
-import { excluded, LARGE, MAX_FILE_BYTES, projectRules, validPath, type LocalProject, type LocalSettings, type LocalView } from "../shared/local";
+import { excluded, LARGE, manifestText, MAX_FILE_BYTES, projectRules, validPath, type LocalProject, type LocalSettings, type LocalView } from "../shared/local";
 
 export class LocalError extends Error {
   constructor(public code: string, public status = 400) {
@@ -15,6 +15,10 @@ interface Copy extends Omit<LocalProject, "path"> {
   root: string;
   identity: string;
   touched: number;
+  /** Goes up by one each time the copy's files are found changed (`digest`). */
+  version?: number;
+  /** The hash of the listing that `version` stands for. */
+  listing?: string;
 }
 
 interface Account {
@@ -309,6 +313,27 @@ export class LocalStore {
 
   touch(owner: string, root: string, id: string): void {
     this.folder(owner, root, id);
+  }
+
+  /**
+   * The copy's version: a number that goes up by one each time its files are found changed, with the hash of the
+   * listing (`manifestText`) it stands for. The syncing computer keeps the number it last synced to and asks for
+   * this around each turn; an unchanged number means nothing an AI tool or anyone else did here needs fetching.
+   * The change is noticed when asked, not when it happens: every writer (the CLIs, their shells, the page's file
+   * manager) would otherwise have to report in, and one that did not would be a change nobody syncs.
+   */
+  async digest(owner: string, root: string, id: string): Promise<{ version: number; digest: string; files: number }> {
+    const manifest = await this.manifest(owner, root, id);
+    const digest = hash(Buffer.from(manifestText(manifest), "utf8"));
+    return io(() => {
+      const { accounts, copy } = this.find(owner, root, id);
+      if (copy.listing !== digest) {
+        copy.version = (copy.version ?? 0) + 1;
+        copy.listing = digest;
+        this.save(accounts);
+      }
+      return { version: copy.version ?? 0, digest, files: Object.keys(manifest).length };
+    });
   }
 
   async manifest(owner: string, root: string, id: string): Promise<Record<string, string>> {

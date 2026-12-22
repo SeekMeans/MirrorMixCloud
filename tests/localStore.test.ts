@@ -156,6 +156,26 @@ describe("account-owned local workspaces", () => {
     await expect(store.read(owner, root, p.id, "a")).rejects.toMatchObject({ status: 413 });
   });
 
+  it("gives the copy a version that goes up only when its files change, and survives a restart", async () => {
+    const p = project();
+    const first = await store.digest(owner, root, p.id);
+    expect(first).toMatchObject({ version: 1, files: 0 });
+    expect(await store.digest(owner, root, p.id)).toEqual(first);
+    // An AI tool edits the copy on the host: the next question finds a new version.
+    writeFileSync(path.join(p.path, "made-by-ai.txt"), "x");
+    const second = await store.digest(owner, root, p.id);
+    expect(second).toMatchObject({ version: 2, files: 1 });
+    expect(second.digest).not.toBe(first.digest);
+    // The same hash the browser computes for the same listing.
+    const { createHash } = await import("node:crypto");
+    const { manifestText } = await import("../src/shared/local");
+    expect(second.digest).toBe(createHash("sha256").update(manifestText(await store.manifest(owner, root, p.id))).digest("hex"));
+    expect(await new LocalStore(data).digest(owner, root, p.id)).toEqual(second);
+    // An excluded file is not part of the copy as synced, so it is no new version.
+    writeFileSync(path.join(p.path, ".env"), "secret");
+    expect((await store.digest(owner, root, p.id)).version).toBe(2);
+  });
+
   it("lists a project of any size, and reads a changed file again", async () => {
     const p = project();
     mkdirSync(path.join(p.path, "many"));

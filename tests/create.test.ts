@@ -47,6 +47,7 @@ describe("creating a session from the page", () => {
     let emit: (data: string) => void = () => {};
     const supervisor = createSupervisor({
       autoTrust: true,
+      autoTrustDelayMs: 20,
       bins: { claudeExe: "claude.exe", nodeExe: "node.exe", codexJs: "codex.js" },
       roots: { claudeProjectsDir: path.join(root, "projects"), codexSessionsDir: path.join(root, "sessions"), claudeDataDir: "" },
       listProcesses: () => [],

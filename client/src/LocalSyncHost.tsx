@@ -4,8 +4,8 @@ import { projectRules, type FileTransfer, type LocalProject, type LocalView } fr
 import { apiRequest } from "./api";
 import { browserKey, browserSupported, computerName, forgetBinding, getBinding, projectLock, setBinding } from "./localBindings";
 import {
-  browserFiles, cloudFiles, handleFileRequest, localApi, reconcile, topFolders,
-  type Conflict, type FileSide, type FolderHandle, type HashCache, type Resolution, type ScanInfo,
+  browserFiles, cloudFiles, differences, handleFileRequest, localApi, manifestDigest, reconcile, topFolders,
+  type Conflict, type Difference, type FileSide, type FolderHandle, type HashCache, type Resolution, type ScanInfo,
 } from "./localSync";
 
 export interface LocalProgress {
@@ -23,6 +23,11 @@ export interface LocalProgress {
   folders?: string[];
   /** What the last full scan found in sync, and per top-level folder. */
   scan?: ScanInfo;
+  /**
+   * What the last check found different between this folder and MMC's copy. All zero when the two versions agree;
+   * absent until this page has checked. The list shows 同步 and the sync bar only when something differs.
+   */
+  diff?: Difference;
   handle?: FolderHandle;
   run?: (choice?: Resolution, background?: boolean) => void;
   disconnect?: () => Promise<void>;
@@ -73,6 +78,14 @@ export function setLocalAgents(list: AgentStatus[]) {
 }
 export function useLocalState() {
   return useSyncExternalStore(subscribe, current, current);
+}
+
+/** How often an open page compares a linked folder with MMC's copy by itself, to show whether they differ. */
+const CHECK_MS = 5 * 60_000;
+
+/** How many files a check found out of step, in all. */
+export function differing(diff?: Difference) {
+  return diff ? diff.upload + diff.download + diff.conflicts : undefined;
 }
 
 /** Kept across the passes of one page, per linked folder, so only files that changed are read and hashed again. */
@@ -126,10 +139,17 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
     let running = false;
     let linked = false;
     // What is known of the folder itself, carried into every report so the list can always show it.
-    const known = (): Pick<LocalProgress, "folders" | "scan"> => {
+    const known = (): Pick<LocalProgress, "folders" | "scan" | "diff"> => {
       const before = snapshot.progress[id];
-      return { ...(before?.folders ? { folders: before.folders } : {}), ...(before?.scan ? { scan: before.scan } : {}) };
+      return {
+        ...(before?.folders ? { folders: before.folders } : {}), ...(before?.scan ? { scan: before.scan } : {}),
+        ...(before?.diff ? { diff: before.diff } : {}),
+      };
     };
+    // When the folder may next be compared with MMC's copy between passes: five minutes after the last time (the
+    // owner's choice, 2026-12-22), since a comparison walks the whole folder; longer for a folder so large that its
+    // walk takes more than half a minute. The passes around a turn compare whenever they run, whatever this says.
+    let nextCheck = 0;
     const cacheKey = owner + "/" + id;
     const cache = hashCaches.get(cacheKey) ?? new Map();
     hashCaches.set(cacheKey, cache);
@@ -170,6 +190,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             return report({ phase: "permission", handle: binding.handle });
           }
           signal.throwIfAborted();
+          if (!cache.size && binding.seen) for (const [file, entry] of binding.seen) cache.set(file, entry);
           const files = browserFiles(binding.handle, exclude, signal, cache);
           // Cheap (one directory read), and wanted even when this pass will not sync: the page lists the folders.
           const folders = await topFolders(binding.handle).catch(() => undefined);
@@ -182,6 +203,53 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
           // Nothing syncs on a timer (the owner's decision, 2026-12-22): only a pass somebody asked for runs, which
           // is the one after a message is sent, the one after its reply ends, the 同步 button, and another device
           // asking this one. The regular tick stays for what it also does: permission, the folder list, requests.
+          const prefix = "/projects/" + id;
+          const cloud = cloudFiles(owner, id, signal);
+          // The two sides are in step while MMC's copy still has the version this folder last synced to and the
+          // folder's own listing still hashes as it did then. Only when one of them moved are the listings held
+          // against each other, to count what a pass would move; a difference that turns out to be none (the same
+          // edit on both sides, or a first check after an older sync) is recorded as in step.
+          const compare = async (): Promise<Difference> => {
+            const here = await files.list();
+            const mine = await manifestDigest(here);
+            const remote = await localApi<{ version: number; digest: string }>(owner, prefix + "/digest", "GET", undefined, signal);
+            let store = (files.hashed ?? 0) > 0;
+            let diff: Difference = { upload: 0, download: 0, conflicts: 0 };
+            if (remote.version !== binding.version || mine !== binding.digest) {
+              if (mine !== remote.digest) diff = differences(here, await cloud.list(), binding.base, exclude);
+              if (!differing(diff)) {
+                binding.version = remote.version;
+                binding.digest = mine;
+                store = true;
+              }
+            }
+            if (store && !signal.aborted) {
+              binding.seen = cache;
+              await setBinding(owner, id, binding);
+            }
+            return diff;
+          };
+          const keep = (status?: LocalProgress) => ({
+            ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded, bytes: status.bytes } : {}),
+            ...(status?.conflicts ? { conflicts: status.conflicts } : {}),
+          });
+          if (selected && background && !requested && Date.now() >= nextCheck) {
+            const started = Date.now();
+            // A check that fails (the link dropped, another computer took the project over) says nothing new: the
+            // card keeps what it showed, and the next pass somebody asks for reports the trouble.
+            const diff = await compare().catch(() => undefined);
+            nextCheck = Date.now() + Math.max(CHECK_MS, (Date.now() - started) * 10);
+            if (signal.aborted) return;
+            const status = snapshot.progress[id];
+            if (diff && status?.phase !== "error") {
+              const next = { phase: "ready" as const, folders, scan: files.scan, diff };
+              if (status?.run !== run || JSON.stringify([status.phase, status.folders, status.scan, status.diff]) !==
+                  JSON.stringify([next.phase, next.folders, next.scan, next.diff])) {
+                report({ ...next, ...keep(status) });
+              }
+              return;
+            }
+          }
           if (!selected || (background && !requested)) {
             const status = snapshot.progress[id];
             if (status?.run !== run || ["permission", "unbound", "other"].includes(status.phase)) {
@@ -196,21 +264,27 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             return;
           }
           const prior = snapshot.progress[id];
+          // A pass asked for by a turn (a message sent, a reply ended) or by the button does nothing while the two
+          // versions agree. One another computer asked for, or one that carries a choice, always runs.
+          if (!requested && !choice) {
+            const diff = await compare();
+            if (!differing(diff)) return report({ phase: "ready", folders, scan: files.scan, diff, ...keep(prior) });
+          }
           report({
             phase: "syncing", folders,
             ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded, bytes: prior.bytes } : {}),
           });
-          const prefix = "/projects/" + id;
           await localApi(owner, prefix + "/begin", "POST", { requested }, signal);
           try {
-            const cloud = cloudFiles(owner, id, signal);
             let lastReport = 0;
             const result = await reconcile(files, cloud, binding.base, exclude, choice, (transfer) => {
               if (Date.now() - lastReport < 180) return;
               lastReport = Date.now();
               report({ phase: "syncing", transfer, scan: files.scan, last: prior?.last, uploaded: prior?.uploaded, downloaded: prior?.downloaded, bytes: prior?.bytes });
             });
-            report({ phase: "ready", last: Date.now(), scan: files.scan, ...result });
+            // The pass changed both sides: the version MMC's copy has now is the one this folder is in step with.
+            const diff = await compare().catch(() => undefined);
+            report({ phase: "ready", last: Date.now(), scan: files.scan, ...result, ...(diff ? { diff } : {}) });
           } finally {
             // Preserve progress across reconnects, including transfers before a later file failed.
             try {
@@ -269,6 +343,7 @@ export function LocalSyncHost() {
               .map(([id, item]) => ({
                 id, phase: item.conflicts?.length ? "conflict" : item.phase, last: item.last, transfer: item.transfer,
                 ...(item.scan ? { files: item.scan.files, size: item.scan.bytes } : {}),
+                ...(item.diff ? { differs: differing(item.diff) } : {}),
               })),
           }, signal);
         if (signal.aborted) return;

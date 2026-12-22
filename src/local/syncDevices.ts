@@ -20,6 +20,7 @@ interface Presence {
   running?: number;
   files?: number;
   size?: number;
+  differs?: number;
 }
 
 const timeout = 75_000; // Background tabs can wake only once a minute.
@@ -49,6 +50,7 @@ export class SyncDevices {
           (status.pending ?? 0) > Date.now() ? "pending" : status.phase;
         device.last = status?.last;
         if (status?.files !== undefined) Object.assign(device, { files: status.files, size: status.size });
+        if (status?.differs !== undefined) device.differs = status.differs;
         if (status?.running) device.transfer = status.transfer;
       }
     }
@@ -57,7 +59,7 @@ export class SyncDevices {
 
   // Only a browser with a locally stored directory handle advertises the project.
   report(scope: Scope, view: LocalView, device: string | undefined, body: unknown) {
-    const data = body as { name: string; projects: { id: string; phase: string; last?: number; transfer?: SyncDevice["transfer"]; files?: number; size?: number }[] };
+    const data = body as { name: string; projects: { id: string; phase: string; last?: number; transfer?: SyncDevice["transfer"]; files?: number; size?: number; differs?: number }[] };
     if (!device || typeof data?.name !== "string" || !data.name.trim() || data.name.length > 48 ||
         !Array.isArray(data.projects)) throw new LocalError("local_invalid");
     const { owner, root } = scope;
@@ -99,6 +101,8 @@ export class SyncDevices {
         status.files = item.files;
         status.size = item.size;
       }
+      // How many files its last check found different from MMC's copy: what brings up 同步 on the other devices.
+      if (typeof item.differs === "number" && Number.isSafeInteger(item.differs) && item.differs >= 0) status.differs = item.differs;
       this.live.set([owner, id, device].join("/"), status);
     }
   }

@@ -585,6 +585,10 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     try {
       await api.answer(meta.tool, meta.id, choice);
       setNotice("");
+      // The answer changes what the page may do (the question goes, the message box comes). On a slow link the
+      // frame that says so can be lost with a stalled socket, which left the question up until a reload: so the
+      // feed is told to make sure a frame arrives, as it is after a message is sent.
+      session.checkLive();
     } catch (error) {
       setNotice(errorText((error as { code?: string }).code));
     } finally {

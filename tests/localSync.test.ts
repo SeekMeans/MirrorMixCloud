@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { browserFiles, cloudFiles, handleFileRequest, reconcile, type FileSide, type FolderHandle } from "../client/src/localSync";
+import { browserFiles, cloudFiles, differences, handleFileRequest, manifestDigest, reconcile, type FileSide, type FolderHandle } from "../client/src/localSync";
 import { LARGE, MAX_FILE_BYTES } from "../src/shared/local";
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -223,4 +223,17 @@ describe("on-demand browser file requests", () => {
     expect(cache.size).toBe(3);
     expect(await files.list()).toEqual(first);
   });
+});
+
+it("counts what a pass would move without moving it, and hashes a listing as the server does", async () => {
+  const base = { same: "1", edited: "1", fetched: "1", both: "1", gone: "1" };
+  const here = { same: "1", edited: "2", fetched: "1", both: "2", added: "9", big: "large", ".env": "x" };
+  const there = { same: "1", edited: "1", fetched: "3", both: "4", gone: "1", big: "7" };
+  // edited, added and the deletion of gone go up; fetched comes down; both stops; big and .env are left alone.
+  expect(differences(here, there, base, [])).toEqual({ upload: 3, download: 1, conflicts: 1 });
+  expect(differences(here, here, base, [])).toEqual({ upload: 0, download: 0, conflicts: 0 });
+  expect(differences(here, there, base, ["edited", "added", "gone", "fetched", "both"])).toEqual({ upload: 0, download: 0, conflicts: 0 });
+  const { manifestText } = await import("../src/shared/local");
+  expect(manifestText({ b: "2", a: "1" })).toBe("a\t1\nb\t2\n");
+  expect(await manifestDigest({ b: "2", a: "1" })).toBe(hash("a\t1\nb\t2\n"));
 });
