@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocalStore } from "../src/local/store";
-import { excluded, MAX_FILE_BYTES, validPath } from "../src/shared/local";
+import { excluded, LARGE, MAX_FILE_BYTES, projectRules, validPath } from "../src/shared/local";
 
 const owner = "alice:1";
 const text = (value: string) => Buffer.from(value).toString("base64");
@@ -140,7 +140,7 @@ describe("account-owned local workspaces", () => {
     expect(existsSync(p.path)).toBe(false);
   });
 
-  it("rejects malformed payloads and fails the whole manifest on oversized files", async () => {
+  it("rejects malformed payloads, and names an oversized file in the manifest without reading it", async () => {
     const p = project();
     const write = (value: string) => store.write(owner, root, p.id, "a", null, value);
     await expect(write("!")).rejects.toMatchObject({ status: 400 });
@@ -148,8 +148,48 @@ describe("account-owned local workspaces", () => {
     const file = path.join(p.path, "a");
     writeFileSync(file, "");
     truncateSync(file, MAX_FILE_BYTES + 1);
-    await expect(store.manifest(owner, root, p.id)).rejects.toMatchObject({ status: 413 });
+    writeFileSync(path.join(p.path, "b"), "small");
+    // Listed, so that it cannot read as deleted; the rest of the project still syncs.
+    const listed = await store.manifest(owner, root, p.id);
+    expect(listed.a).toBe(LARGE);
+    expect(listed.b).toMatch(/^[0-9a-f]{64}$/);
     await expect(store.read(owner, root, p.id, "a")).rejects.toMatchObject({ status: 413 });
+  });
+
+  it("lists a project of any size, and reads a changed file again", async () => {
+    const p = project();
+    mkdirSync(path.join(p.path, "many"));
+    for (let i = 0; i < 5200; i++) writeFileSync(path.join(p.path, "many", "f" + i), "x");
+    const old = new Date(Date.now() - 60_000);
+    const file = path.join(p.path, "many", "f0");
+    utimesSync(file, old, old);
+    const first = await store.manifest(owner, root, p.id);
+    expect(Object.keys(first)).toHaveLength(5200);
+    expect(await store.manifest(owner, root, p.id)).toEqual(first);
+    writeFileSync(file, "changed");
+    utimesSync(file, old, old);
+    const next = await store.manifest(owner, root, p.id);
+    expect(next["many/f0"]).not.toBe(first["many/f0"]);
+    expect(next["many/f1"]).toBe(first["many/f1"]);
+  });
+
+  it("leaves a project's excluded folders out, tied to its root", async () => {
+    const p = project();
+    await store.write(owner, root, p.id, "assets/a.bin", null, text("a"));
+    await store.write(owner, root, p.id, "src/assets/b.ts", null, text("b"));
+    await store.write(owner, root, p.id, "src/c.ts", null, text("c"));
+    expect(excluded("assets/a.bin", projectRules([], ["assets"]))).toBe(true);
+    expect(excluded("src/assets/b.ts", projectRules([], ["assets"]))).toBe(false);
+    expect(store.setExclude(owner, root, p.id, ["assets", "Assets"]).exclude).toEqual(["Assets"]);
+    expect(Object.keys(await store.manifest(owner, root, p.id)).sort()).toEqual(["src/assets/b.ts", "src/c.ts"]);
+    await expect(store.read(owner, root, p.id, "assets/a.bin")).rejects.toThrow("local_bad_path");
+    // Leaving a folder out does not remove what was already uploaded.
+    expect(existsSync(path.join(p.path, "assets", "a.bin"))).toBe(true);
+    for (const bad of ["../x", "/abs", "a\\b", 5, null]) {
+      expect(() => store.setExclude(owner, root, p.id, [bad])).toThrow("local_invalid");
+    }
+    expect(store.setExclude(owner, root, p.id, []).exclude).toBeUndefined();
+    expect(Object.keys(await store.manifest(owner, root, p.id))).toHaveLength(3);
   });
 
   it("rejects junction and hard link access and removes only the managed copy", async () => {

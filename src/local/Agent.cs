@@ -283,6 +283,11 @@ internal sealed class Session {
   CancellationToken token;
   ProjectSync sync;
   CancellationTokenSource command;
+  // The page's interactive terminal: one per connection, allowed once by the person at this PC, then left open
+  // for as long as they use it. Unlike a one-off command, what is typed into it cannot be shown for approval first.
+  PseudoTerminal terminal;
+  readonly object terminalGate = new object();
+  bool terminalAllowed, terminalOpening;
   string identity, lastError;
   public bool Connected { get; private set; }
   public Action<bool> OnConnected;
@@ -348,7 +353,7 @@ internal sealed class Session {
       if (!confirmed && !confirm(identity + description, token)) {
         throw new OperationCanceledException();
       }
-      Send(new { type = "ready", folder = item.Folder, mode = remote ? "remote" : "sync", canSync = true, computer = remote ? Environment.MachineName : null });
+      Send(new { type = "ready", folder = item.Folder, mode = remote ? "remote" : "sync", canSync = true, term = true, computer = remote ? Environment.MachineName : null });
       if (Receive()["type"] != "connected") throw new IOException("Pairing failed / 配对失败");
       if (item.Token == null) {
         item.Project = project;
@@ -378,6 +383,7 @@ internal sealed class Session {
                 } else files = files.ContinueWith(_ => RemoteRequest(message), token);
                 break;
               case "stop": Stop(); break;
+              case "term": Terminal(message); break;
               case "preview":
                 int port = int.Parse(message["port"]);
                 if (port < 1 || port > 65535) throw new IOException("Invalid port / 端口无效");
@@ -401,6 +407,7 @@ internal sealed class Session {
           }
         } finally {
           active.Cancel();
+          CloseTerminal();
           if (preview != null) preview.GetAwaiter().GetResult();
           if (screenshot != null) screenshot.GetAwaiter().GetResult();
           if (running != null) running.GetAwaiter().GetResult();
@@ -476,6 +483,76 @@ internal sealed class Session {
     if (current != null) current.Cancel();
   }
 
+  void CloseTerminal() {
+    PseudoTerminal current;
+    lock (terminalGate) {
+      current = terminal;
+      terminal = null;
+    }
+    if (current != null) current.Dispose();
+  }
+
+  static int Number(Message message, string key, int fallback) {
+    int value;
+    return message.ContainsKey(key) && int.TryParse(message[key], out value) ? value : fallback;
+  }
+
+  // What the page's terminal asks for: open, input (base64 of the bytes typed), resize, close.
+  void Terminal(Message message) {
+    string op = message.ContainsKey("op") ? message["op"] : "";
+    if (op == "close") { CloseTerminal(); return; }
+    PseudoTerminal current;
+    lock (terminalGate) current = terminal;
+    if (op == "input") {
+      if (current != null && message.ContainsKey("data")) current.Write(Convert.FromBase64String(message["data"]));
+      return;
+    }
+    if (op == "resize") {
+      if (current != null) current.Resize(Number(message, "cols", 120), Number(message, "rows", 30));
+      return;
+    }
+    if (op != "open") return;
+    lock (terminalGate) {
+      if (terminal != null || terminalOpening) return;
+      terminalOpening = true;
+    }
+    bool powershell = message.ContainsKey("shell") && message["shell"] == "powershell";
+    int cols = Number(message, "cols", 120), rows = Number(message, "rows", 30);
+    Task.Run(() => {
+      string error = null;
+      try {
+        if (!terminalAllowed) {
+          if (!confirm(identity + "Open an interactive terminal on this PC for the website? Everything typed there runs as this Windows user without further prompts, and can reach files outside this folder. Output is sent to the website.\r\n" +
+              "允许网站在本机打开交互式终端？之后在其中输入的命令都会以当前 Windows 用户直接执行，不再逐条确认，并且可以访问此目录以外的文件。输出会传送到网站。", token)) {
+            throw new IOException("Declined / 已拒绝");
+          }
+          terminalAllowed = true;
+        }
+        token.ThrowIfCancellationRequested();
+        // The prompt can outlive a network outage or revocation. Recheck before starting anything.
+        lock (syncing) sync.CheckAccess();
+        PseudoTerminal started = null;
+        started = new PseudoTerminal(item.Folder, powershell, cols, rows,
+          bytes => { try { Send(new { type = "term", kind = "data", data = Convert.ToBase64String(bytes) }); } catch (Exception) {} },
+          code => {
+            lock (terminalGate) { if (terminal == started) terminal = null; }
+            try { if (!token.IsCancellationRequested) Send(new { type = "term", kind = "exit", code }); } catch (Exception) {}
+          });
+        lock (terminalGate) terminal = started;
+        log("Terminal opened / 已打开终端");
+      } catch (OperationCanceledException) {
+      } catch (Exception ex) {
+        error = ex.GetBaseException().Message;
+        log(error);
+      } finally {
+        lock (terminalGate) terminalOpening = false;
+      }
+      if (error != null && !token.IsCancellationRequested) {
+        try { Send(new { type = "term", kind = "exit", code = (int?)null, error }); } catch (Exception) {}
+      }
+    });
+  }
+
   public void Resolve() { Interlocked.Exchange(ref requested, 1); refreshSync.Set(); }
 
   bool? Choose(string details) {
@@ -547,7 +624,11 @@ internal sealed class Session {
         if (phase != "conflict") Progress("error", total, uploaded, downloaded, conflicts);
         if (!item.Remote) Send(new { type = "error", text = error });
       }
-      WaitHandle.WaitAny(wait, 5000);
+      // No timer (2026-12-22): after the pass made on connecting, the next one waits for MMC's word, sent when a
+      // message goes out, when its reply ends, and when a setting of the project changes, or for 处理冲突 here.
+      // A pass that failed is tried again in a while, so a dropped connection does not leave it stuck.
+      if (string.IsNullOrEmpty(lastError)) WaitHandle.WaitAny(wait);
+      else WaitHandle.WaitAny(wait, 30000);
     }
   }
 

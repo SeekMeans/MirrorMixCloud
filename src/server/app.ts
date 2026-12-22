@@ -449,7 +449,14 @@ export function createApp(
       if (localRoute && local) {
         response.setHeader("Cache-Control", "no-store");
         if (!request.headers.authorization && request.method === "GET" && url.pathname === "/api/local/agent/download") {
-          const binary = await agentDownload();
+          let binary: Buffer;
+          try {
+            binary = await agentDownload();
+          } catch (error) {
+            // Said in words the page can show, and never as a file: a browser saves whatever a download link returns.
+            console.warn("[local] building the Windows client failed", error);
+            return sendJson(response, 503, { error: error instanceof Error && error.message === "agent_no_compiler" ? "agent_no_compiler" : "agent_build_failed" });
+          }
           response.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment; filename=MirrorMixAgent.exe" });
           return response.end(binary);
         }
@@ -1312,7 +1319,8 @@ export function createApp(
       return;
     }
     const browser = local && url.pathname === "/api/local/browser";
-    if (!browser && url.pathname !== "/api/terminal" && url.pathname !== "/api/live" && url.pathname !== "/api/cmd" && url.pathname !== "/api/ssh/term") {
+    const localTerm = local && url.pathname === "/api/local/term";
+    if (!browser && !localTerm && url.pathname !== "/api/terminal" && url.pathname !== "/api/live" && url.pathname !== "/api/cmd" && url.pathname !== "/api/ssh/term") {
       socket.destroy();
       return;
     }
@@ -1334,6 +1342,31 @@ export function createApp(
     }
     // A user reaches only their own sessions' transcript and terminal; command lines and SSH are the owner's.
     const member = accountOf(request);
+    // The terminal of a project's own paired computer. A user of 用户管理 may have it too: it runs on their PC, not
+    // on this one, and only in a project of their own account.
+    if (localTerm && local) {
+      try {
+        const scope = local.scope(member);
+        const id = url.searchParams.get("id") ?? "";
+        if (scope.owner !== url.searchParams.get("owner") || local.project(scope, id).mode === "ondemand") return socket.destroy();
+        const valid = () => {
+          try {
+            const current = local.scope(accountOf(request));
+            return signedIn(request) && current.owner === scope.owner && current.root === scope.root &&
+              local.project(current, id).mode !== "ondemand";
+          } catch { return false; }
+        };
+        browserSockets.handleUpgrade(request, socket, head, (client) => {
+          activeLinks.set(client, valid);
+          client.once("close", () => activeLinks.delete(client));
+          local.agents.terminal(scope.owner, id, client, {
+            cols: Number(url.searchParams.get("cols")), rows: Number(url.searchParams.get("rows")),
+            shell: url.searchParams.get("shell") ?? undefined,
+          });
+        });
+      } catch { socket.destroy(); }
+      return;
+    }
     if (browser && local) {
       try {
         const scope = local.scope(member);

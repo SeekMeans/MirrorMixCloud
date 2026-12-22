@@ -115,3 +115,34 @@ it("rejects remote requests after permission loss, expiry or disabling workspace
   await api(undefined, "", { enabled: false }, local.scope(null), "PUT");
   await expect(sync()).rejects.toThrow("local_disabled");
 });
+
+it("lets the page leave a project's folders out, and carries what a device reports of its last scan", async () => {
+  const prefix = "/projects/" + a;
+  const scope = local.scope(null);
+  const set = await api(undefined, prefix + "/exclude", { exclude: ["media"] }) as unknown as { exclude?: string[] };
+  expect(set.exclude).toEqual(["media"]);
+  await expect(api(undefined, prefix + "/exclude", { exclude: ["../up"] })).rejects.toThrow("local_invalid");
+  await expect(api(undefined, prefix + "/exclude", { exclude: [] }, { owner: "other", root: path.join(dir, "other") })).rejects.toThrow("local_project_missing");
+  await local.store.write(scope.owner, scope.root, a, "media/v.bin", null, Buffer.from("v").toString("base64")).catch((error) => expect(error.message).toBe("local_bad_path"));
+  await report(office, [a]);
+  await api(office, prefix + "/begin", {});
+  const view = await api(office, "/devices", {
+    name: "Office",
+    projects: [{ id: a, phase: "syncing", files: 12, size: 3456, transfer: { phase: "upload", total: 4, uploaded: 1, downloaded: 0, bytes: 2048 } }],
+  });
+  const device = view.projects.find((p) => p.id === a)!.devices![0];
+  expect(device).toMatchObject({ files: 12, size: 3456, transfer: { phase: "upload", total: 4, uploaded: 1, downloaded: 0, bytes: 2048 } });
+});
+
+it("syncs around a turn only: the page asks the paired client, and nothing runs on a timer", async () => {
+  const { readFileSync } = await import("node:fs");
+  await expect(api(undefined, "/projects/" + a + "/resync", {})).resolves.toEqual({ ok: true });
+  await expect(api(undefined, "/projects/" + a + "/resync", {}, { owner: "other", root: path.join(dir, "other") })).rejects.toThrow("local_project_missing");
+  const host = readFileSync("client/src/LocalSyncHost.tsx", "utf8");
+  expect(host).toContain("if (!selected || (background && !requested)) {");
+  expect(host).not.toContain("settings.auto");
+  const agent = readFileSync("src/local/Agent.cs", "utf8");
+  expect(agent).not.toContain("WaitHandle.WaitAny(wait, 5000)");
+  const app = readFileSync("client/src/App.tsx", "utf8");
+  expect(app.match(/syncCopyRef\.current\(\)/g)?.length).toBeGreaterThanOrEqual(3);
+});

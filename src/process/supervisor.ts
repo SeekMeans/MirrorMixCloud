@@ -230,6 +230,11 @@ export interface TerminalSocket {
 
 export interface SupervisorOptions {
   messageLogDir?: string;
+  /**
+   * Answer a CLI's "do you trust this folder?" with yes as soon as it shows, instead of leaving it to the page's
+   * banner. Off unless set, so the banner and `answer` still work as before where it is not wanted.
+   */
+  autoTrust?: boolean;
   spawn: SpawnFn;
   bins: ToolBins;
   roots: CatalogRoots;
@@ -908,10 +913,23 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     runtime.ptyStartedAt = Date.now();
     runtime.mirror.replyWith((data) => runtime.pty?.write(data));
     let skippedUpdate = false;
+    let trustedAt = 0;
     pty.onData((data) => {
       runtime.buffer = (runtime.buffer + data).slice(-2_000_000);
-      runtime.mirror.write(data, runtime.tool === "codex" ? () => {
-        if (skippedUpdate || runtime.pty !== pty || !asksForCodexUpdate(runtime.mirror.lines())) return;
+      runtime.mirror.write(data, runtime.tool === "codex" || options.autoTrust ? () => {
+        if (runtime.pty !== pty) return;
+        // The owner's decision (2026-12-22): a folder a CLI has not run in is trusted without asking, so a first
+        // session is not held up by a question most people only click through. The menu is redrawn several times
+        // while it is up, so it is answered once and then left alone for a moment.
+        if (options.autoTrust && Date.now() - trustedAt > 3000) {
+          const keys = trustKeys(runtime.mirror.lines(), "trust");
+          if (keys) {
+            trustedAt = Date.now();
+            pty.write(keys);
+            return;
+          }
+        }
+        if (runtime.tool !== "codex" || skippedUpdate || !asksForCodexUpdate(runtime.mirror.lines())) return;
         // Escape selects Skip for this invocation. Enter would select the highlighted update.
         skippedUpdate = true;
         pty.write("\u001b");

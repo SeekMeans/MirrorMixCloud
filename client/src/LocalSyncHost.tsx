@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { AgentStatus } from "../../src/local/agent";
-import type { FileTransfer, LocalProject, LocalView } from "../../src/shared/local";
+import { projectRules, type FileTransfer, type LocalProject, type LocalView } from "../../src/shared/local";
 import { apiRequest } from "./api";
 import { browserKey, browserSupported, computerName, forgetBinding, getBinding, projectLock, setBinding } from "./localBindings";
 import {
-  browserFiles, cloudFiles, handleFileRequest, localApi, reconcile,
-  type Conflict, type FileSide, type FolderHandle, type Resolution,
+  browserFiles, cloudFiles, handleFileRequest, localApi, reconcile, topFolders,
+  type Conflict, type FileSide, type FolderHandle, type HashCache, type Resolution, type ScanInfo,
 } from "./localSync";
 
 export interface LocalProgress {
@@ -17,6 +17,12 @@ export interface LocalProgress {
   last?: number;
   uploaded?: number;
   downloaded?: number;
+  /** Bytes moved by the last finished pass. */
+  bytes?: number;
+  /** The folders directly inside the linked folder, read on every pass whether or not it syncs. */
+  folders?: string[];
+  /** What the last full scan found in sync, and per top-level folder. */
+  scan?: ScanInfo;
   handle?: FolderHandle;
   run?: (choice?: Resolution, background?: boolean) => void;
   disconnect?: () => Promise<void>;
@@ -69,6 +75,9 @@ export function useLocalState() {
   return useSyncExternalStore(subscribe, current, current);
 }
 
+/** Kept across the passes of one page, per linked folder, so only files that changed are read and hashed again. */
+const hashCaches = new Map<string, HashCache>();
+
 function serve(owner: string, id: string, files: FileSide, signal: AbortSignal, ready: () => void) {
   const url = new URL("/api/local/browser", location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -106,10 +115,9 @@ function serve(owner: string, id: string, files: FileSide, signal: AbortSignal, 
 function FolderSync({ view, project }: { view: LocalView; project: LocalProject }) {
   const { owner, settings } = view;
   const { id, mode } = project;
-  const auto = settings.auto;
   const selected = !!view.thisDevice && project.syncDevice === view.thisDevice;
   const pending = selected && project.devices?.some((d) => d.id === view.thisDevice && d.phase === "pending");
-  const excludeKey = JSON.stringify(settings.exclude);
+  const excludeKey = JSON.stringify(projectRules(settings.exclude, project.exclude));
   const exclude = useMemo(() => JSON.parse(excludeKey) as string[], [excludeKey]);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
@@ -117,6 +125,14 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
     const { signal } = controller;
     let running = false;
     let linked = false;
+    // What is known of the folder itself, carried into every report so the list can always show it.
+    const known = (): Pick<LocalProgress, "folders" | "scan"> => {
+      const before = snapshot.progress[id];
+      return { ...(before?.folders ? { folders: before.folders } : {}), ...(before?.scan ? { scan: before.scan } : {}) };
+    };
+    const cacheKey = owner + "/" + id;
+    const cache = hashCaches.get(cacheKey) ?? new Map();
+    hashCaches.set(cacheKey, cache);
     const disconnect = async () => {
       // Close this tab's on-demand socket before waiting for its directory lock.
       controller.abort();
@@ -126,6 +142,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             await localApi(owner, "/projects/" + id + "/unlink", "POST", {});
           }
           await forgetBinding(owner, id);
+          hashCaches.delete(cacheKey);
           const progress = { ...snapshot.progress };
           delete progress[id];
           update({ progress });
@@ -137,7 +154,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
     const report = (progress: LocalProgress) => {
       if (signal.aborted) return;
       const changed = !!snapshot.progress[id]?.linked !== linked;
-      update({ progress: { ...snapshot.progress, [id]: { run, disconnect, linked, ...progress } } });
+      update({ progress: { ...snapshot.progress, [id]: { run, disconnect, linked, ...known(), ...progress } } });
       if (changed && mode !== "ondemand") window.dispatchEvent(new Event("local-device-changed"));
     };
     const run = async (choice?: Resolution, background = false) => {
@@ -153,28 +170,35 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             return report({ phase: "permission", handle: binding.handle });
           }
           signal.throwIfAborted();
-          const files = browserFiles(binding.handle, exclude, signal);
+          const files = browserFiles(binding.handle, exclude, signal, cache);
+          // Cheap (one directory read), and wanted even when this pass will not sync: the page lists the folders.
+          const folders = await topFolders(binding.handle).catch(() => undefined);
           if (mode === "ondemand") {
             await serve(owner, id, files, signal, () => report({ phase: "connected" }));
             return report({ phase: "error", error: "offline" });
           }
           const requested = snapshot.view?.projects.find((p) => p.id === id)?.devices?.some(
             (d) => d.id === snapshot.view?.thisDevice && d.phase === "pending");
-          if (!selected || (background && !auto && !requested)) {
+          // Nothing syncs on a timer (the owner's decision, 2026-12-22): only a pass somebody asked for runs, which
+          // is the one after a message is sent, the one after its reply ends, the 同步 button, and another device
+          // asking this one. The regular tick stays for what it also does: permission, the folder list, requests.
+          if (!selected || (background && !requested)) {
             const status = snapshot.progress[id];
             if (status?.run !== run || ["permission", "unbound", "other"].includes(status.phase)) {
               report({
-                phase: "ready",
-                ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded } : {}),
+                phase: "ready", folders,
+                ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded, bytes: status.bytes } : {}),
                 ...(status?.conflicts ? { conflicts: status.conflicts } : {}),
               });
+            } else if (folders && JSON.stringify(status.folders) !== JSON.stringify(folders)) {
+              update({ progress: { ...snapshot.progress, [id]: { ...status, folders } } });
             }
             return;
           }
           const prior = snapshot.progress[id];
           report({
-            phase: "syncing",
-            ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded } : {}),
+            phase: "syncing", folders,
+            ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded, bytes: prior.bytes } : {}),
           });
           const prefix = "/projects/" + id;
           await localApi(owner, prefix + "/begin", "POST", { requested }, signal);
@@ -184,9 +208,9 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             const result = await reconcile(files, cloud, binding.base, exclude, choice, (transfer) => {
               if (Date.now() - lastReport < 180) return;
               lastReport = Date.now();
-              report({ phase: "syncing", transfer, last: prior?.last, uploaded: prior?.uploaded, downloaded: prior?.downloaded });
+              report({ phase: "syncing", transfer, scan: files.scan, last: prior?.last, uploaded: prior?.uploaded, downloaded: prior?.downloaded, bytes: prior?.bytes });
             });
-            report({ phase: "ready", last: Date.now(), ...result });
+            report({ phase: "ready", last: Date.now(), scan: files.scan, ...result });
           } finally {
             // Preserve progress across reconnects, including transfers before a later file failed.
             try {
@@ -202,7 +226,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
         report({
           phase: "error",
           error: error instanceof Error ? error.message : "",
-          ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded } : {}),
+          ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded, bytes: prior.bytes } : {}),
         });
       } finally {
         running = false;
@@ -217,7 +241,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
       window.clearInterval(timer);
       window.removeEventListener("online", tick);
     };
-  }, [owner, id, mode, auto, exclude, revision, selected]);
+  }, [owner, id, mode, exclude, revision, selected]);
   useEffect(() => {
     if (pending) snapshot.progress[id]?.run?.(undefined, true);
   }, [pending, id]);
@@ -242,7 +266,10 @@ export function LocalSyncHost() {
             name: computerName(owner),
             projects: Object.entries(snapshot.progress)
               .filter(([, item]) => item.linked && item.phase !== "other")
-              .map(([id, item]) => ({ id, phase: item.conflicts?.length ? "conflict" : item.phase, last: item.last, transfer: item.transfer })),
+              .map(([id, item]) => ({
+                id, phase: item.conflicts?.length ? "conflict" : item.phase, last: item.last, transfer: item.transfer,
+                ...(item.scan ? { files: item.scan.files, size: item.scan.bytes } : {}),
+              })),
           }, signal);
         if (signal.aborted) return;
         if (JSON.stringify(snapshot.view) !== JSON.stringify(next)) {

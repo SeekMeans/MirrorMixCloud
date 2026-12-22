@@ -18,6 +18,8 @@ interface Presence {
   last?: number;
   pending?: number;
   running?: number;
+  files?: number;
+  size?: number;
 }
 
 const timeout = 75_000; // Background tabs can wake only once a minute.
@@ -46,6 +48,7 @@ export class SyncDevices {
         device.phase = !status ? "offline" : status.running ? "syncing" :
           (status.pending ?? 0) > Date.now() ? "pending" : status.phase;
         device.last = status?.last;
+        if (status?.files !== undefined) Object.assign(device, { files: status.files, size: status.size });
         if (status?.running) device.transfer = status.transfer;
       }
     }
@@ -54,7 +57,7 @@ export class SyncDevices {
 
   // Only a browser with a locally stored directory handle advertises the project.
   report(scope: Scope, view: LocalView, device: string | undefined, body: unknown) {
-    const data = body as { name: string; projects: { id: string; phase: string; last?: number; transfer?: SyncDevice["transfer"] }[] };
+    const data = body as { name: string; projects: { id: string; phase: string; last?: number; transfer?: SyncDevice["transfer"]; files?: number; size?: number }[] };
     if (!device || typeof data?.name !== "string" || !data.name.trim() || data.name.length > 48 ||
         !Array.isArray(data.projects)) throw new LocalError("local_invalid");
     const { owner, root } = scope;
@@ -79,10 +82,10 @@ export class SyncDevices {
       if (item.phase === "syncing") {
         if (status.running) status.running = status.seen;
         if (status.running && item.transfer) {
-          const { phase, total, uploaded, downloaded } = item.transfer;
+          const { phase, total, uploaded, downloaded, bytes = 0 } = item.transfer;
           if ((phase === "upload" || phase === "download") && uploaded + downloaded <= total &&
-              [total, uploaded, downloaded].every((n) => Number.isSafeInteger(n) && n >= 0)) {
-            status.transfer = { phase, total, uploaded, downloaded };
+              [total, uploaded, downloaded, bytes].every((n) => Number.isSafeInteger(n) && n >= 0)) {
+            status.transfer = { phase, total, uploaded, downloaded, bytes };
           }
         }
       } else {
@@ -91,6 +94,11 @@ export class SyncDevices {
         if (item.phase === "permission") status.pending = undefined;
       }
       if (typeof item.last === "number" && Number.isSafeInteger(item.last) && item.last > (status.last ?? 0)) status.last = item.last;
+      // What its last scan found in sync, for the sync bar on the other devices of the account.
+      if ([item.files, item.size].every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)) {
+        status.files = item.files;
+        status.size = item.size;
+      }
       this.live.set([owner, id, device].join("/"), status);
     }
   }

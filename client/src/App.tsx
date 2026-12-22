@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ALL_TOOLS, api, type Catalog, type ScheduleJob, type ToolId, type ToolPrefs, type WorkspaceGroup } from "./api";
 import { CmdBox } from "./CmdBox";
+import { LocalCmdBox } from "./LocalCmdBox";
 import { isMember } from "./role";
 import type { LocalProject } from "../../src/shared/local";
 import { usesCopy } from "../../src/shared/local";
@@ -632,6 +633,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       // The message shows through the live feed; if that feed has gone quiet, this brings it back.
       session.checkLive();
       setNotice("");
+      syncCopyRef.current();
       return true;
     } catch (error) {
       const code = (error as { code?: string }).code;
@@ -662,6 +664,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
       await api.sendNow(meta.tool, meta.id, text);
       session.checkLive();
       setNotice("");
+      syncCopyRef.current();
       return true;
     } catch (error) {
       setNotice(errorText((error as { code?: string }).code));
@@ -696,7 +699,48 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   const remoteComputer = !localAgentBound && copy?.syncDevice && copy.syncDevice !== localState.view?.thisDevice
     ? copy.devices?.find((item) => item.id === copy.syncDevice) : undefined;
   const paused = !localAgentBound && copy?.syncDevice === null;
+  // A local project's command line runs on the person's own computer, through the client paired with it. A synced
+  // copy with no client keeps the host's command line, which works on the copy; a project whose files are only on
+  // that computer has nowhere else to run, so its box says a client is needed. A user of 用户管理 has no command
+  // line on the host at all, so in any local project theirs is the local one, client paired yet or not.
+  const localCmd = Boolean(localProject) && (localAgentBound || !hostFiles || isMember());
   const localProgress = localId && !localAgentBound && !remoteComputer && !paused ? localState.progress[localId] : undefined;
+  // A synced copy is brought up to date around each turn and at no other time by itself: once the message is sent,
+  // so the AI works on what is on the computer now, and once the reply ends, so its edits come back. This page
+  // syncs when it holds the folder; otherwise the computer that does is asked, or the paired Windows client.
+  const syncCopyRef = useRef(() => {});
+  syncCopyRef.current = () => {
+    if (!copy || paused) return;
+    if (localAgentBound) {
+      // A remote-compute project syncs only where its host mirror is on; the server tells which.
+      if (usesCopy(copy.mode) || copy.mirror) void localApi(localState.view!.owner, "/projects/" + copy.id + "/resync", "POST", {}).catch(() => {});
+      return;
+    }
+    if (!usesCopy(copy.mode)) return;
+    if (remoteComputer) {
+      if (remoteComputer.phase === "ready" || remoteComputer.phase === "error") {
+        void localApi(localState.view!.owner, "/projects/" + copy.id + "/sync", "POST", { device: remoteComputer.id }).catch(() => {});
+      }
+    } else if (localProgress?.phase === "ready" || localProgress?.phase === "error") {
+      localProgress.run?.();
+    }
+  };
+  // A page that has just loaded knows of no sync yet (that is kept per page). Opening a session of the project
+  // brings the copy up to date by itself, once, without a banner or a button for the person to press.
+  const firstSync = useRef(new Set<string>());
+  const needsFirstSync = Boolean(localId) && localProgress?.phase === "ready" && !localProgress.last;
+  useEffect(() => {
+    if (!needsFirstSync || firstSync.current.has(localId)) return;
+    firstSync.current.add(localId);
+    localProgress?.run?.();
+  }, [needsFirstSync, localId]);
+  const replying = meta?.status === "running";
+  const wasReplying = useRef({ id: meta?.id, replying });
+  useEffect(() => {
+    const before = wasReplying.current;
+    wasReplying.current = { id: meta?.id, replying };
+    if (before.id === meta?.id && before.replying && !replying) syncCopyRef.current();
+  }, [meta?.id, replying]);
   const localBadge = useMemo(() => {
     if (!localProject) return null;
     if (localProject.localMode === "remote") {
@@ -732,7 +776,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     if (conflicts > 0) return { tone: "is-warn", label: tr(`本地 · ${conflicts} 个冲突`, `Local · ${conflicts} conflicts`) };
     if (localProgress?.phase === "error") return { tone: "is-warn", label: tr("本地 · 同步失败", "Local · Sync failed") };
     if (localProgress?.phase === "permission") return { tone: "is-warn", label: tr("本地 · 需授权", "Local · Authorize") };
-    if (localProgress?.phase === "ready" && !localProgress.last) return { tone: "is-warn", label: tr("本地 · 待同步", "Local · Not synced") };
+    // Not synced since this page loaded: the pass that follows starts by itself, so it already reads as under way.
+    if (localProgress?.phase === "ready" && !localProgress.last) return { tone: "is-live", label: tr("本地 · 同步中", "Local · Syncing") };
     if (localProgress?.phase === "ready" && localProgress.last) return { tone: "is-ok", label: tr("本地 · 已同步", "Local · Synced") };
     return { tone: "is-muted", label: tr("本地副本", "Local copy") };
   }, [localProject, localProgress, localAgentBound, localAgent, localState.offline, remoteComputer, paused]);
@@ -1095,7 +1140,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                   </button>
                 )}
               </div>
-              <div className="session-name">
+              <div className={localProject && localBadge ? "session-name has-local" : "session-name"}>
+                <h1 title={title}>{oneLine(title)}</h1>
                 {localProject && localBadge && (
                   <button
                     type="button"
@@ -1107,7 +1153,6 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                     {localBadge.label}
                   </button>
                 )}
-                <h1 title={title}>{oneLine(title)}</h1>
               </div>
               {(() => {
                 const isPinned = Boolean(prefs?.pinned?.includes(`${target.tool}:${target.id}`));
@@ -1307,16 +1352,6 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                     </div>
                   );
                 }
-                if (localProgress?.phase === "ready" && !localProgress.last) {
-                  return (
-                    <div className="banner local-banner" role="status">
-                      <span>{tr("云端副本尚未同步，点此立即上传本地文件再开始对话。", "Cloud copy has not synced yet. Sync your local files before starting.")}</span>
-                      <div className="banner-actions">
-                        <button type="button" className="quiet-button is-primary" onClick={() => localProgress.run?.()}>{tr("立即同步", "Sync now")}</button>
-                      </div>
-                    </div>
-                  );
-                }
                 return null;
               })()}
 
@@ -1335,14 +1370,15 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                 />
               )}
 
-              {hostFiles && <ActionDock
+              {(hostFiles || localCmd) && <ActionDock
                 tool={target.tool}
                 id={target.id}
                 workspacePath={workspacePath}
                 cmdOpen={cmdOpen && cmdMode === "cmd"}
                 filesOpen={filesOpen}
-                onCmd={isMember() ? undefined : () => { setCmdMode("cmd"); setCmdOpen((open) => cmdMode === "cmd" ? !open : true); }}
-                onFiles={() => setFilesOpen((open) => !open)}
+                // The host's command line is the PC owner's alone; a person's own computer is theirs to run on.
+                onCmd={isMember() && !localCmd ? undefined : () => { setCmdMode("cmd"); setCmdOpen((open) => cmdMode === "cmd" ? !open : true); }}
+                onFiles={hostFiles ? () => setFilesOpen((open) => !open) : undefined}
                 mobile={mobile}
               />}
 
@@ -1357,7 +1393,20 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                 <FileBrowser tool={target.tool} id={target.id} cwd={workspacePath} mobile={mobile} reveal={fileRequest} onClose={() => setFilesOpen(false)} />
               )}
 
-              {cmdOpen && target && workspacePath && (hostFiles || (remoteCompute && cmdMode === "terminal")) && (
+              {cmdOpen && cmdMode === "cmd" && localCmd && localState.view && (
+                <LocalCmdBox
+                  owner={localState.view.owner}
+                  projectId={localId}
+                  // Paired, but not heard from yet on this page: shown as offline until the first answer.
+                  device={localAgent ?? (localAgentBound ? { id: localId, folder: "", online: false, running: false, exitCode: null, output: "", error: "" } : undefined)}
+                  remote={remoteCompute}
+                  canPair={localProject?.localMode !== "ondemand"}
+                  mobile={mobile}
+                  onClose={() => setCmdOpen(false)}
+                  onPair={openLocalSettings}
+                />
+              )}
+              {cmdOpen && target && workspacePath && !(localCmd && cmdMode === "cmd") && (hostFiles || (remoteCompute && cmdMode === "terminal")) && (
                 <CmdBox
                   tool={target.tool}
                   id={target.id}

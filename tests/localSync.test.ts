@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { browserFiles, cloudFiles, handleFileRequest, reconcile, type FileSide, type FolderHandle } from "../client/src/localSync";
-import { MAX_FILE_BYTES } from "../src/shared/local";
+import { LARGE, MAX_FILE_BYTES } from "../src/shared/local";
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const data = (text: string) => Buffer.from(text).toString("base64");
@@ -32,22 +32,34 @@ describe("browser workspace sync", () => {
     const progress = vi.fn();
     await reconcile(local.side, cloud.side, {}, [], undefined, progress);
     expect(progress.mock.calls.map(([event]) => event)).toEqual([
-      { phase: "upload", total: 2, uploaded: 0, downloaded: 0 },
-      { phase: "download", total: 2, uploaded: 1, downloaded: 0 },
+      { phase: "upload", total: 2, uploaded: 0, downloaded: 0, bytes: 0 },
+      { phase: "download", total: 2, uploaded: 1, downloaded: 0, bytes: 6 },
     ]);
+  });
+  it("leaves a file too large for either side alone, and never as a deletion", async () => {
+    const local = memory({ small: "s" });
+    const cloud = memory({ "big.bin": "old copy" });
+    const list = local.side.list;
+    local.side.list = async () => ({ ...await list(), "big.bin": LARGE, "new.bin": LARGE });
+    const base = { "big.bin": hash("old copy") };
+    const result = await reconcile(local.side, cloud.side, base, []);
+    expect(result).toMatchObject({ uploaded: 1, downloaded: 0, skipped: 2, bytes: 1, conflicts: [] });
+    expect([...cloud.files.keys()].sort()).toEqual(["big.bin", "small"]);
+    expect(cloud.files.get("big.bin")).toBe("old copy");
+    expect(base["big.bin"]).toBe(hash("old copy"));
   });
   it("merges additions both ways, skips unchanged files and propagates deletions", async () => {
     const local = memory({ a: "A", b: "", ["__proto__"]: "safe" });
     const cloud = memory({ c: "C", constructor: "name" });
     const base = {};
-    expect(await reconcile(local.side, cloud.side, base, [])).toEqual({ uploaded: 3, downloaded: 2, conflicts: [] });
+    expect(await reconcile(local.side, cloud.side, base, [])).toEqual({ uploaded: 3, downloaded: 2, conflicts: [], skipped: 0, bytes: 10 });
     expect(local.files).toEqual(cloud.files);
     expect(base).toEqual(await cloud.side.list());
-    expect(await reconcile(local.side, cloud.side, base, [])).toEqual({ uploaded: 0, downloaded: 0, conflicts: [] });
+    expect(await reconcile(local.side, cloud.side, base, [])).toEqual({ uploaded: 0, downloaded: 0, conflicts: [], skipped: 0, bytes: 0 });
     local.files.delete("a");
     cloud.files.delete("c");
     local.files.set("b", "new value");
-    expect(await reconcile(local.side, cloud.side, base, [])).toEqual({ uploaded: 2, downloaded: 1, conflicts: [] });
+    expect(await reconcile(local.side, cloud.side, base, [])).toMatchObject({ uploaded: 2, downloaded: 1, conflicts: [] });
     expect(local.files).toEqual(cloud.files);
     expect(base).toEqual(await local.side.list());
   });
@@ -190,9 +202,25 @@ describe("on-demand browser file requests", () => {
     expect(handle.removeEntry).toHaveBeenCalledWith("hello.txt");
   });
 
-  it("aborts the whole manifest on oversized files so they cannot appear deleted", async () => {
+  it("names an oversized file in the manifest so it cannot appear deleted, and still refuses to read it", async () => {
     const { files, edit } = folder();
     edit("x".repeat(MAX_FILE_BYTES + 1));
-    await expect(files.list()).rejects.toThrow("local_too_large");
+    expect(await files.list()).toEqual({ "hello.txt": LARGE });
+    expect(files.scan).toMatchObject({ files: 0, bytes: 0, skipped: 1 });
+    await expect(files.read("hello.txt")).rejects.toThrow("local_too_large");
+  });
+
+  it("reports what a scan found per top-level folder", async () => {
+    const leaf = (name: string, body: string) => ({ name, kind: "file", getFile: async () => new File([body], name, { lastModified: 1000 }) });
+    const dir = (name: string, items: unknown[]) => ({ name, kind: "directory", async *values() { yield* items; } });
+    const handle = dir("", [leaf("readme", "12345"), dir("src", [leaf("a.ts", "abc"), dir("deep", [leaf("b.ts", "de")])]), dir("media", [leaf("v.mp4", "x")])]);
+    const cache = new Map();
+    const files = browserFiles(handle as unknown as FolderHandle, ["/media"], new AbortController().signal, cache);
+    const first = await files.list();
+    expect(Object.keys(first).sort()).toEqual(["readme", "src/a.ts", "src/deep/b.ts"]);
+    expect(files.scan).toEqual({ files: 3, bytes: 10, skipped: 0, folders: { "": { files: 1, bytes: 5 }, src: { files: 2, bytes: 5 } } });
+    // The second pass takes every hash from the cache.
+    expect(cache.size).toBe(3);
+    expect(await files.list()).toEqual(first);
   });
 });

@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import type { Catalog } from "../catalog/readCatalog";
 import type { UserRecord, UserStore } from "../users/userStore";
 import type { LocalProject, LocalSettings } from "../shared/local";
-import { usesCopy } from "../shared/local";
+import { projectRules, usesCopy } from "../shared/local";
 import type { ToolId } from "../shared/types";
 import { AgentBroker } from "./agent";
 import { LocalBridge } from "./bridge";
@@ -17,7 +17,7 @@ export function localOwner(account: UserRecord | null): string {
   return account ? `user-${account.slug}-${account.generation ?? account.createdAt}` : "host";
 }
 
-const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror))?$/;
+const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror|exclude|resync|term-close))?$/;
 const supported: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 const compatible = (tool: ToolId, project: LocalProject) =>
   usesCopy(project.mode) || tool === "claude" || tool === "codex";
@@ -38,8 +38,8 @@ export class LocalWorkspaces {
     this.bridge = new LocalBridge(this.agents, (binding) => {
       const scope = this.current(binding.owner);
       if (scope.root !== binding.root) throw new LocalError("forbidden", 403);
-      this.project(scope, binding.project.id);
-      return this.store.view(scope.owner, scope.root).settings.exclude;
+      const project = this.project(scope, binding.project.id);
+      return projectRules(this.store.view(scope.owner, scope.root).settings.exclude, project.exclude);
     }, this.store);
     this.hostRoot = path.join(dataDir, "local-workspaces");
     this.cleanupTimer = setInterval(() => this.cleanup(), 5 * 60_000);
@@ -222,15 +222,27 @@ export class LocalWorkspaces {
     }
     const project = this.project(scope, id);
     if (!action && method === "GET" && agent) return {
-      exclude: this.store.view(owner, root).settings.exclude,
+      exclude: projectRules(this.store.view(owner, root).settings.exclude, project.exclude),
       ...(request.headers["x-local-client"] === "mirror" && { mirror: project.mirror }),
     };
+    // Which folders to leave out is the account's own choice, made from the page: a paired client only reads it.
+    if (action === "exclude" && method === "POST" && !agent) {
+      const body = await read(64 * 1024) as { exclude?: unknown };
+      const result = this.store.setExclude(owner, root, id, body?.exclude);
+      this.agents.refreshSync(owner, id);
+      return result;
+    }
     if (method !== "POST" || project.mode === "ondemand") throw new LocalError("local_invalid", 400);
     if (action === "mirror") {
       const body = await read(1024) as { enabled: boolean };
       const result = this.store.setMirror(owner, root, id, body?.enabled);
       this.agents.refreshSync(owner, id);
       return result;
+    }
+    // The page's word that a turn began or ended: the paired client, which no longer syncs on a timer, syncs now.
+    if (action === "resync" && !agent) {
+      this.agents.refreshSync(owner, id);
+      return { ok: true };
     }
     if (action === "pair") {
       if (this.agents.list(owner).some((device) => device.id === id)) throw new LocalError("agent_bound", 409);
@@ -242,6 +254,7 @@ export class LocalWorkspaces {
       this.agents.command(owner, id, body?.command, body?.shell);
     }
     else if (action === "stop") this.agents.stop(owner, id);
+    else if (action === "term-close") this.agents.closeTerminal(owner, id);
     else if (action === "preview") this.agents.preview(owner, id, (await read(1024) as { port: number })?.port);
     else if (action === "screenshot" && project.mode === "remote") {
       const data = await this.agents.screenshot(owner, id, (await read(1024) as { port: number })?.port);

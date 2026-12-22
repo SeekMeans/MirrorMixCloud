@@ -68,12 +68,34 @@ export function LocalAgentPanel({
     if (projectId) select(projectId);
   }, [projectId]);
   const project = projects.find((p) => p.id === id) ?? projects[0];
+  const [downloading, setDownloading] = useState(false);
+  const [downloadProblem, setDownloadProblem] = useState("");
   const label = tr("配对项目", "Agent project");
   return <section className="local-group" ref={panelRef}>
     <div className="local-row">
       <h3>{tr("Windows 客户端", "Windows Agent")}</h3>
-      <a href="/api/local/agent/download" download>{tr("下载客户端", "Download Agent")}</a>
+      <a href="/api/local/agent/download" download onClick={(event) => {
+        // Fetched first, so a host that cannot build the client says so here and no error is saved as a file.
+        event.preventDefault();
+        if (downloading) return;
+        setDownloading(true);
+        setDownloadProblem("");
+        void fetch("/api/local/agent/download").then(async (response) => {
+          if (!response.ok) {
+            const code = await response.json().then((body: { error?: string }) => body.error, () => "");
+            throw new Error(code || "agent_build_failed");
+          }
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(await response.blob());
+          link.download = "MirrorMixAgent.exe";
+          link.click();
+          window.setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+        }).catch((cause: Error) => setDownloadProblem(cause.message === "agent_no_compiler"
+          ? tr("这台主机还不能生成 Windows 客户端：主机不是 Windows 时需要先安装 Mono（brew install mono）。", "This host cannot build the Windows Agent yet: a host that is not Windows needs Mono first (brew install mono).")
+          : tr("生成 Windows 客户端失败，请查看主机上 MMC 的日志。", "Building the Windows Agent failed. See MMC's log on the host."))).finally(() => setDownloading(false));
+      }}>{downloading ? tr("正在生成…", "Building…") : tr("下载客户端", "Download Agent")}</a>
     </div>
+    {downloadProblem && <p className="banner is-warning" role="alert">{downloadProblem}</p>}
     {!project && (
       <p>{tr("创建项目后可在这里配对 Windows 客户端。", "Create a project above to pair a Windows Agent.")}</p>
     )}

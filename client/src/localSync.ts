@@ -1,4 +1,4 @@
-import { excluded, MAX_FILE_BYTES, MAX_FILES, MAX_PROJECT_BYTES, validPath } from "../../src/shared/local";
+import { excluded, LARGE, MAX_FILE_BYTES, validPath } from "../../src/shared/local";
 import { apiRequest } from "./api";
 import { browserKey } from "./localBindings";
 import type { FileTransfer } from "../../src/shared/local";
@@ -14,7 +14,22 @@ export interface Resolution extends Conflict {
   keep: "local" | "cloud";
 }
 
+/** What the last listing of a folder found: what is in sync, and how it divides among the top-level folders. */
+export interface ScanInfo {
+  files: number;
+  bytes: number;
+  /** Files over the size limit, named in the listing but left alone. */
+  skipped: number;
+  /** Per top-level folder; the files directly in the project's root are under "". */
+  folders: Record<string, { files: number; bytes: number }>;
+}
+
+/** A file's hash as last computed, kept by its size and modification time so an unchanged file is not read again. */
+export type HashCache = Map<string, { size: number; modified: number; hash: string }>;
+
 export interface FileSide {
+  /** Set by `list()` on a side that can tell: the browser's folder. */
+  scan?: ScanInfo;
   list(): Promise<Manifest>;
   read(path: string): Promise<{ data: string; hash: string }>;
   write(path: string, base: Hash, data: string | null): Promise<{ hash: Hash }>;
@@ -77,7 +92,7 @@ export interface FolderHandle extends FileSystemDirectoryHandle {
 }
 
 /** Listing must fail as a whole on permission, I/O or size errors. A missing entry means deletion. */
-export function browserFiles(root: FolderHandle, exclude: string[], signal: AbortSignal): FileSide {
+export function browserFiles(root: FolderHandle, exclude: string[], signal: AbortSignal, cache?: HashCache): FileSide {
   async function parent(path: string, create = false) {
     checkPath(path, exclude);
     const parts = path.split("/");
@@ -99,30 +114,48 @@ export function browserFiles(root: FolderHandle, exclude: string[], signal: Abor
     }
   }
 
-  return {
+  const side: FileSide = {
+    // No cap on how many files or how much: a large folder takes longer, and the cache keeps later passes short.
     async list() {
       const result: Manifest = Object.create(null);
-      let count = 0;
-      let entries = 0;
-      let size = 0;
-      async function scan(folder: FolderHandle, prefix: string) {
+      const scan: ScanInfo = { files: 0, bytes: 0, skipped: 0, folders: {} };
+      async function walk(folder: FolderHandle, prefix: string) {
         for await (const entry of folder.values()) {
           signal.throwIfAborted();
-          if (++entries > MAX_FILES * 4) throw new Error("local_too_large");
           const path = prefix + entry.name;
           if (excluded(path, exclude)) continue;
           checkPath(path, exclude);
           if (entry.kind === "directory") {
-            await scan(entry, path + "/");
-          } else {
-            const bytes = await bytesOf(entry);
-            size += bytes.byteLength;
-            if (++count > MAX_FILES || size > MAX_PROJECT_BYTES) throw new Error("local_too_large");
-            result[path] = await digest(bytes);
+            await walk(entry, path + "/");
+            continue;
           }
+          const file = await entry.getFile();
+          if (file.size > MAX_FILE_BYTES) {
+            // Named, so that it does not read as deleted, but not synced.
+            result[path] = LARGE;
+            scan.skipped++;
+            continue;
+          }
+          const known = cache?.get(path);
+          const modified = file.lastModified;
+          // A file changed in the last two seconds is read again: an edit within the clock's resolution could
+          // leave its size and time as they were.
+          if (known && known.size === file.size && known.modified === modified && Date.now() - modified > 2000) {
+            result[path] = known.hash;
+          } else {
+            result[path] = await digest(await file.arrayBuffer());
+            if (cache && typeof modified === "number") cache.set(path, { size: file.size, modified, hash: result[path] });
+          }
+          const top = path.includes("/") ? path.slice(0, path.indexOf("/")) : "";
+          const group = scan.folders[top] ??= { files: 0, bytes: 0 };
+          group.files++;
+          group.bytes += file.size;
+          scan.files++;
+          scan.bytes += file.size;
         }
       }
-      await scan(root, "");
+      await walk(root, "");
+      side.scan = scan;
       return result;
     },
     async read(path) {
@@ -162,6 +195,14 @@ export function browserFiles(root: FolderHandle, exclude: string[], signal: Abor
       return { hash: await digest(bytes) };
     },
   };
+  return side;
+}
+
+/** The folders directly inside a linked folder, by name: what the page lists with a switch to leave each out. */
+export async function topFolders(root: FolderHandle): Promise<string[]> {
+  const names: string[] = [];
+  for await (const entry of root.values()) if (entry.kind === "directory") names.push(entry.name);
+  return names.sort((a, b) => a.localeCompare(b));
 }
 
 function hashAt(files: Manifest, path: string): Hash {
@@ -179,6 +220,10 @@ export async function reconcile(
   let uploaded = 0;
   let downloaded = 0;
   let total = 0;
+  let skipped = 0;
+  let bytes = 0;
+  // Too large to travel on either side: left as it is on both, and its ancestor kept, so it is never a deletion.
+  const large = (path: string) => hashAt(here, path) === LARGE || hashAt(there, path) === LARGE;
   const visited = new Set<string>();
   for (const path of paths) {
     if (excluded(path, exclude)) {
@@ -187,12 +232,16 @@ export async function reconcile(
     }
     checkPath(path, exclude);
     // Avoid treating case-only renames on Windows as independent delete and create operations.
-    if (hashAt(here, path) !== hashAt(there, path)) total++;
+    if (hashAt(here, path) !== hashAt(there, path) && !large(path)) total++;
     const key = path.toLowerCase();
     if (visited.has(key)) throw new Error("local_case_conflict");
     visited.add(key);
   }
   for (const path of paths) {
+    if (large(path)) {
+      skipped++;
+      continue;
+    }
     const left = hashAt(here, path);
     const right = hashAt(there, path);
     const previous = hashAt(base, path);
@@ -205,7 +254,7 @@ export async function reconcile(
         continue;
       }
       const push = keep === "local";
-      progress?.({ phase: push ? "upload" : "download", total, uploaded, downloaded });
+      progress?.({ phase: push ? "upload" : "download", total, uploaded, downloaded, bytes });
       const source = push ? local : cloud;
       const target = push ? cloud : local;
       next = push ? left : right;
@@ -220,11 +269,13 @@ export async function reconcile(
       if (result.hash !== next) throw new Error("local_conflict");
       if (push) uploaded++;
       else downloaded++;
+      // Base64 carries three bytes in four characters, less its padding.
+      if (file) bytes += Math.floor(file.data.length * 3 / 4) - (file.data.endsWith("==") ? 2 : file.data.endsWith("=") ? 1 : 0);
     }
     if (next === null) delete base[path];
     else Object.defineProperty(base, path, { value: next, enumerable: true, configurable: true, writable: true });
   }
-  return { conflicts, uploaded, downloaded };
+  return { conflicts, uploaded, downloaded, skipped, bytes };
 }
 
 export async function handleFileRequest(side: FileSide, input: {
