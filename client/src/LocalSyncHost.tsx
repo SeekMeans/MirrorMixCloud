@@ -31,6 +31,8 @@ export interface LocalProgress {
   handle?: FolderHandle;
   run?: (choice?: Resolution, background?: boolean) => void;
   disconnect?: () => Promise<void>;
+  /** The folders directly inside the folder at `path` of the linked folder, read when the list opens it. */
+  browse?: (path: string) => Promise<string[]>;
 }
 
 export interface LocalSnapshot {
@@ -171,10 +173,14 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
         setRevision((n) => n + 1);
       }
     };
+    const browse = async (folder: string) => {
+      const binding = await getBinding(owner, id);
+      return binding ? topFolders(binding.handle, folder) : [];
+    };
     const report = (progress: LocalProgress) => {
       if (signal.aborted) return;
       const changed = !!snapshot.progress[id]?.linked !== linked;
-      update({ progress: { ...snapshot.progress, [id]: { run, disconnect, linked, ...known(), ...progress } } });
+      update({ progress: { ...snapshot.progress, [id]: { run, disconnect, browse, linked, ...known(), ...progress } } });
       if (changed && mode !== "ondemand") window.dispatchEvent(new Event("local-device-changed"));
     };
     const run = async (choice?: Resolution, background = false) => {

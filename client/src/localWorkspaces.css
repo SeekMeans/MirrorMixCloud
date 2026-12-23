@@ -223,7 +223,8 @@
   border: 1px solid var(--line-soft);
   border-radius: 8px;
 }
-.local-folders li {
+.local-folders li { min-width: 0; }
+.local-folder-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
@@ -232,6 +233,15 @@
   min-height: 36px;
 }
 .local-folders li + li { border-top: 1px solid var(--line-soft); }
+/* The folders inside a folder: the same rows, set in under their parent, with no frame of their own. */
+.local-folders li > ul { margin: 0 0 0 22px; border: 0; border-top: 1px solid var(--line-soft); border-radius: 0; }
+.local-folder-toggle { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.local-folder-toggle:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 4px; }
+.local-folder-caret { flex: none; width: 6px; height: 6px; margin: 0 3px 1px 2px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform 0.12s; }
+.local-folder-toggle[aria-expanded="true"] .local-folder-caret { transform: rotate(45deg); }
+.local-folder-caret.is-none { visibility: hidden; }
+.local-workspaces .local-folder-empty { margin: 0 0 0 22px; padding: 7px 10px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 12.5px; }
+@media (prefers-reduced-motion: reduce) { .local-folder-caret { transition: none; } }
 .local-folder-name { display: inline-flex; align-items: center; gap: 7px; min-width: 0; overflow-wrap: anywhere; }
 .local-folder-name svg { flex: none; width: 14px; height: 14px; color: var(--muted); }
 .local-folder-note { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; }

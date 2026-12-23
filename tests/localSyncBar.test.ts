@@ -108,3 +108,20 @@ it("offers 同步 and the sync bar only while the folder and MMC's copy differ",
   expect(host).toContain("remote.version !== binding.version || mine !== binding.digest");
   expect(host).toMatch(/if \(!requested && !choice\) \{\s+const diff = await compare\(\);\s+if \(!differing\(diff\)\) return report/);
 });
+
+it("opens a folder to the folders inside it, each with its own switch", () => {
+  // What is left out below a folder is known on every device: it makes the folder openable, and counts.
+  const project = { id: "p", name: "HVAC", path: "/x", mode: "persistent", exclude: ["Service/.reeye", "docs"] } as unknown as LocalProject;
+  const html = renderToStaticMarkup(createElement(SyncFolders, {
+    project, rules: [], disabled: false, onChange: () => {},
+    status: { phase: "ready", linked: true, folders: ["Service", "Website", "docs"], browse: async () => [] } as never,
+  }));
+  expect(html).toContain("已排除 2 个");
+  expect(html).toMatch(/<button[^>]*local-folder-toggle[^>]*aria-expanded="false"[^>]*>.*?Service<\/button>/);
+  expect(html).toMatch(/aria-checked="true"[^>]*aria-label="HVAC · Service · 同步"/);
+  expect(html).toMatch(/aria-checked="false"[^>]*aria-label="HVAC · docs · 同步"/);
+  // Elsewhere only the left-out folders are known; a nested one still brings its parent into the list.
+  const away = renderToStaticMarkup(createElement(SyncFolders, { project, rules: [], disabled: false, onChange: () => {} }));
+  expect(away).toContain("Service");
+  expect(away).toContain("local-folder-toggle");
+});

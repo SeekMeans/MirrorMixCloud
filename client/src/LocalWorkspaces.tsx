@@ -108,12 +108,80 @@ export function SyncBar({ label, syncing, synced, transfer, files, size, detail 
   </div>;
 }
 
+/** Whether two folder paths are the same folder, or the first holds the second. Case does not tell folders apart. */
+const holds = (outer: string, inner: string) => {
+  const a = outer.toLowerCase();
+  const b = inner.toLowerCase();
+  return a === b || b.startsWith(a + "/");
+};
+
 /**
- * The folders directly inside a project, each with a switch to leave it out of sync. On the computer that holds
- * the folder they are read from it, with what each holds; elsewhere only the ones left out are known, to put back.
+ * One folder of a project in the list: its name, what it holds where that is known, and its switch. It opens to
+ * the folders inside it, each with a switch of its own, read from the computer when opened; on a device that does
+ * not hold the folder only the ones left out are known, which is enough to put them back.
+ */
+function SyncFolder({ project, status, rules, disabled, path, onChange }: {
+  project: LocalProject;
+  status?: LocalProgress;
+  rules: string[];
+  disabled: boolean;
+  /** From the project's root, with forward slashes. */
+  path: string;
+  onChange: (exclude: string[]) => void;
+}) {
+  const out = project.exclude ?? [];
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const [open, setOpen] = useState(false);
+  const [found, setFound] = useState<string[]>();
+  // What is left out below this folder is known on every device, and reason enough to let it open.
+  const below = [...new Set(out.filter((folder) => holds(path, folder) && folder.length > path.length)
+    .map((folder) => folder.slice(path.length + 1).split("/")[0]))];
+  const fixed = alwaysExcluded(name) ? tr("默认排除", "Always excluded")
+    : excluded(path, rules) ? tr("已被排除规则排除", "Excluded by a rule") : "";
+  const own = out.some((folder) => folder.toLowerCase() === path.toLowerCase());
+  // Left out with a folder above it: shown as not synced, and only that folder's switch brings it back.
+  const inherited = !own && out.some((folder) => holds(folder, path));
+  const off = own || inherited;
+  const held = path.includes("/") ? undefined : status?.scan?.folders[path];
+  const canOpen = !fixed && (!!status?.browse || below.length > 0);
+  const children = [...new Map([...(found ?? []), ...below].map((child) => [child.toLowerCase(), child])).values()]
+    .sort((a, b) => a.localeCompare(b));
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && status?.browse) void status.browse(path).then(setFound, () => setFound([]));
+  };
+  return <li className={path.includes("/") ? "is-nested" : undefined}>
+    <div className="local-folder-row">
+      {canOpen
+        ? <button type="button" className="local-folder-name local-folder-toggle" aria-expanded={open} onClick={toggle}>
+          <span className="local-folder-caret" aria-hidden="true" /><FolderIcon />{name}
+        </button>
+        : <span className="local-folder-name"><span className="local-folder-caret is-none" aria-hidden="true" /><FolderIcon />{name}</span>}
+      <span className="local-folder-note">{fixed || (off ? tr("不同步", "Not synced")
+        : held ? `${countOf(held.files)} · ${formatSize(held.bytes)}` : !path.includes("/") && status?.scan ? tr("空", "Empty") : "")}</span>
+      {!fixed && <button type="button" className="switch" role="switch" aria-checked={!off} disabled={disabled || inherited}
+        aria-label={project.name + " · " + path + " · " + tr("同步", "Sync")}
+        // Leaving a folder out covers everything inside it, so what was left out below it need not be kept.
+        onClick={() => onChange(off ? out.filter((folder) => folder.toLowerCase() !== path.toLowerCase())
+          : [...out.filter((folder) => !holds(path, folder)), path])}>
+        <span />
+      </button>}
+    </div>
+    {open && (children.length > 0
+      ? <ul>{children.map((child) => <SyncFolder key={child} project={project} status={status} rules={rules}
+          disabled={disabled} path={path + "/" + child} onChange={onChange} />)}</ul>
+      : <p className="local-folder-empty">{found || !status?.browse ? tr("没有子文件夹", "No folders inside") : tr("读取中…", "Reading…")}</p>)}
+  </li>;
+}
+
+/**
+ * The folders of a project, each with a switch to leave it out of sync, and each opening to the folders inside it.
+ * On the computer that holds the folder they are read from it, with what each top-level one holds; elsewhere only
+ * the ones left out are known, to put back.
  */
 export function SyncFolders({ project, status, rules, disabled, aside, onChange }: {
-  /** The project's state in words ("尚未同步…", "上次同步 …"), shown on the same line, to the right. */
+  /** The project's state in words ("已同步…", "3 个文件待同步"), shown on the same line, to the right. */
   aside?: string;
   project: LocalProject;
   status?: LocalProgress;
@@ -122,9 +190,8 @@ export function SyncFolders({ project, status, rules, disabled, aside, onChange 
   onChange: (exclude: string[]) => void;
 }) {
   const out = project.exclude ?? [];
-  const isOut = (name: string) => out.some((folder) => folder.toLowerCase() === name.toLowerCase());
-  const names = [...new Set([...(status?.folders ?? []), ...out.filter((folder) => !folder.includes("/"))])]
-    .sort((a, b) => a.localeCompare(b));
+  const names = [...new Map([...(status?.folders ?? []), ...out.map((folder) => folder.split("/")[0])]
+    .map((name) => [name.toLowerCase(), name])).values()].sort((a, b) => a.localeCompare(b));
   // No folder known yet (nothing linked in this browser, or an empty project): the state alone, on its line.
   if (!names.length) return aside ? <p className="local-folders-aside is-alone" role="status">{aside}</p> : null;
   const title = tr("同步文件夹", "Synced folders");
@@ -135,25 +202,13 @@ export function SyncFolders({ project, status, rules, disabled, aside, onChange 
       {aside && <span className="local-folders-aside" role="status">{aside}</span>}
     </summary>
     <ul>
-      {names.map((name) => {
-        const fixed = alwaysExcluded(name) ? tr("默认排除", "Always excluded")
-          : excluded(name, rules) ? tr("已被排除规则排除", "Excluded by a rule") : "";
-        const off = isOut(name);
-        const held = status?.scan?.folders[name];
-        return <li key={name}>
-          <span className="local-folder-name"><FolderIcon />{name}</span>
-          <span className="local-folder-note">{fixed || (off ? tr("不同步", "Not synced")
-            : held ? `${countOf(held.files)} · ${formatSize(held.bytes)}` : status?.scan ? tr("空", "Empty") : "")}</span>
-          {!fixed && <button type="button" className="switch" role="switch" aria-checked={!off} disabled={disabled}
-            aria-label={project.name + " · " + name + " · " + tr("同步", "Sync")}
-            onClick={() => onChange(off ? out.filter((folder) => folder.toLowerCase() !== name.toLowerCase()) : [...out, name])}>
-            <span />
-          </button>}
-        </li>;
-      })}
+      {names.map((name) => <SyncFolder key={name} project={project} status={status} rules={rules}
+        disabled={disabled} path={name} onChange={onChange} />)}
       {root && <li>
-        <span className="local-folder-name">{tr("（根目录下的文件）", "(files in the root)")}</span>
-        <span className="local-folder-note">{countOf(root.files)} · {formatSize(root.bytes)}</span>
+        <div className="local-folder-row">
+          <span className="local-folder-name">{tr("（根目录下的文件）", "(files in the root)")}</span>
+          <span className="local-folder-note">{countOf(root.files)} · {formatSize(root.bytes)}</span>
+        </div>
       </li>}
     </ul>
   </details>;

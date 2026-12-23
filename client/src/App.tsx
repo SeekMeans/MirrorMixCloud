@@ -51,6 +51,12 @@ function sameWorkspacePath(left: string, right: string): boolean {
   return Boolean(left && right) && norm(left) === norm(right);
 }
 
+/** Whether `folder` is `root` or a folder inside it: a CLI that has `cd`'d deeper is still in the same project. */
+function withinWorkspacePath(root: string, folder: string): boolean {
+  const norm = (value: string) => value.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  return Boolean(root && folder) && (norm(folder) === norm(root) || norm(folder).startsWith(norm(root) + "\\"));
+}
+
 /** One line that says what the session is doing right now, and how the strip under the header should look. */
 function describe(state: SessionState | null): { tone: Tone; text: string } {
   if (!state || state.phase === "loading") return { tone: "busy", text: tr("正在读取会话", "Loading the conversation") };
@@ -689,7 +695,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   const title = meta?.title || summary?.title || tr("会话", "Conversation");
   const workspacePath = meta?.workspacePath || summary?.path || "";
   const localProject = target && workspacePath
-    ? catalog?.[target.tool]?.find((group) => group.localId && sameWorkspacePath(group.path, workspacePath))
+    ? catalog?.[target.tool]?.find((group) => group.localId && withinWorkspacePath(group.path, workspacePath))
     : undefined;
   const localModeRef = useRef(localProject?.localMode);
   localModeRef.current = localProject?.localMode;
@@ -738,7 +744,9 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     firstSync.current.add(localId);
     localProgress?.run?.();
   }, [needsFirstSync, localId]);
-  const replying = meta?.status === "running";
+  // Whether a round is under way, read from the transcript: `meta.status` is "running" for as long as the CLI is
+  // attached, replying or not, so it never fell back when a reply ended and the copy was not synced afterwards.
+  const replying = turnOpen(state);
   const wasReplying = useRef({ id: meta?.id, replying });
   useEffect(() => {
     const before = wasReplying.current;

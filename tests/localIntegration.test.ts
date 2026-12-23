@@ -60,6 +60,20 @@ describe("local workspaces end-to-end integration", () => {
       expect(memberCatalog.claude[0].memberPath).toBe("");
       expect(memberCatalog.claude[1]).toMatchObject({ localId: aliceProject.id, projectName: "ERP" });
       expect(memberCatalog.claude[2].memberPath).toBe("sub");
+
+      // A CLI that has changed into a folder of the copy records that folder: its session stays in the project.
+      const session = (id: string, updatedAt: string) => ({ id, title: id, updatedAt, status: "idle", pinned: false, working: false, unseen: false }) as never;
+      const moved = local.catalog({
+        ...baseCatalog,
+        claude: [
+          { path: aliceProject.path, missing: false, sessions: [session("stayed", "2026-12-22T10:00:00.000Z")] },
+          { path: path.join(aliceProject.path, "Website", "src"), missing: false, sessions: [session("moved", "2026-12-22T11:00:00.000Z")] },
+        ],
+      }, alice);
+      const mine = moved.claude.filter((g) => g.path.includes("local-"));
+      expect(mine).toHaveLength(1);
+      expect(mine[0]).toMatchObject({ localId: aliceProject.id, path: aliceProject.path });
+      expect(mine[0].sessions.map((s) => s.id)).toEqual(["moved", "stayed"]);
     } finally {
       local.close();
     }

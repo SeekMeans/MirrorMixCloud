@@ -205,10 +205,20 @@ export function browserFiles(root: FolderHandle, exclude: string[], signal: Abor
   return side;
 }
 
-/** The folders directly inside a linked folder, by name: what the page lists with a switch to leave each out. */
-export async function topFolders(root: FolderHandle): Promise<string[]> {
+/**
+ * The folders directly inside a linked folder, or inside the folder at `path` within it, by name: what the page
+ * lists with a switch to leave each out. A folder that is gone has none.
+ */
+export async function topFolders(root: FolderHandle, path = ""): Promise<string[]> {
+  let dir: FileSystemDirectoryHandle = root;
+  try {
+    for (const part of path ? path.split("/") : []) dir = await dir.getDirectoryHandle(part);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotFoundError") return [];
+    throw error;
+  }
   const names: string[] = [];
-  for await (const entry of root.values()) if (entry.kind === "directory") names.push(entry.name);
+  for await (const entry of (dir as FolderHandle).values()) if (entry.kind === "directory") names.push(entry.name);
   return names.sort((a, b) => a.localeCompare(b));
 }
 
@@ -257,6 +267,7 @@ export async function reconcile(
   let total = 0;
   let skipped = 0;
   let bytes = 0;
+  let changed = 0;
   // Too large to travel on either side: left as it is on both, and its ancestor kept, so it is never a deletion.
   const large = (path: string) => hashAt(here, path) === LARGE || hashAt(there, path) === LARGE;
   const visited = new Set<string>();
@@ -298,9 +309,21 @@ export async function reconcile(
         if (error.message === "local_missing") return null;
         throw error;
       });
-      if ((file?.hash ?? null) !== next) throw new Error("local_conflict");
-      if (file && !push && await digest(decode(file.data)) !== next) throw new Error("local_conflict");
-      const result = await target.write(path, push ? right : left, file?.data ?? null);
+      // A file that is no longer what the listings said (a running service's state file, a database's journal, an
+      // editor saving) is left for the next pass, with its ancestor as it was: nothing is overwritten on a guess.
+      // It used to end the whole pass, so one file a program kept rewriting meant the project never finished.
+      if ((file?.hash ?? null) !== next || (file && !push && await digest(decode(file.data)) !== next)) {
+        changed++;
+        continue;
+      }
+      let result: { hash: Hash };
+      try {
+        result = await target.write(path, push ? right : left, file?.data ?? null);
+      } catch (error) {
+        if ((error as Error).message !== "local_conflict") throw error;
+        changed++;
+        continue;
+      }
       if (result.hash !== next) throw new Error("local_conflict");
       if (push) uploaded++;
       else downloaded++;
@@ -310,7 +333,7 @@ export async function reconcile(
     if (next === null) delete base[path];
     else Object.defineProperty(base, path, { value: next, enumerable: true, configurable: true, writable: true });
   }
-  return { conflicts, uploaded, downloaded, skipped, bytes };
+  return { conflicts, uploaded, downloaded, skipped, bytes, changed };
 }
 
 export async function handleFileRequest(side: FileSide, input: {

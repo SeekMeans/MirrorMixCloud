@@ -129,14 +129,25 @@ export class LocalWorkspaces {
     const view = this.view(this.scope(account));
     const result = { ...catalog };
     for (const tool of supported) {
-      const groups = (catalog[tool] ?? []).filter((g) => !/^local-[a-f0-9-]{36}$/i.test(path.basename(g.path)));
+      // A session is listed under the folder its tool last worked in, and a CLI that has `cd`'d into a folder of
+      // the copy (Website/src, say) records that folder. Such a session is still the project's: it is gathered
+      // into the project's group, so no second "local-…" project shows up beside it after a message.
+      const inCopy = (folder: string) => folder.split(/[\\/]/).some((part) => /^local-[a-f0-9-]{36}$/i.test(part));
+      const groups = (catalog[tool] ?? []).filter((g) => !inCopy(g.path));
       if (view.settings.enabled) {
         const localGroups = [];
         for (const project of view.projects) {
           if (!compatible(tool, project)) continue;
           const old = catalog[tool]?.find((g) => !g.label && !path.relative(g.path, project.path));
+          const below = (catalog[tool] ?? []).filter((g) => {
+            const relative = path.relative(project.path, g.path);
+            return !g.label && !!relative && !relative.startsWith("..") && !path.isAbsolute(relative);
+          });
+          const sessions = below.length
+            ? [...(old?.sessions ?? []), ...below.flatMap((g) => g.sessions)].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            : old?.sessions ?? [];
           localGroups.push({
-            ...old, sessions: old?.sessions ?? [], missing: false, path: project.path,
+            ...old, sessions, missing: false, path: project.path,
             projectName: project.name, localId: project.id, localMode: project.mode,
           });
         }

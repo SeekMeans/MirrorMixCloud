@@ -52,10 +52,10 @@ describe("browser workspace sync", () => {
     const local = memory({ a: "A", b: "", ["__proto__"]: "safe" });
     const cloud = memory({ c: "C", constructor: "name" });
     const base = {};
-    expect(await reconcile(local.side, cloud.side, base, [])).toEqual({ uploaded: 3, downloaded: 2, conflicts: [], skipped: 0, bytes: 10 });
+    expect(await reconcile(local.side, cloud.side, base, [])).toEqual({ uploaded: 3, downloaded: 2, conflicts: [], skipped: 0, bytes: 10, changed: 0 });
     expect(local.files).toEqual(cloud.files);
     expect(base).toEqual(await cloud.side.list());
-    expect(await reconcile(local.side, cloud.side, base, [])).toEqual({ uploaded: 0, downloaded: 0, conflicts: [], skipped: 0, bytes: 0 });
+    expect(await reconcile(local.side, cloud.side, base, [])).toEqual({ uploaded: 0, downloaded: 0, conflicts: [], skipped: 0, bytes: 0, changed: 0 });
     local.files.delete("a");
     cloud.files.delete("c");
     local.files.set("b", "new value");
@@ -110,14 +110,16 @@ describe("browser workspace sync", () => {
       cloud.files.set("a", "intervening edit");
       return read(path);
     };
-    await expect(reconcile(local.side, cloud.side, base, [])).rejects.toThrow("local_conflict");
+    // Left for the next pass, not written over, and no longer the end of the pass for every other file.
+    expect(await reconcile(local.side, cloud.side, base, [])).toMatchObject({ uploaded: 0, changed: 1 });
     expect(cloud.files.get("a")).toEqual("intervening edit");
     expect(base.a).toEqual(hash("old"));
     local.side.read = read;
     local.side.list = async () => ({});
     cloud.files.set("a", "old");
-    await expect(reconcile(local.side, cloud.side, base, [])).rejects.toThrow("local_conflict");
+    expect(await reconcile(local.side, cloud.side, base, [])).toMatchObject({ changed: 1 });
     expect(cloud.files.get("a")).toBe("old");
+    expect(base.a).toEqual(hash("old"));
   });
 
   it("retries only files that did not finish when a transfer was interrupted", async () => {
