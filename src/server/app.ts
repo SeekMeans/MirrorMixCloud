@@ -309,7 +309,7 @@ export function createApp(
       ? users.view().users.map(({ slug, name }) => ({ slug, name, inside: (target: string) => users.inside(slug, target) }))
       : [];
   /** The folder a session's command lines start in, checked to still exist. */
-  const sessionFolder = (tool: ToolId, id: string) => {
+  const sessionFolder = (tool: ToolId, id: string, browseMirror = false) => {
     let cwd = "";
     try {
       cwd = supervisor.getSession(tool, id).workspacePath;
@@ -317,6 +317,8 @@ export function createApp(
       throw new ApiError(404, "unknown_session");
     }
     const folder = cwd ? path.resolve(cwd) : "";
+    const project = folder ? local?.forLaunch(folder, tool)?.project : undefined;
+    if (project?.mode === "remote" && !(browseMirror && project.mirror)) throw new ApiError(409, "local_remote");
     if (!folder || !existsSync(folder) || !statSync(folder).isDirectory()) throw new ApiError(409, "missing_workspace");
     return folder;
   };
@@ -359,6 +361,7 @@ export function createApp(
   const terminalProject = (tool: ToolId, id: string, creating = false): TerminalProject => {
     const cwd = supervisor.getSession(tool, id).workspacePath;
     if (!cwd) throw new ApiError(409, "missing_workspace");
+    if (local?.forLaunch(cwd, tool)?.project.mode === "remote") throw new ApiError(409, "local_remote");
     let root = path.resolve(cwd);
     try { root = realpathSync.native(root); }
     catch { if (creating) throw new ApiError(409, "missing_workspace"); }
@@ -450,7 +453,14 @@ export function createApp(
       if (localRoute && local) {
         response.setHeader("Cache-Control", "no-store");
         if (!request.headers.authorization && request.method === "GET" && url.pathname === "/api/local/agent/download") {
-          const binary = await agentDownload();
+          let binary: Buffer;
+          try {
+            binary = await agentDownload();
+          } catch (error) {
+            // Said in words the page can show, and never as a file: a browser saves whatever a download link returns.
+            console.warn("[local] building the Windows client failed", error);
+            return sendJson(response, 503, { error: error instanceof Error && error.message === "agent_no_compiler" ? "agent_no_compiler" : "agent_build_failed" });
+          }
           response.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment; filename=MirrorMixAgent.exe" });
           return response.end(binary);
         }
@@ -1277,6 +1287,7 @@ export function createApp(
             /* not there */
           }
           if (!isFolder) return sendJson(response, 409, { error: "missing_folder" });
+          local?.binding(path.resolve(folder), null, tool);
           return sendJson(response, 200, windowOf(await supervisor.create(tool, path.resolve(folder), { name, allowNew: true })));
         }
         const project = local?.binding(body.workspacePath, null, tool);
@@ -1313,7 +1324,7 @@ export function createApp(
         const id = url.searchParams.get("id");
         if (!tool || !id) return sendJson(response, 400, { error: "bad_request" });
         scopeSession(member, tool, id);
-        const root = sessionFolder(tool, id);
+        const root = sessionFolder(tool, id, true);
         if (url.pathname === "/api/files") {
           const listing = listFolder(root, url.searchParams.get("dir") ?? "");
           if (!listing) return sendJson(response, 404, { error: "not_found" });
@@ -1550,7 +1561,7 @@ export function createApp(
       sendJson(response, 404, { error: "not_found" });
     } catch (error) {
       if (error instanceof ApiError || error instanceof LocalError) sendJson(response, error.status, { error: error.code });
-      else if (error instanceof Error && /^agent_(offline|busy|invalid)$/.test(error.message)) sendJson(response, 409, { error: error.message });
+      else if (error instanceof Error && /^agent_(offline|busy|invalid|timeout|declined|capture)$/.test(error.message)) sendJson(response, 409, { error: error.message });
       else sendJson(response, 500, { error: "failed" });
     }
   });
@@ -1607,7 +1618,8 @@ export function createApp(
       return;
     }
     const browser = local && url.pathname === "/api/local/browser";
-    if (!browser && url.pathname !== "/api/terminal" && url.pathname !== "/api/live" && url.pathname !== "/api/cmd" && url.pathname !== "/api/ssh/term") {
+    const localTerm = local && url.pathname === "/api/local/term";
+    if (!browser && !localTerm && url.pathname !== "/api/terminal" && url.pathname !== "/api/live" && url.pathname !== "/api/cmd" && url.pathname !== "/api/ssh/term") {
       socket.destroy();
       return;
     }
@@ -1629,6 +1641,31 @@ export function createApp(
     }
     // A user reaches only their own sessions' transcript and terminal; command lines and SSH are the owner's.
     const member = accountOf(request);
+    // The terminal of a project's own paired computer. A user of 用户管理 may have it too: it runs on their PC, not
+    // on this one, and only in a project of their own account.
+    if (localTerm && local) {
+      try {
+        const scope = local.scope(member);
+        const id = url.searchParams.get("id") ?? "";
+        if (scope.owner !== url.searchParams.get("owner") || local.project(scope, id).mode === "ondemand") return socket.destroy();
+        const valid = () => {
+          try {
+            const current = local.scope(accountOf(request));
+            return signedIn(request) && current.owner === scope.owner && current.root === scope.root &&
+              local.project(current, id).mode !== "ondemand";
+          } catch { return false; }
+        };
+        browserSockets.handleUpgrade(request, socket, head, (client) => {
+          activeLinks.set(client, valid);
+          client.once("close", () => activeLinks.delete(client));
+          local.agents.terminal(scope.owner, id, client, {
+            cols: Number(url.searchParams.get("cols")), rows: Number(url.searchParams.get("rows")),
+            shell: url.searchParams.get("shell") ?? undefined,
+          });
+        });
+      } catch { socket.destroy(); }
+      return;
+    }
     if (browser && local) {
       try {
         const scope = local.scope(member);

@@ -39,6 +39,47 @@ describe("the folder-trust question", () => {
 });
 
 describe("creating a session from the page", () => {
+  it("trusts the folder by itself when told to, once, and is ready for a message", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aimiss-autotrust-"));
+    const cwd = path.join(root, "work");
+    mkdirSync(cwd, { recursive: true });
+    const written: string[] = [];
+    let emit: (data: string) => void = () => {};
+    const supervisor = createSupervisor({
+      autoTrust: true,
+      autoTrustDelayMs: 20,
+      bins: { claudeExe: "claude.exe", nodeExe: "node.exe", codexJs: "codex.js" },
+      roots: { claudeProjectsDir: path.join(root, "projects"), codexSessionsDir: path.join(root, "sessions"), claudeDataDir: "" },
+      listProcesses: () => [],
+      pollMs: 20,
+      spawn: () => {
+        setTimeout(() => {
+          emit(CLAUDE_TRUST.join(NL));
+          // The menu is drawn again before the answer lands: it must not be answered twice.
+          emit("\u001b[2J\u001b[H" + CLAUDE_TRUST.join(NL));
+        }, 10);
+        return {
+          pid: 42,
+          write: (data: string) => {
+            written.push(data);
+            if (data.endsWith("\r")) setTimeout(() => emit("\u001b[2J\u001b[H> " + NL + "? for shortcuts"), 30);
+          },
+          resize() {},
+          kill() {},
+          onData: (callback: (data: string) => void) => {
+            emit = callback;
+          },
+          onExit() {},
+        };
+      },
+    });
+    const view = await supervisor.create("claude", cwd, { allowNew: true });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(written).toEqual(["\u001b[B\r"]);
+    expect(supervisor.getSession("claude", view.id).question).toBeUndefined();
+    supervisor.dispose();
+  });
+
   it("starts Claude Code under a chosen id, asks about trust, then takes messages", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "aimiss-create-"));
     const cwd = path.join(root, "work");

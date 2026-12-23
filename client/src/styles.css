@@ -4416,8 +4416,8 @@ a.svc-ports:focus-visible { outline: 2px solid var(--signal); outline-offset: 2p
 }
 .theme-choice button:hover { color: var(--ink); }
 .theme-choice button.active { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(20, 24, 33, 0.14); }
-.settings-page .theme-choice { display: flex; }
-.settings-page .theme-choice button { flex: 1; height: 36px; }
+.settings-page .theme-choice { display: flex; width: 100%; }
+.settings-page .theme-choice button { flex: 1; min-height: 44px; padding: 0 6px; font-size: 14px; }
 
 /* ---------- ☰ at the foot of the tool bar, and the menu it opens beside the bar ---------- */
 
@@ -5202,11 +5202,6 @@ button.pref-row:active { background: var(--rail); }
 .pref-mark[data-tool="claude"] { color: #d97757; }
 .pref-mark[data-tool="deepseek"] { color: #4d6bfe; }
 .pref-mark.is-off { opacity: 0.3; }
-
-/* 外观: three choices in the row itself. */
-.pref-segment { flex: none; display: inline-grid; grid-auto-flow: column; padding: 2px; border-radius: 9px; background: var(--rail); }
-.pref-segment button { height: 30px; padding: 0 11px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; }
-.pref-segment button.is-on { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(15, 31, 38, 0.12); }
 
 @media (prefers-reduced-motion: reduce) {
   .mine-card { transition: none; }

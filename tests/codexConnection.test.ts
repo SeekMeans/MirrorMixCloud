@@ -55,7 +55,9 @@ describe("authenticated Codex connection", () => {
       expect(supervisor.getSession("codex", pending.id).id).toBe(pending.id);
       const first = supervisor.send("codex", pending.id, "-first message");
       if (locked) {
-        await vi.waitFor(() => expect(launches[1]?.args).toEqual(["-c", 'approval_policy="never"', "--", "-first message"]));
+        await vi.waitFor(() => expect(launches[1]?.args).toEqual([
+          "-c", "check_for_update_on_startup=false", "-c", 'approval_policy="never"', "--", "-first message",
+        ]));
         expect(killed).toEqual([123]);
         expect(queueCodex).not.toHaveBeenCalled();
         await expect(supervisor.send("codex", pending.id, "duplicate")).rejects.toMatchObject({ code: "not_idle" });
@@ -122,7 +124,7 @@ describe("authenticated Codex connection", () => {
       const opened = await fetch(`${base}/api/sessions/open`, { method: "POST", headers, body: JSON.stringify({ tool: "codex", id: "thread" }) });
       expect(opened.status).toBe(200);
       expect(await opened.json()).toMatchObject({ status: "running", sendEnabled: true });
-      expect(launches[0]).toMatchObject({ file: "codex.exe", args: ["resume", "thread"] });
+      expect(launches[0]).toMatchObject({ file: "codex.exe", args: ["-c", "check_for_update_on_startup=false", "resume", "thread"] });
       const first = await new Promise<Record<string, unknown>>((resolve, reject) => {
         socket = new WebSocket(`${base.replace("http", "ws")}/api/live?tool=codex&id=thread`, { headers: { cookie, origin: base } });
         socket.once("message", (data) => resolve(JSON.parse(String(data))));

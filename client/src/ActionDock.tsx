@@ -26,7 +26,8 @@ export function ActionDock({
   filesOpen: boolean;
   /** Absent for a user of 用户管理: the command line is the PC owner's alone. */
   onCmd?: () => void;
-  onFiles: () => void;
+  /** Absent where the project's files are not on this host (an on-demand or 远程计算 project): no files, no preview. */
+  onFiles?: () => void;
   /** Phone layout: fold the tools behind one button. */
   mobile?: boolean;
 }) {
@@ -75,7 +76,7 @@ export function ActionDock({
           >
             <ConsoleIcon />
           </button>}
-          <button
+          {onFiles && <button
             type="button"
             className={filesOpen ? "dock-item is-on" : "dock-item"}
             aria-label={filesOpen ? tr("关闭资源管理器", "Close files") : tr("打开资源管理器", "Open files")}
@@ -85,8 +86,8 @@ export function ActionDock({
             onClick={onFiles}
           >
             <FolderIcon />
-          </button>
-          {workspacePath && (
+          </button>}
+          {onFiles && workspacePath && (
             <div className="dock-item-wrap">
               <PreviewButton tool={tool} id={id} />
             </div>

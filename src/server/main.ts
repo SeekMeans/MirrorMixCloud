@@ -33,7 +33,7 @@ import { createWorkstationLock } from "../process/workstationLock";
 import { projectCliPaths, resolveBins, runnableClaude, terminalEnv } from "../process/launch";
 import { createSupervisor } from "../process/supervisor";
 import { bundledFrpcFile, createTunnel, loadRemoteServer } from "../remote/tunnel";
-import { dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataDir";
+import { DATA_DIR_NAME, dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataDir";
 import { readServerConfig, serverMode as mode, serverPorts } from "../settings/serverConfig";
 import { createSettingsStore, detectTools } from "../settings/toolSettings";
 import { readStatusLineQuota } from "../catalog/quotas";
@@ -279,6 +279,8 @@ const workstation = createWorkstationLock();
 const codexGuard = (cwd: string) => users.codexArgs(cwd, usesLegacySandbox(readCodexConfig(process.env.CODEX_HOME || path.join(home, ".codex"))));
 const supervisor = createSupervisor({
   bins,
+  // AIMISS_AUTO_TRUST=0 brings the page's own question back.
+  autoTrust: process.env.AIMISS_AUTO_TRUST !== "0",
   messageLogDir: path.join(dataHome, "message-logs"),
   codexArgsFor: codexGuard,
   desktopOnly,
@@ -302,15 +304,26 @@ const supervisor = createSupervisor({
   // are no longer read: the button named only one window, the panel was read only at a screen lock and went
   // stale for days, and walking the app's window every minute cost more than it told.
   claudeUsage: () => {
-    const primary = path.join(dataHome, "claude-usage.json");
-    const legacy = path.join(os.homedir(), LEGACY_DATA_DIR_NAME, "claude-usage.json");
-    let chosen = primary;
-    try {
-      const pTime = existsSync(primary) ? statSync(primary).mtimeMs : -1;
-      const lTime = legacy !== primary && existsSync(legacy) ? statSync(legacy).mtimeMs : -1;
-      if (lTime > pTime) chosen = legacy;
-    } catch {
-      /* fall back to primary */
+    // The status line script always writes under ~/.mirrormixcloud, whichever instance started the CLI, while a
+    // dev instance keeps its own data one folder down (…/dev): look in both, and in the older MirrorMix's folder,
+    // and take whichever was written last.
+    const candidates = [
+      path.join(dataHome, "claude-usage.json"),
+      path.join(os.homedir(), DATA_DIR_NAME, "claude-usage.json"),
+      path.join(os.homedir(), LEGACY_DATA_DIR_NAME, "claude-usage.json"),
+    ];
+    let chosen = candidates[0];
+    let newest = -1;
+    for (const file of candidates) {
+      try {
+        const at = existsSync(file) ? statSync(file).mtimeMs : -1;
+        if (at > newest) {
+          newest = at;
+          chosen = file;
+        }
+      } catch {
+        /* keep what was chosen so far */
+      }
     }
     return readStatusLineQuota(chosen);
   },
@@ -354,8 +367,9 @@ const supervisor = createSupervisor({
       }
     : {}),
   queueCodex: async (id, cwd, text) => {
-    if (localWorkspaces.forLaunch(cwd, "codex")?.project.mode === "ondemand") {
-      throw new Error("按需工作区需要保持会话终端连接。On-demand workspaces require a connected CLI.");
+    const mode = localWorkspaces.forLaunch(cwd, "codex")?.project.mode;
+    if (mode === "ondemand" || mode === "remote") {
+      throw new Error("此工作区需要保持会话终端连接。This workspace requires a connected CLI.");
     }
     await queueCodexMessage(bins, id, cwd, text, codexGuard(cwd));
   },

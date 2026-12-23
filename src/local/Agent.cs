@@ -17,6 +17,8 @@ using Message = System.Collections.Generic.Dictionary<string, string>;
 
 internal sealed class Binding {
   public string Origin, Folder, Project, Id, Token, FolderId;
+  public bool Remote;
+  public string ApprovedMirror;
   public override string ToString() { return Project == null ? "New pairing / 新配对" : Project + "   " + Origin; }
 
   static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MirrorMixAgent");
@@ -64,9 +66,11 @@ internal sealed class AgentWindow : Form {
   readonly ComboBox saved = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
   readonly TextBox address = new TextBox(), code = new TextBox { UseSystemPasswordChar = true }, folder = new TextBox { ReadOnly = true };
   readonly Button browse = new Button { Text = "Browse / 选择" }, forget = new Button { Text = "Forget / 移除" };
-  readonly Button connect = new Button { Text = "Connect / 连接" }, stop = new Button { Text = "Stop CMD / 停止命令", Enabled = false };
+  readonly Button connect = new Button { Text = "Connect / 连接" }, stop = new Button { Text = "Stop / 停止命令", Enabled = false };
   readonly Button resolve = new Button { Text = "Resolve / 处理冲突", Enabled = false };
   readonly TextBox log = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
+  readonly Label progressText = new Label();
+  readonly ProgressBar progressBar = new ProgressBar();
   CancellationTokenSource lifetime;
   Session session;
 
@@ -81,18 +85,20 @@ internal sealed class AgentWindow : Form {
     Text = "MirrorMixCloud · Windows Agent";
     Font = SystemFonts.MessageBoxFont;
     StartPosition = FormStartPosition.CenterScreen;
-    ClientSize = new Size(650, 468);
+    ClientSize = new Size(650, 514);
     FormBorderStyle = FormBorderStyle.FixedSingle;
     MaximizeBox = false;
     Row(18, "Project / 项目", saved, forget);
     Row(60, "URL / 网站地址", address);
     Row(102, "Pair code / 配对码", code);
     Row(144, "Folder / 本机目录", folder, browse);
-    Add(new Label { Text = "Sync runs while connected. Commands need local approval. Closing stops the session.\r\n连接时双向同步，命令需在此确认。关闭窗口会断开连接并停止命令。" }, 18, 188, 618, 46);
+    Add(new Label { Text = "Check the mode when connecting. Commands and screenshots require approval.\r\n连接时请核对工作模式。命令和截图需在此确认，关闭窗口将停止任务。" }, 18, 188, 618, 46);
     Add(connect, 18, 239, 192, 36);
     Add(stop, 224, 239, 192, 36);
     Add(resolve, 430, 239, 202, 36);
-    Add(log, 18, 289, 614, 161);
+    Add(progressText, 18, 285, 614, 21);
+    Add(progressBar, 18, 309, 614, 10);
+    Add(log, 18, 335, 614, 161);
 
     saved.SelectedIndexChanged += (s, e) => {
       Binding item = (Binding)saved.SelectedItem;
@@ -141,13 +147,23 @@ internal sealed class AgentWindow : Form {
       connect.Text = "Disconnect / 断开";
       saved.Enabled = address.Enabled = code.Enabled = browse.Enabled = forget.Enabled = false;
       code.Clear();
-      stop.Enabled = resolve.Enabled = true;
+      stop.Enabled = true;
+      resolve.Enabled = false;
       try {
         using (var lease = new FileStream(Path.Combine(item.Folder, ".mirrormix-agent.lock"), FileMode.CreateNew,
             FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose)) {
           bool confirmed = false;
           while (!lifetime.IsCancellationRequested) {
             session = new Session(item, Write, Confirm, Resolve);
+            session.OnConnected = remote => BeginInvoke(new Action(() => {
+              resolve.Enabled = !remote && lifetime != null;
+              progressText.Text = remote ? "Remote compute / 远程计算" : "Sync / 双向同步";
+              progressBar.Value = 0;
+            }));
+            session.OnProgress = (label, percent) => BeginInvoke(new Action(() => {
+              progressText.Text = label;
+              progressBar.Value = percent;
+            }));
             try {
               Write("Connecting / 正在连接 " + item.Origin);
               await Task.Run(() => session.Run(pairing, confirmed, lifetime.Token));
@@ -172,6 +188,8 @@ internal sealed class AgentWindow : Form {
         connect.Text = "Connect / 连接";
         connect.Enabled = saved.Enabled = true;
         stop.Enabled = resolve.Enabled = false;
+        progressText.Text = "";
+        progressBar.Value = 0;
         Reload(item.Id);
         Write("Disconnected / 已断开");
       }
@@ -256,13 +274,24 @@ internal sealed class Session {
   readonly Func<string, CancellationToken, bool> confirm;
   readonly Func<string, CancellationToken, bool?> resolve;
   int requested;
+  readonly AutoResetEvent refreshSync = new AutoResetEvent(false);
+  string mirror, declinedMirror, phase;
+  readonly Stopwatch progressTimer = new Stopwatch();
+  int total, uploaded, downloaded, conflicts;
   readonly ClientWebSocket socket = new ClientWebSocket();
   readonly object sending = new object(), syncing = new object();
   CancellationToken token;
   ProjectSync sync;
   CancellationTokenSource command;
+  // The page's interactive terminal: one per connection, allowed once by the person at this PC, then left open
+  // for as long as they use it. Unlike a one-off command, what is typed into it cannot be shown for approval first.
+  PseudoTerminal terminal;
+  readonly object terminalGate = new object();
+  bool terminalAllowed, terminalOpening;
   string identity, lastError;
   public bool Connected { get; private set; }
+  public Action<bool> OnConnected;
+  public Action<string, int> OnProgress;
   public bool Revoked { get; private set; }
 
   public Session(Binding item, Action<string> log, Func<string, CancellationToken, bool> confirm,
@@ -274,7 +303,7 @@ internal sealed class Session {
   }
 
   void Send(object value) {
-    var data = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(value));
+    var data = Encoding.UTF8.GetBytes(new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 }.Serialize(value));
     lock (sending) {
       socket.SendAsync(new ArraySegment<byte>(data), WebSocketMessageType.Text, true, token).GetAwaiter().GetResult();
     }
@@ -290,7 +319,8 @@ internal sealed class Session {
         break;
       }
       offset += frame.Count;
-      if (frame.EndOfMessage) return new JavaScriptSerializer().Deserialize<Message>(Encoding.UTF8.GetString(bytes, 0, offset));
+      if (frame.EndOfMessage) return new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 }.Deserialize<Message>(Encoding.UTF8.GetString(bytes, 0, offset));
+      if (offset == bytes.Length && bytes.Length < 16 * 1024 * 1024) Array.Resize(ref bytes, bytes.Length * 2);
     }
     throw new IOException("Disconnected / 已断开");
   }
@@ -312,12 +342,18 @@ internal sealed class Session {
       if (welcome["type"] != "welcome") throw new IOException("Invalid response / 无效响应");
       string project = welcome["owner"] + " · " + welcome["name"];
       identity = item.Origin + "\r\n" + project + "\r\n" + item.Folder + "\r\n\r\n";
-      if (!confirmed && !confirm(identity +
-          "Sync files both ways, including overwrites and deletions? Files may be accessible to cloud tools. Use a dedicated folder with a backup.\r\n" +
-          "允许双向同步（包括覆盖和删除）？云端工具可以访问项目文件。请使用已备份的项目专用目录。", token)) {
+      bool remote = welcome.ContainsKey("mode") && welcome["mode"] == "remote";
+      if (item.Token != null && remote != item.Remote) throw new IOException("Mode changed, pair again / 模式已变更，请重新配对");
+      item.Remote = remote;
+      if (remote) identity = "Remote compute / 远程计算 · " + Environment.MachineName + "\r\n" + identity;
+      string description = remote
+        ? "Remote compute: allow AI to list, read, edit and delete project files directly? Requested data is sent to the host and AI. No automatic copy.\r\n远程计算：允许 AI 直接列出、读取、修改和删除项目文件？请求的数据会发送至主机和 AI，不会自动同步整个目录。"
+        : "Sync files both ways, including overwrites and deletions? Files may be accessible to cloud tools. Use a dedicated folder with a backup.\r\n" +
+          "允许双向同步（包括覆盖和删除）？云端工具可以访问项目文件。请使用已备份的项目专用目录。";
+      if (!confirmed && !confirm(identity + description, token)) {
         throw new OperationCanceledException();
       }
-      Send(new { type = "ready", folder = item.Folder });
+      Send(new { type = "ready", folder = item.Folder, mode = remote ? "remote" : "sync", canSync = true, term = true, computer = remote ? Environment.MachineName : null });
       if (Receive()["type"] != "connected") throw new IOException("Pairing failed / 配对失败");
       if (item.Token == null) {
         item.Project = project;
@@ -326,15 +362,28 @@ internal sealed class Session {
         item.Save();
       }
       Connected = true;
-      log("Connected / 已连接 " + project);
+      if (OnConnected != null) OnConnected(remote);
+      log((remote ? "Remote compute / 远程计算 " : "Connected / 已连接 ") + project);
       using (sync = new ProjectSync(item.Origin, welcome["id"], item.Token, item.Folder, item.FolderId, item.State, token)) {
+        sync.Progress = Progress;
         var syncingTask = Task.Run(() => BackgroundSync());
-        Task running = null, preview = null;
+        Task files = Task.FromResult(0);
+        Task running = null, preview = null, screenshot = null;
         try {
           while (!token.IsCancellationRequested) {
             var message = Receive();
             switch (message["type"]) {
+              case "refreshSync": refreshSync.Set(); break;
+              case "remote":
+                if (!remote) throw new IOException("Invalid mode");
+                if (message["op"] == "screenshot") {
+                  if (screenshot != null && !screenshot.IsCompleted)
+                    Send(new { type = "result", requestId = message["requestId"], error = "agent_busy" });
+                  else screenshot = Task.Run(() => RemoteRequest(message));
+                } else files = files.ContinueWith(_ => RemoteRequest(message), token);
+                break;
               case "stop": Stop(); break;
+              case "term": Terminal(message); break;
               case "preview":
                 int port = int.Parse(message["port"]);
                 if (port < 1 || port > 65535) throw new IOException("Invalid port / 端口无效");
@@ -351,17 +400,81 @@ internal sealed class Session {
                 if (running != null) running.GetAwaiter().GetResult();
                 command = CancellationTokenSource.CreateLinkedTokenSource(token);
                 string line = message["command"];
-                running = Task.Run(() => Execute(line, command.Token));
+                bool powershell = remote && message.ContainsKey("shell") && message["shell"] == "powershell";
+                running = Task.Run(() => Execute(line, powershell, command.Token));
                 break;
             }
           }
         } finally {
           active.Cancel();
+          CloseTerminal();
           if (preview != null) preview.GetAwaiter().GetResult();
+          if (screenshot != null) screenshot.GetAwaiter().GetResult();
           if (running != null) running.GetAwaiter().GetResult();
+          try { files.GetAwaiter().GetResult(); } catch (OperationCanceledException) {}
           syncingTask.GetAwaiter().GetResult();
         }
       }
+    }
+  }
+
+  void RemoteRequest(Message message) {
+    object result = null;
+    string error = null;
+    try {
+      token.ThrowIfCancellationRequested();
+      if (message["op"] == "screenshot") result = Capture(int.Parse(message["port"]));
+      else lock (syncing) result = sync.Direct(message);
+    } catch (Exception ex) {
+      log(ex.Message);
+      error = ex is FileNotFoundException || ex is DirectoryNotFoundException ? "local_missing" :
+        ex.Message == "local_conflict" || ex.Message == "local_too_large" || ex.Message == "agent_declined"
+          ? ex.Message : message["op"] == "screenshot" ? "agent_capture" : "local_denied";
+    }
+    if (!token.IsCancellationRequested) Send(new { type = "result", requestId = message["requestId"], result, error });
+  }
+
+  string Capture(int port) {
+    if (port < 1 || port > 65535) throw new IOException("Invalid port / 端口无效");
+    string url = "http://127.0.0.1:" + port + "/";
+    string browser = null;
+    foreach (var location in new[] { Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles }) {
+      foreach (string exe in new[] { @"Microsoft\Edge\Application\msedge.exe", @"Google\Chrome\Application\chrome.exe" }) {
+        string candidate = Path.Combine(Environment.GetFolderPath(location), exe);
+        if (Path.IsPathRooted(candidate) && File.Exists(candidate)) browser = candidate;
+      }
+    }
+    if (browser == null) throw new IOException("Install Chrome or Edge / 请安装 Chrome 或 Edge");
+    using (var approval = CancellationTokenSource.CreateLinkedTokenSource(token)) {
+      approval.CancelAfter(25000);
+      if (!confirm(identity + "Capture this site in a new browser and send the screenshot to the website or AI?\r\n在独立浏览器中打开此页面并将截图发送至网站或 AI？\r\n" + url, approval.Token))
+        throw new IOException("agent_declined");
+    }
+    lock (syncing) sync.CheckAccess();
+    token.ThrowIfCancellationRequested();
+    string temp = Path.Combine(Path.GetTempPath(), "MirrorMix-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(temp);
+    try {
+      string image = Path.Combine(temp, "preview.png");
+      var start = new ProcessStartInfo(browser, "--headless --no-first-run --disable-extensions --disable-background-networking " +
+          "--window-size=1440,900 --virtual-time-budget=3500 --user-data-dir=\"" + Path.Combine(temp, "profile") +
+          "\" --screenshot=\"" + image + "\" " + url) {
+        UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = temp
+      };
+      using (var browserProcess = Process.Start(start)) {
+        var elapsed = Stopwatch.StartNew();
+        while (!browserProcess.WaitForExit(200)) {
+          if (token.IsCancellationRequested || elapsed.ElapsedMilliseconds > 20000) {
+            browserProcess.Kill();
+            throw new IOException("Screenshot timed out / 截图超时");
+          }
+        }
+        if (browserProcess.ExitCode != 0 || !File.Exists(image) || new FileInfo(image).Length > 8388608)
+          throw new IOException("Capture failed / 截图失败");
+        return Convert.ToBase64String(File.ReadAllBytes(image));
+      }
+    } finally {
+      try { Directory.Delete(temp, true); } catch (IOException) {} catch (UnauthorizedAccessException) {}
     }
   }
 
@@ -370,29 +483,152 @@ internal sealed class Session {
     if (current != null) current.Cancel();
   }
 
-  public void Resolve() { Interlocked.Exchange(ref requested, 1); }
+  void CloseTerminal() {
+    PseudoTerminal current;
+    lock (terminalGate) {
+      current = terminal;
+      terminal = null;
+    }
+    if (current != null) current.Dispose();
+  }
+
+  static int Number(Message message, string key, int fallback) {
+    int value;
+    return message.ContainsKey(key) && int.TryParse(message[key], out value) ? value : fallback;
+  }
+
+  // What the page's terminal asks for: open, input (base64 of the bytes typed), resize, close.
+  void Terminal(Message message) {
+    string op = message.ContainsKey("op") ? message["op"] : "";
+    if (op == "close") { CloseTerminal(); return; }
+    PseudoTerminal current;
+    lock (terminalGate) current = terminal;
+    if (op == "input") {
+      if (current != null && message.ContainsKey("data")) current.Write(Convert.FromBase64String(message["data"]));
+      return;
+    }
+    if (op == "resize") {
+      if (current != null) current.Resize(Number(message, "cols", 120), Number(message, "rows", 30));
+      return;
+    }
+    if (op != "open") return;
+    lock (terminalGate) {
+      if (terminal != null || terminalOpening) return;
+      terminalOpening = true;
+    }
+    bool powershell = message.ContainsKey("shell") && message["shell"] == "powershell";
+    int cols = Number(message, "cols", 120), rows = Number(message, "rows", 30);
+    Task.Run(() => {
+      string error = null;
+      try {
+        if (!terminalAllowed) {
+          if (!confirm(identity + "Open an interactive terminal on this PC for the website? Everything typed there runs as this Windows user without further prompts, and can reach files outside this folder. Output is sent to the website.\r\n" +
+              "允许网站在本机打开交互式终端？之后在其中输入的命令都会以当前 Windows 用户直接执行，不再逐条确认，并且可以访问此目录以外的文件。输出会传送到网站。", token)) {
+            throw new IOException("Declined / 已拒绝");
+          }
+          terminalAllowed = true;
+        }
+        token.ThrowIfCancellationRequested();
+        // The prompt can outlive a network outage or revocation. Recheck before starting anything.
+        lock (syncing) sync.CheckAccess();
+        PseudoTerminal started = null;
+        started = new PseudoTerminal(item.Folder, powershell, cols, rows,
+          bytes => { try { Send(new { type = "term", kind = "data", data = Convert.ToBase64String(bytes) }); } catch (Exception) {} },
+          code => {
+            lock (terminalGate) { if (terminal == started) terminal = null; }
+            try { if (!token.IsCancellationRequested) Send(new { type = "term", kind = "exit", code }); } catch (Exception) {}
+          });
+        lock (terminalGate) terminal = started;
+        log("Terminal opened / 已打开终端");
+      } catch (OperationCanceledException) {
+      } catch (Exception ex) {
+        error = ex.GetBaseException().Message;
+        log(error);
+      } finally {
+        lock (terminalGate) terminalOpening = false;
+      }
+      if (error != null && !token.IsCancellationRequested) {
+        try { Send(new { type = "term", kind = "exit", code = (int?)null, error }); } catch (Exception) {}
+      }
+    });
+  }
+
+  public void Resolve() { Interlocked.Exchange(ref requested, 1); refreshSync.Set(); }
 
   bool? Choose(string details) {
     return resolve(identity + "Keep one version. The other will be overwritten or deleted.\r\n" +
       "请选择保留哪个版本，另一端将被覆盖或删除。\r\n\r\n" + details, token);
   }
 
+  void Progress(string next, int count, int up, int down, int skipped) {
+    // Preserve the last meaningful transfer between unchanged background scans.
+    if (phase == "done" && (next == "scanning" || next == "done" && count == 0)) return;
+    total = count; uploaded = up; downloaded = down; conflicts = skipped;
+    if (phase == next && (next == "upload" || next == "download") && progressTimer.ElapsedMilliseconds < 200) return;
+    phase = next;
+    progressTimer.Restart();
+    Send(new { type = "syncProgress", mirror, phase, total, uploaded, downloaded, conflicts, error = phase == "error" ? lastError : null });
+    if (OnProgress != null) {
+      string label = phase == "approval" ? "Awaiting approval / 等待授权" : phase == "declined" ? "Declined / 未授权" :
+        phase == "scanning" ? "Scanning / 正在扫描" : phase == "upload" ? "Upload / 上传" :
+        phase == "download" ? "Download / 下载" : phase == "error" ? "Failed / 同步失败" :
+        phase == "conflict" ? "Conflicts / 冲突 " + conflicts : "Synced / 已同步";
+      int done = uploaded + downloaded;
+      int percent = total > 0 ? done * 100 / total : phase == "done" ? 100 : 0;
+      OnProgress(label + (total > 0 ? "   " + done + "/" + total + " · " + percent + "%" : ""), percent);
+    }
+  }
+
+  bool AllowSync() {
+    if (!item.Remote) return true;
+    string current;
+    lock (syncing) current = sync.CheckAccess();
+    if (current != mirror) {
+      mirror = current;
+      phase = lastError = null;
+      if (OnConnected != null) OnConnected(true);
+    }
+    if (mirror == null || mirror == declinedMirror) return false;
+    if (item.ApprovedMirror != mirror) {
+      Progress("approval", 0, 0, 0, 0);
+      if (!confirm(identity + "Sync files both ways with this account's MMC workspace, including overwrites and deletions?\r\n允许与此账号的 MMC 工作区双向同步吗？覆盖和删除也会同步，请先备份。", token)) {
+        declinedMirror = mirror;
+        if (!token.IsCancellationRequested) Progress("declined", 0, 0, 0, 0);
+        return false;
+      }
+      item.ApprovedMirror = mirror;
+      item.Save();
+    }
+    if (OnConnected != null && (phase == null || phase == "approval")) OnConnected(false);
+    return true;
+  }
+
   void BackgroundSync() {
+    var wait = new WaitHandle[] { token.WaitHandle, refreshSync };
     while (!token.IsCancellationRequested) {
-      string error = "";
       try {
-        lock (syncing) {
-          if (Interlocked.Exchange(ref requested, 0) == 1 && resolve != null) sync.Run(Choose);
-          else sync.Run();
+        if (AllowSync()) {
+          lock (syncing) {
+            bool choose = Interlocked.Exchange(ref requested, 0) == 1 && resolve != null;
+            sync.Run(choose ? (Func<string, bool?>)Choose : null, mirror);
+          }
+          if (lastError != "") log("Synced / 已同步");
+          if (!string.IsNullOrEmpty(lastError) && !item.Remote) Send(new { type = "error", text = "" });
+          lastError = "";
         }
-      }
-      catch (Exception ex) { error = ex.GetBaseException().Message; }
-      if (!token.IsCancellationRequested && error != lastError) {
-        log(error == "" ? "Synced / 已同步" : error);
-        if (error != "" || !string.IsNullOrEmpty(lastError)) Send(new { type = "error", text = error });
+      } catch (Exception ex) {
+        if (token.IsCancellationRequested) break;
+        string error = ex.GetBaseException().Message;
+        if (error != lastError) log(error);
         lastError = error;
+        if (phase != "conflict") Progress("error", total, uploaded, downloaded, conflicts);
+        if (!item.Remote) Send(new { type = "error", text = error });
       }
-      token.WaitHandle.WaitOne(5000);
+      // No timer (2026-12-22): after the pass made on connecting, the next one waits for MMC's word, sent when a
+      // message goes out, when its reply ends, and when a setting of the project changes, or for 处理冲突 here.
+      // A pass that failed is tried again in a while, so a dropped connection does not leave it stuck.
+      if (string.IsNullOrEmpty(lastError)) WaitHandle.WaitAny(wait);
+      else WaitHandle.WaitAny(wait, 30000);
     }
   }
 
@@ -406,16 +642,21 @@ internal sealed class Session {
     }
   }
 
-  void Execute(string line, CancellationToken cancelled) {
+  void Execute(string line, bool powershell, CancellationToken cancelled) {
     int? code = null;
     string error = "";
     try {
       if (string.IsNullOrWhiteSpace(line) || line.Length > 2000 || Regex.IsMatch(line, @"[\p{Cc}\p{Cf}\u2028\u2029]"))
         throw new IOException("Invalid command / 无效命令");
-      lock (syncing) { cancelled.ThrowIfCancellationRequested(); sync.Run(); }
+      lock (syncing) {
+        cancelled.ThrowIfCancellationRequested();
+        string current = item.Remote ? sync.CheckAccess() : null;
+        if (!item.Remote || (current != null && current == item.ApprovedMirror && current == mirror)) sync.Run(null, current);
+      }
       cancelled.ThrowIfCancellationRequested();
-      if (!confirm(identity + "Run CMD as this Windows user? It can access files outside this folder. Output is sent to the website.\r\n" +
-          "以当前 Windows 用户运行 CMD？命令可访问此目录以外的文件，输出会传送到网站。\r\n\r\n" + line, cancelled)) {
+      string shell = powershell ? "PowerShell" : "CMD";
+      if (!confirm(identity + "Run " + shell + " as this Windows user? It can access files outside this folder. Output is sent to the website.\r\n" +
+          "以当前 Windows 用户运行 " + shell + "？命令可访问此目录以外的文件，输出会传送到网站。\r\n\r\n" + line, cancelled)) {
         cancelled.ThrowIfCancellationRequested();
         throw new IOException("Declined / 已拒绝");
       }
@@ -423,7 +664,9 @@ internal sealed class Session {
       // The prompt can outlive a network outage or revocation. Recheck before starting anything.
       lock (syncing) sync.CheckAccess();
       cancelled.ThrowIfCancellationRequested();
-      var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/D /S /C \"" + line + "\"") {
+      string exe = powershell ? @"WindowsPowerShell\v1.0\powershell.exe" : "cmd.exe";
+      string args = powershell ? "-NoLogo -NoProfile -NonInteractive -Command " + QuoteArgument(line) : "/D /S /C \"" + line + "\"";
+      var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, exe), args) {
         WorkingDirectory = item.Folder, UseShellExecute = false,
         RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
         StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
@@ -448,5 +691,18 @@ internal sealed class Session {
       catch (Exception ex) { error = ex.GetBaseException().Message; }
     log(code.HasValue ? "Exit / 退出码 " + code : error);
     if (!token.IsCancellationRequested) Send(new { type = "exit", code, error });
+  }
+
+  // Windows argv quoting for a single -Command argument, including quotes and trailing backslashes.
+  static string QuoteArgument(string line) {
+    var quoted = new StringBuilder("\"");
+    int slashes = 0;
+    foreach (char c in line) {
+      if (c == '\\') { slashes++; continue; }
+      quoted.Append('\\', c == '"' ? slashes * 2 + 1 : slashes);
+      quoted.Append(c);
+      slashes = 0;
+    }
+    return quoted.Append('\\', slashes * 2).Append('"').ToString();
   }
 }

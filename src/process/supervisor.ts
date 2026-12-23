@@ -230,6 +230,13 @@ export interface TerminalSocket {
 
 export interface SupervisorOptions {
   messageLogDir?: string;
+  /**
+   * Answer a CLI's "do you trust this folder?" with yes as soon as it shows, instead of leaving it to the page's
+   * banner. Off unless set, so the banner and `answer` still work as before where it is not wanted.
+   */
+  autoTrust?: boolean;
+  /** How long after the question shows the first answer is sent. Tests shorten it. */
+  autoTrustDelayMs?: number;
   spawn: SpawnFn;
   bins: ToolBins;
   roots: CatalogRoots;
@@ -798,12 +805,14 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       status: runtime.status,
       sendEnabled,
       ...(runtime.webFollowUpError ? { queueError: runtime.webFollowUpError } : {}),
-      ...(!screenReady && runtime.status === "running" ? { inputPrompt: runtime.mirror.prompt() } : {}),
+      // The trust question has its banner (or is answered here): its menu is not also shown as a terminal question.
+      ...(!screenReady && !trusting && runtime.status === "running" ? { inputPrompt: runtime.mirror.prompt() } : {}),
       ...(runtime.exitNote && runtime.status !== "running" ? { exitNote: runtime.exitNote } : {}),
       attached: runtime.inbox && !runtime.pty ? (runtime.tool === "codex" ? "desktop" : "claude") : "process",
       ...(runtime.takenOver ? { takenOver: true } : {}),
       ...(dshAppOnly ? { readOnlyReason: "deepseek_app_session" } : agyAppOnly ? { readOnlyReason: "antigravity_app_session" } : {}),
-      ...(trusting ? { question: "trust" as const } : {}),
+      // With auto trust the question is being answered here; the page is not asked, and only sees a session starting.
+      ...(trusting && !options.autoTrust ? { question: "trust" as const } : {}),
       ...((() => {
         const prompt = trusting ? undefined : promptFor(runtime, stored, !turnComplete || Boolean(running));
         return prompt ? { prompt } : {};
@@ -908,10 +917,37 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     runtime.ptyStartedAt = Date.now();
     runtime.mirror.replyWith((data) => runtime.pty?.write(data));
     let skippedUpdate = false;
+    // The owner's decision (2026-12-22): a folder a CLI has not run in is trusted without asking, so a first
+    // session is not held up by a question most people only click through. The answer is not sent the moment the
+    // menu shows: Claude Code ignores Enter for an instant after drawing a dialog (seen 2026-12-22 on 2.1.332: the
+    // arrow moved the highlight and the Enter was dropped, leaving the question up for good). So it is sent a
+    // moment later, from the screen as it is then, and again while the menu is still there.
+    let trusting: ReturnType<typeof setTimeout> | undefined;
+    let trustTries = 0;
+    const answerTrustSoon = (delay: number) => {
+      if (trusting || trustTries >= 8) return;
+      trusting = setTimeout(() => {
+        trusting = undefined;
+        timers.delete(timer);
+        if (runtime.pty !== pty) return;
+        const keys = trustKeys(runtime.mirror.lines(), "trust");
+        if (!keys) return;
+        trustTries += 1;
+        pty.write(keys);
+        answerTrustSoon(1500);
+      }, delay);
+      const timer = trusting;
+      timers.add(timer);
+    };
     pty.onData((data) => {
       runtime.buffer = (runtime.buffer + data).slice(-2_000_000);
-      runtime.mirror.write(data, runtime.tool === "codex" ? () => {
-        if (skippedUpdate || runtime.pty !== pty || !asksForCodexUpdate(runtime.mirror.lines())) return;
+      runtime.mirror.write(data, runtime.tool === "codex" || options.autoTrust ? () => {
+        if (runtime.pty !== pty) return;
+        if (options.autoTrust && asksForTrust(runtime.mirror.lines())) {
+          answerTrustSoon(options.autoTrustDelayMs ?? 900);
+          return;
+        }
+        if (runtime.tool !== "codex" || skippedUpdate || !asksForCodexUpdate(runtime.mirror.lines())) return;
         // Escape selects Skip for this invocation. Enter would select the highlighted update.
         skippedUpdate = true;
         pty.write("\u001b");

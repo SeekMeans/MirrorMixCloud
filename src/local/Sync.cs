@@ -23,12 +23,25 @@ internal sealed class ProjectSync : IDisposable {
   static readonly Regex Secret = new Regex(@"^(\.env|\.mirrormix-|id_(rsa|dsa|ecdsa|ed25519))|\.(key|pem|pfx|p12|jks|keystore)$");
   static readonly Regex Device = new Regex(@"^(con|prn|aux|nul|conin\$|conout\$|(lpt|com)[0-9¹²³]) *(\.|$)|~[0-9]+(\.|$)");
   const int MaxFile = 8388608;
+  // What a listing gives in place of a hash for a file over MaxFile (src/shared/local.ts: LARGE). Such a file is
+  // left alone on both sides; it is still listed, because a path missing from a listing means a deletion.
+  const string Large = "large";
+  // Each file's hash as last read, by its length and write time. A folder has no cap on its size any more and is
+  // scanned every few seconds, so only what changed is read again.
+  readonly Dictionary<string, Tuple<long, long, string>> hashes = new Dictionary<string, Tuple<long, long, string>>();
   readonly string root, rootId, state;
   readonly HttpClient http;
   readonly CancellationToken cancellation;
-  readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+  // A listing of a large project runs to many megabytes; one file's request stays under 12 MiB as before.
+  readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
   Manifest baseline;
   string[] rules;
+  string mirror;
+  public Action<string, int, int, int, int> Progress;
+  sealed class Access {
+    public string[] exclude { get; set; }
+    public string mirror { get; set; }
+  }
 
   public ProjectSync(string origin, string id, string token, string folder, string folderId, string stateFile, CancellationToken cancellation) {
     root = folder;
@@ -39,19 +52,25 @@ internal sealed class ProjectSync : IDisposable {
     http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
     http.BaseAddress = new Uri(origin + "/api/local/projects/" + Uri.EscapeDataString(id) + "/");
     http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+    http.DefaultRequestHeaders.Add("X-Local-Client", "mirror");
     http.MaxResponseContentBufferSize = json.MaxJsonLength;
   }
 
   public void Dispose() { http.Dispose(); }
 
-  public void CheckAccess() {
-    rules = Request<Dictionary<string, string[]>>("")["exclude"];
+  public string CheckAccess() {
+    var access = Request<Access>("");
+    if (access.exclude == null) throw new IOException("Missing exclusion rules / 缺少排除规则");
+    rules = access.exclude;
+    mirror = access.mirror;
     if (FolderId(root) != rootId) throw new IOException("Folder replaced / 文件夹已变更");
+    return mirror;
   }
 
   T Request<T>(string suffix, object body = null, bool checkDeleted = false) {
     var url = suffix == "" ? http.BaseAddress.AbsoluteUri.TrimEnd('/') : suffix;
     using (var req = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Put, url)) {
+      if (suffix != "" && mirror != null) req.Headers.Add("X-Local-Mirror", mirror);
       if (body != null) req.Content = new StringContent(json.Serialize(body), Encoding.UTF8, "application/json");
       using (var response = http.SendAsync(req, cancellation).GetAwaiter().GetResult()) {
         var raw = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
@@ -74,11 +93,14 @@ internal sealed class ProjectSync : IDisposable {
         p.Length == 0 || p.Length > 255 || p.EndsWith(" ") || p.EndsWith(".") ||
         p.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || Device.IsMatch(p) || Blocked.Contains(p) || Secret.IsMatch(p))) return true;
     foreach (string raw in rules) {
-      string pattern = Regex.Replace(raw.Trim().Replace('\\', '/'), @"^\.?/", "").TrimEnd('/').ToLowerInvariant();
+      string plain = raw.Trim().Replace('\\', '/');
+      // A leading slash ties a single name to the project's root: how a project's own excluded folders are written.
+      bool rooted = plain.StartsWith("/");
+      string pattern = Regex.Replace(plain, @"^\.?/", "").TrimEnd('/').ToLowerInvariant();
       if (pattern == "") continue;
       if (pattern.StartsWith("*")) {
         if (parts.Any(p => p.EndsWith(pattern.Substring(1), StringComparison.Ordinal))) return true;
-      } else if (pattern.Contains("/") ? lower == pattern || lower.StartsWith(pattern + "/", StringComparison.Ordinal) : parts.Contains(pattern)) {
+      } else if ((rooted || pattern.Contains("/")) ? lower == pattern || lower.StartsWith(pattern + "/", StringComparison.Ordinal) : parts.Contains(pattern)) {
         return true;
       }
     }
@@ -149,10 +171,26 @@ internal sealed class ProjectSync : IDisposable {
       if ((attr & FileAttributes.Directory) != 0) {
         Scan(sub, local, ref bytes);
       } else {
+        var stat = new System.IO.FileInfo(path);
+        long length = stat.Length, written = stat.LastWriteTimeUtc.Ticks;
+        if (length > MaxFile) {
+          local.Add(sub, Large);
+          continue;
+        }
+        Tuple<long, long, string> known;
+        // A file written in the last two seconds is read again: an edit within the clock's resolution could leave
+        // its length and time as they were.
+        if (hashes.TryGetValue(sub, out known) && known.Item1 == length && known.Item2 == written &&
+            (DateTime.UtcNow - stat.LastWriteTimeUtc).TotalSeconds > 2) {
+          bytes += length;
+          local.Add(sub, known.Item3);
+          continue;
+        }
         var data = Read(path);
         bytes += data.Length;
-        if (bytes > 256 * 1024 * 1024 || local.Count >= 5000) throw new IOException("> 256 MiB / 5000 files 文件");
-        local.Add(sub, Hash(data));
+        string hash = Hash(data);
+        hashes[sub] = Tuple.Create(length, written, hash);
+        local.Add(sub, hash);
       }
     }
   }
@@ -169,6 +207,33 @@ internal sealed class ProjectSync : IDisposable {
       data = Convert.FromBase64String(result["data"]);
       if (data.Length > MaxFile || Hash(data) != hash) throw new IOException(path);
     }
+    Replace(path, previous, data);
+  }
+
+  public object Direct(Dictionary<string, string> message) {
+    CheckAccess();
+    if (message["op"] == "list") {
+      var files = new Manifest();
+      long total = 0;
+      Scan("", files, ref total);
+      return files;
+    }
+    string path = message["path"];
+    string file = SafePath(path);
+    if (message["op"] == "read") {
+      byte[] content = Read(file);
+      return new { hash = Hash(content), data = Convert.ToBase64String(content) };
+    }
+    if (message["op"] != "write") throw new IOException("local_invalid");
+    string previous = message["base"];
+    byte[] next = message["data"] == null ? null : Convert.FromBase64String(message["data"]);
+    if (next != null && next.Length > MaxFile) throw new IOException("local_too_large");
+    if (previous == null && File.Exists(file)) throw new IOException("local_conflict");
+    if (next != null || previous != null) Replace(path, previous, next);
+    return new { hash = next == null ? null : Hash(next) };
+  }
+
+  void Replace(string path, string previous, byte[] data) {
     var file = SafePath(path);
     var parent = Path.GetDirectoryName(file);
     if (data != null) Directory.CreateDirectory(parent);
@@ -179,7 +244,7 @@ internal sealed class ProjectSync : IDisposable {
       if (previous == null) {
         File.Move(temp, SafePath(path));
       } else {
-        if (Hash(Read(SafePath(path))) != previous) throw new IOException(path);
+        if (Hash(Read(SafePath(path))) != previous) throw new IOException("local_conflict");
         if (data == null) File.Delete(file);
         else File.Replace(temp, file, null);
       }
@@ -188,8 +253,9 @@ internal sealed class ProjectSync : IDisposable {
     }
   }
 
-  public void Run(Func<string, bool?> resolve = null) {
-    CheckAccess();
+  public void Run(Func<string, bool?> resolve = null, string approvedMirror = null) {
+    if (CheckAccess() != approvedMirror) throw new IOException("Sync mode changed / 同步设置已变更");
+    if (Progress != null) Progress("scanning", 0, 0, 0, 0);
     var local = new Manifest();
     long bytes = 0;
     Scan("", local, ref bytes);
@@ -198,10 +264,15 @@ internal sealed class ProjectSync : IDisposable {
     var duplicates = paths.GroupBy(p => p, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
     if (duplicates != null) throw new IOException("Case conflict / 大小写冲突: " + duplicates.Key);
     string conflict = null;
+    Func<string, bool> large = p => Lookup(local, p) == Large || Lookup(cloud, p) == Large;
+    int total = paths.Count(p => Lookup(local, p) != Lookup(cloud, p) && !large(p));
+    int uploaded = 0, downloaded = 0, conflicts = 0;
     bool dirty = false;
     try {
       foreach (var path in paths) {
         cancellation.ThrowIfCancellationRequested();
+        // Too large to travel on either side: both copies and the ancestor stay as they are.
+        if (large(path)) continue;
         string before = Lookup(baseline, path), here = Lookup(local, path), there = Lookup(cloud, path);
         if (here != there) {
           // Do not treat a skipped symlink as a deletion.
@@ -217,19 +288,24 @@ internal sealed class ProjectSync : IDisposable {
             if (!localWins.HasValue) {
               resolve = null;
               conflict = conflict ?? path;
+              conflicts++;
               continue;
             }
             push = localWins.Value;
             cancellation.ThrowIfCancellationRequested();
           }
           if (push) {
+            if (Progress != null) Progress("upload", total, uploaded, downloaded, conflicts);
             byte[] content = here == null ? null : Read(file);
             if (content == null ? File.Exists(file) || Directory.Exists(file) : Hash(content) != here) throw new IOException(path);
             var reply = Request<Manifest>("file", new { path, @base = there, data = content == null ? null : Convert.ToBase64String(content) });
             if (reply["hash"] != here) throw new IOException(path);
+            uploaded++;
           } else {
+            if (Progress != null) Progress("download", total, uploaded, downloaded, conflicts);
             Pull(path, here, there);
             here = there;
+            downloaded++;
           }
         }
         if (before == here) continue;
@@ -244,6 +320,7 @@ internal sealed class ProjectSync : IDisposable {
         else File.Move(state + ".tmp", state);
       }
     }
+    if (Progress != null) Progress(conflict == null ? "done" : "conflict", total, uploaded, downloaded, conflicts);
     if (conflict != null) throw new IOException("Conflict, click Resolve on the PC / 请在本机点击「处理冲突」: " + conflict);
   }
 }

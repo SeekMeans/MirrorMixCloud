@@ -1,23 +1,38 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { AgentStatus } from "../../src/local/agent";
-import type { LocalProject, LocalView } from "../../src/shared/local";
+import { projectRules, type FileTransfer, type LocalProject, type LocalView } from "../../src/shared/local";
 import { apiRequest } from "./api";
-import { browserSupported, forgetBinding, getBinding, projectLock, setBinding } from "./localBindings";
+import { browserKey, browserSupported, computerName, forgetBinding, getBinding, projectLock, setBinding } from "./localBindings";
 import {
-  browserFiles, cloudFiles, handleFileRequest, localApi, reconcile,
-  type Conflict, type FileSide, type FolderHandle, type Resolution,
+  browserFiles, cloudFiles, differences, handleFileRequest, localApi, manifestDigest, reconcile, topFolders,
+  type Conflict, type Difference, type FileSide, type FolderHandle, type HashCache, type Resolution, type ScanInfo,
 } from "./localSync";
 
 export interface LocalProgress {
+  transfer?: FileTransfer;
+  linked?: boolean;
   phase: "unbound" | "permission" | "ready" | "syncing" | "connected" | "other" | "error";
   conflicts?: Conflict[];
   error?: string;
   last?: number;
   uploaded?: number;
   downloaded?: number;
+  /** Bytes moved by the last finished pass. */
+  bytes?: number;
+  /** The folders directly inside the linked folder, read on every pass whether or not it syncs. */
+  folders?: string[];
+  /** What the last full scan found in sync, and per top-level folder. */
+  scan?: ScanInfo;
+  /**
+   * What the last check found different between this folder and MMC's copy. All zero when the two versions agree;
+   * absent until this page has checked. The list shows 同步 and the sync bar only when something differs.
+   */
+  diff?: Difference;
   handle?: FolderHandle;
   run?: (choice?: Resolution, background?: boolean) => void;
   disconnect?: () => Promise<void>;
+  /** The folders directly inside the folder at `path` of the linked folder, read when the list opens it. */
+  browse?: (path: string) => Promise<string[]>;
 }
 
 export interface LocalSnapshot {
@@ -67,6 +82,17 @@ export function useLocalState() {
   return useSyncExternalStore(subscribe, current, current);
 }
 
+/** How often an open page compares a linked folder with MMC's copy by itself, to show whether they differ. */
+const CHECK_MS = 5 * 60_000;
+
+/** How many files a check found out of step, in all. */
+export function differing(diff?: Difference) {
+  return diff ? diff.upload + diff.download + diff.conflicts : undefined;
+}
+
+/** Kept across the passes of one page, per linked folder, so only files that changed are read and hashed again. */
+const hashCaches = new Map<string, HashCache>();
+
 function serve(owner: string, id: string, files: FileSide, signal: AbortSignal, ready: () => void) {
   const url = new URL("/api/local/browser", location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -104,26 +130,58 @@ function serve(owner: string, id: string, files: FileSide, signal: AbortSignal, 
 function FolderSync({ view, project }: { view: LocalView; project: LocalProject }) {
   const { owner, settings } = view;
   const { id, mode } = project;
-  const auto = settings.auto;
-  const excludeKey = JSON.stringify(settings.exclude);
+  const selected = !!view.thisDevice && project.syncDevice === view.thisDevice;
+  const pending = selected && project.devices?.some((d) => d.id === view.thisDevice && d.phase === "pending");
+  const excludeKey = JSON.stringify(projectRules(settings.exclude, project.exclude));
   const exclude = useMemo(() => JSON.parse(excludeKey) as string[], [excludeKey]);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     let running = false;
+    let linked = false;
+    // What is known of the folder itself, carried into every report so the list can always show it.
+    const known = (): Pick<LocalProgress, "folders" | "scan" | "diff"> => {
+      const before = snapshot.progress[id];
+      return {
+        ...(before?.folders ? { folders: before.folders } : {}), ...(before?.scan ? { scan: before.scan } : {}),
+        ...(before?.diff ? { diff: before.diff } : {}),
+      };
+    };
+    // When the folder may next be compared with MMC's copy between passes: five minutes after the last time (the
+    // owner's choice, 2026-12-22), since a comparison walks the whole folder; longer for a folder so large that its
+    // walk takes more than half a minute. The passes around a turn compare whenever they run, whatever this says.
+    let nextCheck = 0;
+    const cacheKey = owner + "/" + id;
+    const cache = hashCaches.get(cacheKey) ?? new Map();
+    hashCaches.set(cacheKey, cache);
     const disconnect = async () => {
       // Close this tab's on-demand socket before waiting for its directory lock.
       controller.abort();
       try {
-        await navigator.locks.request(projectLock(owner, id), { signal: AbortSignal.timeout(5000) },
-          () => forgetBinding(owner, id));
+        await navigator.locks.request(projectLock(owner, id), { signal: AbortSignal.timeout(5000) }, async () => {
+          if (mode !== "ondemand") {
+            await localApi(owner, "/projects/" + id + "/unlink", "POST", {});
+          }
+          await forgetBinding(owner, id);
+          hashCaches.delete(cacheKey);
+          const progress = { ...snapshot.progress };
+          delete progress[id];
+          update({ progress });
+        });
       } finally {
         setRevision((n) => n + 1);
       }
     };
+    const browse = async (folder: string) => {
+      const binding = await getBinding(owner, id);
+      return binding ? topFolders(binding.handle, folder) : [];
+    };
     const report = (progress: LocalProgress) => {
-      if (!signal.aborted) update({ progress: { ...snapshot.progress, [id]: { run, disconnect, ...progress } } });
+      if (signal.aborted) return;
+      const changed = !!snapshot.progress[id]?.linked !== linked;
+      update({ progress: { ...snapshot.progress, [id]: { run, disconnect, browse, linked, ...known(), ...progress } } });
+      if (changed && mode !== "ondemand") window.dispatchEvent(new Event("local-device-changed"));
     };
     const run = async (choice?: Resolution, background = false) => {
       if (running || signal.aborted || snapshot.offline) return;
@@ -132,39 +190,115 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
         await navigator.locks.request(projectLock(owner, id), { ifAvailable: true }, async (lock) => {
           if (!lock) return report({ phase: "other" });
           const binding = await getBinding(owner, id);
+          linked = !!binding;
           if (!binding) return report({ phase: "unbound" });
           if (await binding.handle.queryPermission({ mode: "readwrite" }) !== "granted") {
             return report({ phase: "permission", handle: binding.handle });
           }
           signal.throwIfAborted();
-          const files = browserFiles(binding.handle, exclude, signal);
+          if (!cache.size && binding.seen) for (const [file, entry] of binding.seen) cache.set(file, entry);
+          const files = browserFiles(binding.handle, exclude, signal, cache);
+          // Cheap (one directory read), and wanted even when this pass will not sync: the page lists the folders.
+          const folders = await topFolders(binding.handle).catch(() => undefined);
           if (mode === "ondemand") {
             await serve(owner, id, files, signal, () => report({ phase: "connected" }));
             return report({ phase: "error", error: "offline" });
           }
-          if (background && !auto) {
+          const requested = snapshot.view?.projects.find((p) => p.id === id)?.devices?.some(
+            (d) => d.id === snapshot.view?.thisDevice && d.phase === "pending");
+          // Nothing syncs on a timer (the owner's decision, 2026-12-22): only a pass somebody asked for runs, which
+          // is the one after a message is sent, the one after its reply ends, the 同步 button, and another device
+          // asking this one. The regular tick stays for what it also does: permission, the folder list, requests.
+          const prefix = "/projects/" + id;
+          const cloud = cloudFiles(owner, id, signal);
+          // The two sides are in step while MMC's copy still has the version this folder last synced to and the
+          // folder's own listing still hashes as it did then. Only when one of them moved are the listings held
+          // against each other, to count what a pass would move; a difference that turns out to be none (the same
+          // edit on both sides, or a first check after an older sync) is recorded as in step.
+          const compare = async (): Promise<Difference> => {
+            const here = await files.list();
+            const mine = await manifestDigest(here);
+            const remote = await localApi<{ version: number; digest: string }>(owner, prefix + "/digest", "GET", undefined, signal);
+            let store = (files.hashed ?? 0) > 0;
+            let diff: Difference = { upload: 0, download: 0, conflicts: 0 };
+            if (remote.version !== binding.version || mine !== binding.digest) {
+              if (mine !== remote.digest) diff = differences(here, await cloud.list(), binding.base, exclude);
+              if (!differing(diff)) {
+                binding.version = remote.version;
+                binding.digest = mine;
+                store = true;
+              }
+            }
+            if (store && !signal.aborted) {
+              binding.seen = cache;
+              await setBinding(owner, id, binding);
+            }
+            return diff;
+          };
+          const keep = (status?: LocalProgress) => ({
+            ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded, bytes: status.bytes } : {}),
+            ...(status?.conflicts ? { conflicts: status.conflicts } : {}),
+          });
+          if (selected && background && !requested && Date.now() >= nextCheck) {
+            const started = Date.now();
+            // A check that fails (the link dropped, another computer took the project over) says nothing new: the
+            // card keeps what it showed, and the next pass somebody asks for reports the trouble.
+            const diff = await compare().catch(() => undefined);
+            nextCheck = Date.now() + Math.max(CHECK_MS, (Date.now() - started) * 10);
+            if (signal.aborted) return;
+            const status = snapshot.progress[id];
+            if (diff && status?.phase !== "error") {
+              const next = { phase: "ready" as const, folders, scan: files.scan, diff };
+              if (status?.run !== run || JSON.stringify([status.phase, status.folders, status.scan, status.diff]) !==
+                  JSON.stringify([next.phase, next.folders, next.scan, next.diff])) {
+                report({ ...next, ...keep(status) });
+              }
+              return;
+            }
+          }
+          if (!selected || (background && !requested)) {
             const status = snapshot.progress[id];
             if (status?.run !== run || ["permission", "unbound", "other"].includes(status.phase)) {
               report({
-                phase: "ready",
-                ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded } : {}),
+                phase: "ready", folders,
+                ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded, bytes: status.bytes } : {}),
                 ...(status?.conflicts ? { conflicts: status.conflicts } : {}),
               });
+            } else if (folders && JSON.stringify(status.folders) !== JSON.stringify(folders)) {
+              update({ progress: { ...snapshot.progress, [id]: { ...status, folders } } });
             }
             return;
           }
           const prior = snapshot.progress[id];
+          // A pass asked for by a turn (a message sent, a reply ended) or by the button does nothing while the two
+          // versions agree. One another computer asked for, or one that carries a choice, always runs.
+          if (!requested && !choice) {
+            const diff = await compare();
+            if (!differing(diff)) return report({ phase: "ready", folders, scan: files.scan, diff, ...keep(prior) });
+          }
           report({
-            phase: "syncing",
-            ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded } : {}),
+            phase: "syncing", folders,
+            ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded, bytes: prior.bytes } : {}),
           });
-          const cloud = cloudFiles(owner, id, signal);
+          await localApi(owner, prefix + "/begin", "POST", { requested }, signal);
           try {
-            const result = await reconcile(files, cloud, binding.base, exclude, choice);
-            report({ phase: "ready", last: Date.now(), ...result });
+            let lastReport = 0;
+            const result = await reconcile(files, cloud, binding.base, exclude, choice, (transfer) => {
+              if (Date.now() - lastReport < 180) return;
+              lastReport = Date.now();
+              report({ phase: "syncing", transfer, scan: files.scan, last: prior?.last, uploaded: prior?.uploaded, downloaded: prior?.downloaded, bytes: prior?.bytes });
+            });
+            // The pass changed both sides: the version MMC's copy has now is the one this folder is in step with.
+            const diff = await compare().catch(() => undefined);
+            report({ phase: "ready", last: Date.now(), scan: files.scan, ...result, ...(diff ? { diff } : {}) });
           } finally {
             // Preserve progress across reconnects, including transfers before a later file failed.
-            if (!signal.aborted) await setBinding(owner, id, binding);
+            try {
+              if (!signal.aborted) await setBinding(owner, id, binding);
+            } finally {
+              await localApi(owner, prefix + "/finish", "POST", {}).catch(() => {});
+              window.dispatchEvent(new Event("local-device-changed"));
+            }
           }
         });
       } catch (error) {
@@ -172,7 +306,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
         report({
           phase: "error",
           error: error instanceof Error ? error.message : "",
-          ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded } : {}),
+          ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded, bytes: prior.bytes } : {}),
         });
       } finally {
         running = false;
@@ -187,7 +321,10 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
       window.clearInterval(timer);
       window.removeEventListener("online", tick);
     };
-  }, [owner, id, mode, auto, exclude, revision]);
+  }, [owner, id, mode, exclude, revision, selected]);
+  useEffect(() => {
+    if (pending) snapshot.progress[id]?.run?.(undefined, true);
+  }, [pending, id]);
   return null;
 }
 
@@ -202,8 +339,19 @@ export function LocalSyncHost() {
       const { signal } = controller;
       try {
         const owner = snapshot.view?.owner;
-        const next = owner ? await localApi<LocalView>(owner, "", "GET", undefined, signal) :
-          await apiRequest<LocalView>("/api/local", { signal, cache: "no-store" });
+        const advertise = owner && snapshot.view?.settings.enabled && browserKey(owner);
+        const next = !owner ? await apiRequest<LocalView>("/api/local", { signal, cache: "no-store" }) :
+          !advertise ? await localApi<LocalView>(owner, "", "GET", undefined, signal) :
+          await localApi<LocalView>(owner, "/devices", "POST", {
+            name: computerName(owner),
+            projects: Object.entries(snapshot.progress)
+              .filter(([, item]) => item.linked && item.phase !== "other")
+              .map(([id, item]) => ({
+                id, phase: item.conflicts?.length ? "conflict" : item.phase, last: item.last, transfer: item.transfer,
+                ...(item.scan ? { files: item.scan.files, size: item.scan.bytes } : {}),
+                ...(item.diff ? { differs: differing(item.diff) } : {}),
+              })),
+          }, signal);
         if (signal.aborted) return;
         if (JSON.stringify(snapshot.view) !== JSON.stringify(next)) {
           update(mergeLocalSnapshot(snapshot, next));
@@ -217,21 +365,24 @@ export function LocalSyncHost() {
         else update({ offline: true, error: undefined });
       }
     };
-    const timer = window.setInterval(refresh, 15_000);
+    const timer = window.setInterval(refresh, view?.settings.enabled ? 4000 : 15_000);
     void refresh();
+    window.addEventListener("local-device-changed", refresh);
     window.addEventListener("local-workspaces-changed", refresh);
     window.addEventListener("online", refresh);
     return () => {
       request?.abort();
       window.clearInterval(timer);
+      window.removeEventListener("local-device-changed", refresh);
       window.removeEventListener("local-workspaces-changed", refresh);
       window.removeEventListener("online", refresh);
-      update({ view: undefined, offline: false, error: undefined, progress: {}, agents: {} });
     };
-  }, []);
+  }, [view?.settings.enabled]);
+  useEffect(() => () => update({ view: undefined, offline: false, error: undefined, progress: {}, agents: {} }), []);
 
   const agentOwner = view?.settings.enabled && (view.agentProjects?.length ?? 0) > 0 && !offline ? view.owner : "";
   const agentKey = JSON.stringify(view?.agentProjects ?? []);
+  const mirroring = view?.projects.some((p) => !!p.mirror && view.agentProjects?.includes(p.id));
   useEffect(() => {
     if (!agentOwner) return;
     let request: AbortController | undefined;
@@ -247,7 +398,7 @@ export function LocalSyncHost() {
       }
     };
     void refreshAgents();
-    const timer = window.setInterval(refreshAgents, 5_000);
+    const timer = window.setInterval(refreshAgents, mirroring ? 1500 : 5000);
     window.addEventListener("local-workspaces-changed", refreshAgents);
     window.addEventListener("online", refreshAgents);
     return () => {
@@ -256,9 +407,9 @@ export function LocalSyncHost() {
       window.removeEventListener("local-workspaces-changed", refreshAgents);
       window.removeEventListener("online", refreshAgents);
     };
-  }, [agentOwner, agentKey]);
+  }, [agentOwner, agentKey, mirroring]);
 
   if (offline || !view?.settings.enabled || !browserSupported()) return null;
-  return <>{view.projects.map((project) => view.agentProjects?.includes(project.id) ? null :
+  return <>{view.projects.map((project) => project.mode === "remote" || view.agentProjects?.includes(project.id) ? null :
     <FolderSync key={project.id} project={project} view={view} />)}</>;
 }

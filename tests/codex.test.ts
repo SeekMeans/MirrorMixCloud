@@ -325,8 +325,8 @@ describe("Codex CLI behind the desktop app's config", () => {
     outputs[0](errorOutput);
     exits[0]();
     expect(launches).toEqual([
-      ["codex.js", "resume", id],
-      ["codex.js", ...fix, "resume", id],
+      ["codex.js", "-c", "check_for_update_on_startup=false", "resume", id],
+      ["codex.js", "-c", "check_for_update_on_startup=false", ...fix, "resume", id],
     ]);
     expect(supervisor.getSession("codex", id).status).toBe("running");
 
