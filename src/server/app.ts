@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { ApiError, type SessionView, type Supervisor } from "../process/supervisor";
 import { ACTIVE_WINDOW_MS, createLoginSessions, LOGIN_LIFETIME_MS } from "./loginSessions";
 import { RemoteError, type RemoteUpdate, type Tunnel } from "../remote/tunnel";
-import type { SettingsStore } from "../settings/toolSettings";
+import { ALL_TOOLS, type SettingsStore } from "../settings/toolSettings";
 import type { ToolId, TranscriptMessage } from "../shared/types";
 import { createTerminalHub, TerminalError } from "./terminals";
 import { createServiceRunner, createServiceStore, detectServices, ServiceError, type ProcessOps } from "./projectServices";
@@ -22,6 +22,7 @@ import type { SshStore } from "../ssh/store";
 import { CommandError, createCommandStore, type CommandStore } from "../settings/commandStore";
 import { TaskError, type CommandTasks } from "../tasks/commandTasks";
 import { ServiceManagerError, type ServiceManager } from "../services/serviceManager";
+import { buildConflictPrompt, buildGitAssistPrompt, GitManagerError, type GitManager } from "../git/gitManager";
 import { workspaceTerminalKey, type TerminalProject } from "../shared/terminalScope";
 import { createPreviewPickStore, PreviewPickError, type PreviewPickStore } from "../settings/previewPicks";
 import { ATTACHMENTS_FOLDER, saveUpload, UploadError } from "./uploads";
@@ -170,6 +171,7 @@ export function memberRefused(method: string, pathname: string): 0 | 403 | 404 {
     /^\/api\/commands(\/|$)/,
     /^\/api\/tasks(\/|$)/,
     /^\/api\/service-manager(\/|$)/,
+    /^\/api\/git(\/|$)/,
     /^\/api\/models(\/|$)/,
     /^\/api\/workflows(\/|$)/,
     /^\/api\/remote(\/|$)/,
@@ -288,6 +290,8 @@ export function createApp(
   /** 服务管理 plugin: services with multiple async background startup commands (CLI or script). */
   serviceManager?: ServiceManager,
   local?: LocalWorkspaces,
+  /** Git 管理 plugin: multi-repo dashboard, commit/push/pull, diff, branches and conflict handoff. */
+  gitManager?: GitManager,
 ): http.Server {
   const picks =
     previewPicks ??
@@ -670,6 +674,301 @@ export function createApp(
           return sendJson(response, 405, { error: "bad_request" });
         } catch (error) {
           if (error instanceof ServiceManagerError) return sendJson(response, error.status, { error: error.code });
+          throw error;
+        }
+      }
+      if (gitManager && (url.pathname === "/api/git" || url.pathname.startsWith("/api/git/"))) {
+        response.setHeader("Cache-Control", "no-store");
+        const localeOf = (value: unknown): "zh-CN" | "en" => (value === "en" ? "en" : "zh-CN");
+        const queryLocale = localeOf(url.searchParams.get("locale"));
+        try {
+          if (url.pathname === "/api/git/repos" && request.method === "GET") {
+            return sendJson(response, 200, { repos: await gitManager.listSummaries(queryLocale) });
+          }
+          if (url.pathname === "/api/git/repos" && request.method === "POST") {
+            const body = await readJson<{ paths?: unknown; path?: unknown; name?: unknown; locale?: unknown }>(request, 32_768);
+            const rawPaths = Array.isArray(body.paths)
+              ? body.paths.filter((item): item is string => typeof item === "string")
+              : typeof body.path === "string"
+                ? [body.path]
+                : [];
+            await gitManager.addRepos(rawPaths, { name: typeof body.name === "string" ? body.name : undefined });
+            return sendJson(response, 200, { repos: await gitManager.listSummaries(localeOf(body.locale ?? queryLocale)) });
+          }
+          if (url.pathname === "/api/git/discover" && request.method === "GET") {
+            const cat = supervisor.catalog();
+            const paths: string[] = [];
+            for (const toolKey of ALL_TOOLS) {
+              for (const group of cat[toolKey] ?? []) {
+                if (group.path && !group.missing) paths.push(group.path);
+              }
+            }
+            return sendJson(response, 200, { repos: await gitManager.discover(paths) });
+          }
+          if (url.pathname === "/api/git/fetch-all" && request.method === "POST") {
+            const body = await readJson<{ locale?: unknown }>(request, 4_096).catch(() => ({} as { locale?: unknown }));
+            return sendJson(response, 200, await gitManager.fetchAll(localeOf(body.locale ?? queryLocale)));
+          }
+
+          const commitDiffMatch = url.pathname.match(/^\/api\/git\/repos\/([0-9a-f]{1,32})\/commits\/([0-9a-f]{4,64})\/diff$/i);
+          if (commitDiffMatch && request.method === "GET") {
+            const [, repoId, hash] = commitDiffMatch;
+            const filePath = url.searchParams.get("path") ?? "";
+            return sendJson(response, 200, await gitManager.commitFileDiff(repoId, hash, filePath));
+          }
+
+          const commitMatch = url.pathname.match(/^\/api\/git\/repos\/([0-9a-f]{1,32})\/commits\/([0-9a-f]{4,64})$/i);
+          if (commitMatch && request.method === "GET") {
+            const [, repoId, hash] = commitMatch;
+            return sendJson(response, 200, await gitManager.commitDetail(repoId, hash));
+          }
+
+          const stashApplyMatch = url.pathname.match(/^\/api\/git\/repos\/([0-9a-f]{1,32})\/stashes\/apply$/);
+          if (stashApplyMatch && request.method === "POST") {
+            const [, repoId] = stashApplyMatch;
+            const body = await readJson<{ ref?: unknown; pop?: unknown; locale?: unknown }>(request, 4_096);
+            if (typeof body.ref !== "string") return sendJson(response, 400, { error: "git_bad_stash" });
+            return sendJson(
+              response,
+              200,
+              await gitManager.stashApply(repoId, body.ref, {
+                pop: body.pop !== false,
+                locale: localeOf(body.locale ?? queryLocale),
+              }),
+            );
+          }
+
+          const repoMatch = url.pathname.match(
+            /^\/api\/git\/repos\/([0-9a-f]{1,32})(?:\/(detail|fetch|stage|unstage|discard|discard-all|diff|commit-push|commit-to-branch|pull|push|resolve|complete-merge|abort|undo-commit|revert|branches|checkout|merge|sync-merge|stashes|log|handoff-ai))?$/,
+          );
+          if (!repoMatch) return sendJson(response, 404, { error: "not_found" });
+          const [, repoId, action] = repoMatch;
+
+          if (!action && request.method === "PUT") {
+            const body = await readJson<{ name?: unknown; pinned?: unknown }>(request, 8_192);
+            return sendJson(response, 200, gitManager.updateRepo(repoId, body));
+          }
+          if (!action && request.method === "DELETE") {
+            gitManager.removeRepo(repoId);
+            return sendJson(response, 200, { ok: true });
+          }
+          if (action === "detail" && request.method === "GET") {
+            return sendJson(response, 200, await gitManager.detail(repoId, queryLocale));
+          }
+          if (action === "fetch" && request.method === "POST") {
+            const body = await readJson<{ locale?: unknown }>(request, 4_096).catch(() => ({} as { locale?: unknown }));
+            return sendJson(response, 200, await gitManager.fetch(repoId, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "stage" && request.method === "POST") {
+            const body = await readJson<{ paths?: unknown; locale?: unknown }>(request, 32_768).catch(() => ({} as { paths?: unknown; locale?: unknown }));
+            const paths = Array.isArray(body.paths) ? body.paths.filter((item): item is string => typeof item === "string") : undefined;
+            return sendJson(response, 200, await gitManager.stage(repoId, paths, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "unstage" && request.method === "POST") {
+            const body = await readJson<{ paths?: unknown; locale?: unknown }>(request, 32_768).catch(() => ({} as { paths?: unknown; locale?: unknown }));
+            const paths = Array.isArray(body.paths) ? body.paths.filter((item): item is string => typeof item === "string") : undefined;
+            return sendJson(response, 200, await gitManager.unstage(repoId, paths, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "discard" && request.method === "POST") {
+            const body = await readJson<{ path?: unknown; locale?: unknown }>(request, 8_192);
+            if (typeof body.path !== "string") return sendJson(response, 400, { error: "git_bad_path" });
+            return sendJson(response, 200, await gitManager.discard(repoId, body.path, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "discard-all" && request.method === "POST") {
+            const body = await readJson<{ locale?: unknown }>(request, 4_096).catch(() => ({} as { locale?: unknown }));
+            return sendJson(response, 200, await gitManager.discardAll(repoId, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "diff" && request.method === "GET") {
+            const filePath = url.searchParams.get("path") ?? "";
+            const staged = url.searchParams.get("staged") === "1" || url.searchParams.get("staged") === "true";
+            return sendJson(response, 200, await gitManager.diff(repoId, filePath, staged));
+          }
+          if (action === "commit-push" && request.method === "POST") {
+            const body = await readJson<{ message?: unknown; locale?: unknown; pullIfBehind?: unknown; commitOnly?: unknown }>(request, 16_384).catch(
+              () => ({} as { message?: unknown; locale?: unknown; pullIfBehind?: unknown; commitOnly?: unknown }),
+            );
+            return sendJson(
+              response,
+              200,
+              await gitManager.commitPush(repoId, {
+                message: typeof body.message === "string" ? body.message : undefined,
+                locale: localeOf(body.locale ?? queryLocale),
+                pullIfBehind: body.pullIfBehind === true,
+                commitOnly: body.commitOnly === true,
+              }),
+            );
+          }
+          if (action === "commit-to-branch" && request.method === "POST") {
+            const body = await readJson<{
+              branchName?: unknown;
+              message?: unknown;
+              syncBase?: unknown;
+              mergeBase?: unknown;
+              pushNewBranch?: unknown;
+              locale?: unknown;
+            }>(request, 16_384);
+            if (typeof body.branchName !== "string") return sendJson(response, 400, { error: "git_bad_branch" });
+            return sendJson(
+              response,
+              200,
+              await gitManager.commitToBranch(repoId, {
+                branchName: body.branchName,
+                message: typeof body.message === "string" ? body.message : undefined,
+                syncBase: body.syncBase !== false,
+                mergeBase: body.mergeBase !== false,
+                pushNewBranch: body.pushNewBranch === true,
+                locale: localeOf(body.locale ?? queryLocale),
+              }),
+            );
+          }
+          if (action === "pull" && request.method === "POST") {
+            const body = await readJson<{ mode?: unknown; message?: unknown; locale?: unknown; pushAfter?: unknown }>(request, 16_384).catch(
+              () => ({} as { mode?: unknown; message?: unknown; locale?: unknown; pushAfter?: unknown }),
+            );
+            const mode = body.mode === "commit_then_pull" || body.mode === "autostash" ? body.mode : "normal";
+            return sendJson(
+              response,
+              200,
+              await gitManager.pull(repoId, {
+                mode,
+                message: typeof body.message === "string" ? body.message : undefined,
+                locale: localeOf(body.locale ?? queryLocale),
+                pushAfter: body.pushAfter === true,
+              }),
+            );
+          }
+          if (action === "push" && request.method === "POST") {
+            const body = await readJson<{ locale?: unknown }>(request, 4_096).catch(() => ({} as { locale?: unknown }));
+            return sendJson(response, 200, await gitManager.push(repoId, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "resolve" && request.method === "POST") {
+            const body = await readJson<{ path?: unknown; side?: unknown; locale?: unknown }>(request, 8_192);
+            if (typeof body.path !== "string" || (body.side !== "ours" && body.side !== "theirs")) {
+              return sendJson(response, 400, { error: "bad_request" });
+            }
+            return sendJson(response, 200, await gitManager.resolveConflict(repoId, body.path, body.side, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "complete-merge" && request.method === "POST") {
+            const body = await readJson<{ pushAfter?: unknown; message?: unknown; locale?: unknown }>(request, 8_192).catch(
+              () => ({} as { pushAfter?: unknown; message?: unknown; locale?: unknown }),
+            );
+            return sendJson(
+              response,
+              200,
+              await gitManager.completeMerge(repoId, {
+                pushAfter: body.pushAfter === true,
+                message: typeof body.message === "string" ? body.message : undefined,
+                locale: localeOf(body.locale ?? queryLocale),
+              }),
+            );
+          }
+          if (action === "abort" && request.method === "POST") {
+            const body = await readJson<{ locale?: unknown }>(request, 4_096).catch(() => ({} as { locale?: unknown }));
+            return sendJson(response, 200, await gitManager.abortOperation(repoId, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "undo-commit" && request.method === "POST") {
+            const body = await readJson<{ locale?: unknown }>(request, 4_096).catch(() => ({} as { locale?: unknown }));
+            return sendJson(response, 200, await gitManager.undoLastCommit(repoId, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "revert" && request.method === "POST") {
+            const body = await readJson<{ hash?: unknown; locale?: unknown }>(request, 4_096);
+            if (typeof body.hash !== "string") return sendJson(response, 400, { error: "git_bad_hash" });
+            return sendJson(response, 200, await gitManager.revertCommit(repoId, body.hash, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "branches" && request.method === "GET") {
+            return sendJson(response, 200, { branches: await gitManager.branches(repoId) });
+          }
+          if (action === "checkout" && request.method === "POST") {
+            const body = await readJson<{ name?: unknown; create?: unknown; startPoint?: unknown; locale?: unknown }>(request, 8_192);
+            if (typeof body.name !== "string") return sendJson(response, 400, { error: "git_bad_branch" });
+            return sendJson(
+              response,
+              200,
+              await gitManager.checkoutBranch(repoId, body.name, {
+                create: body.create === true,
+                startPoint: typeof body.startPoint === "string" ? body.startPoint : undefined,
+                locale: localeOf(body.locale ?? queryLocale),
+              }),
+            );
+          }
+          if (action === "merge" && request.method === "POST") {
+            const body = await readJson<{ branch?: unknown; locale?: unknown }>(request, 4_096);
+            if (typeof body.branch !== "string") return sendJson(response, 400, { error: "git_bad_branch" });
+            return sendJson(response, 200, await gitManager.mergeBranch(repoId, body.branch, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "sync-merge" && request.method === "POST") {
+            const body = await readJson<{ branch?: unknown; locale?: unknown }>(request, 4_096);
+            if (typeof body.branch !== "string") return sendJson(response, 400, { error: "git_bad_branch" });
+            return sendJson(response, 200, await gitManager.syncBranchAndMerge(repoId, body.branch, localeOf(body.locale ?? queryLocale)));
+          }
+          if (action === "stashes" && request.method === "GET") {
+            return sendJson(response, 200, { stashes: await gitManager.stashes(repoId) });
+          }
+          if (action === "stashes" && request.method === "POST") {
+            const body = await readJson<{ message?: unknown; locale?: unknown }>(request, 8_192).catch(
+              () => ({} as { message?: unknown; locale?: unknown }),
+            );
+            return sendJson(
+              response,
+              200,
+              await gitManager.stashSave(repoId, typeof body.message === "string" ? body.message : undefined, localeOf(body.locale ?? queryLocale)),
+            );
+          }
+          if (action === "stashes" && request.method === "DELETE") {
+            const ref = url.searchParams.get("ref") ?? "";
+            return sendJson(response, 200, await gitManager.stashDrop(repoId, ref, queryLocale));
+          }
+          if (action === "log" && request.method === "GET") {
+            const limit = Number(url.searchParams.get("limit")) || 30;
+            return sendJson(response, 200, { commits: await gitManager.log(repoId, limit) });
+          }
+          if (action === "handoff-ai" && request.method === "POST") {
+            const body = await readJson<{
+              tool?: unknown;
+              sessionId?: unknown;
+              autoPush?: unknown;
+              mode?: unknown;
+              instruction?: unknown;
+              locale?: unknown;
+            }>(request, 16_384);
+            const tool = asTool(String(body.tool ?? ""));
+            if (!tool) return sendJson(response, 400, { error: "bad_request" });
+            requireUsable(tool);
+            const locale = localeOf(body.locale ?? queryLocale);
+            const mode = body.mode === "assist" ? "assist" : "conflict";
+            const detail = await gitManager.detail(repoId, locale);
+            let prompt: string;
+            let defaultTitle: string;
+            if (mode === "assist") {
+              const instruction = typeof body.instruction === "string" ? body.instruction.trim() : "";
+              if (!instruction) return sendJson(response, 400, { error: "git_instruction_required" });
+              prompt = buildGitAssistPrompt(detail, instruction, { locale });
+              defaultTitle = locale === "en" ? `Git assist: ${detail.repo.name}` : `Git 助手：${detail.repo.name}`;
+            } else {
+              if (detail.conflicts.length === 0 && detail.repo.state === "none") {
+                return sendJson(response, 409, { error: "git_no_conflict" });
+              }
+              prompt = buildConflictPrompt(detail, { autoPush: body.autoPush === true, locale });
+              defaultTitle = locale === "en" ? `Resolve Git conflict: ${detail.repo.name}` : `解决 Git 冲突：${detail.repo.name}`;
+            }
+            let sessionId = typeof body.sessionId === "string" && body.sessionId.trim() ? body.sessionId.trim() : "";
+            if (sessionId) {
+              try {
+                supervisor.open(tool, sessionId);
+              } catch {
+                /* a session that cannot be held open here may still accept a message */
+              }
+            } else {
+              const created = await supervisor.create(tool, detail.repo.path, { allowNew: true, name: defaultTitle });
+              sessionId = created.id;
+            }
+            await supervisor.send(tool, sessionId, prompt);
+            return sendJson(response, 200, { tool, sessionId, prompt });
+          }
+          return sendJson(response, 405, { error: "bad_request" });
+        } catch (error) {
+          if (error instanceof GitManagerError) return sendJson(response, error.status, { error: error.code, ...(error.detail ? { detail: error.detail } : {}) });
+          if (error instanceof ApiError) throw error;
           throw error;
         }
       }
