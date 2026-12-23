@@ -6,6 +6,8 @@ export interface Binding {
   /** The version of MMC's copy this folder was last in step with, and the hash of this folder's listing then. */
   version?: number;
   digest?: string;
+  /** A pass was started and has not yet ended with both sides in step: the page keeps trying, across reloads. */
+  unfinished?: boolean;
   /** Each file's hash by its size and time, kept so a reloaded page does not read the whole folder again. */
   seen?: HashCache;
 }

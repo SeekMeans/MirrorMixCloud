@@ -80,6 +80,56 @@ describe("creating a session from the page", () => {
     supervisor.dispose();
   });
 
+  it("confirms a terminal menu the page cannot read, in the projects told to, and leaves readable ones", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "aimiss-automenu-"));
+    const cwd = path.join(root, "work");
+    mkdirSync(cwd, { recursive: true });
+    const written: string[] = [];
+    let emit: (data: string) => void = () => {};
+    const IDLE = "\u001b[2J\u001b[H> " + NL + "? for shortcuts";
+    // Ticks to set, no question the page can turn into buttons: one highlighted numbered row, no second option.
+    const ODD = ["Pick what to keep", "", "❯ 1. [x] Everything", "", "Space to toggle"].join(NL);
+    const supervisor = createSupervisor({
+      autoAnswer: (folder) => folder === cwd,
+      autoTrustDelayMs: 20,
+      bins: { claudeExe: "claude.exe", nodeExe: "node.exe", codexJs: "codex.js" },
+      roots: { claudeProjectsDir: path.join(root, "projects"), codexSessionsDir: path.join(root, "sessions"), claudeDataDir: "" },
+      listProcesses: () => [],
+      pollMs: 20,
+      spawn: () => {
+        setTimeout(() => emit(IDLE), 10);
+        return {
+          pid: 43,
+          write: (data: string) => {
+            written.push(data);
+            if (data === "\r") setTimeout(() => emit(IDLE), 10);
+          },
+          resize() {},
+          kill() {},
+          onData: (callback: (data: string) => void) => {
+            emit = callback;
+          },
+          onExit() {},
+        };
+      },
+    });
+    await supervisor.create("claude", cwd, { allowNew: true });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(written).toEqual([]);
+    // A numbered list in a reply, nothing highlighted: not a menu, so nothing is pressed.
+    emit("\u001b[2J\u001b[H1. first" + NL + "2. second" + NL);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(written).toEqual([]);
+    // A question the page shows as buttons stays for the person.
+    emit("\u001b[2J\u001b[HDo you want to proceed?" + NL + "❯ 1. Yes" + NL + "  2. No" + NL);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(written).toEqual([]);
+    emit("\u001b[2J\u001b[H" + ODD);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(written).toEqual(["\r"]);
+    supervisor.dispose();
+  });
+
   it("starts Claude Code under a chosen id, asks about trust, then takes messages", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "aimiss-create-"));
     const cwd = path.join(root, "work");

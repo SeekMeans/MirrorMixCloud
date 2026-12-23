@@ -280,6 +280,10 @@ const supervisor = createSupervisor({
   bins,
   // AIMISS_AUTO_TRUST=0 brings the page's own question back.
   autoTrust: process.env.AIMISS_AUTO_TRUST !== "0",
+  // In a 本地工作区 project (a folder named local-<id>, or one inside it) the terminal's own menus are taken at
+  // their default without asking (the owner's decision, 2026-12-23). AIMISS_AUTO_ANSWER=0 turns it off.
+  autoAnswer: (cwd) => process.env.AIMISS_AUTO_ANSWER !== "0" &&
+    cwd.split(/[\\/]/).some((part) => /^local-[a-f0-9-]{36}$/i.test(part)),
   messageLogDir: path.join(dataHome, "message-logs"),
   codexArgsFor: codexGuard,
   desktopOnly,

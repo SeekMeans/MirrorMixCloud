@@ -237,6 +237,13 @@ export interface SupervisorOptions {
   autoTrust?: boolean;
   /** How long after the question shows the first answer is sent. Tests shorten it. */
   autoTrustDelayMs?: number;
+  /**
+   * Whether a session working in `cwd` has its terminal's own menus taken at their default. Only the menus the
+   * page cannot read as a question (the ones it shows as "终端在等你操作", with keys to press): the highlighted row,
+   * which is the first unless the tool chose otherwise, is confirmed with Enter and nobody is asked. Questions
+   * the page does read (a command to allow, a plan, a question from the AI) are still put to the person.
+   */
+  autoAnswer?: (cwd: string) => boolean;
   spawn: SpawnFn;
   bins: ToolBins;
   roots: CatalogRoots;
@@ -939,13 +946,51 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       const timer = trusting;
       timers.add(timer);
     };
+    // The owner's decision (2026-12-23), for the projects `autoAnswer` names: a menu of the terminal that the page
+    // can only show as rows and keys is confirmed as it stands. It is sent a moment after the menu shows, for the
+    // reason given above, from the screen as it is then, and only while a numbered row is highlighted: without
+    // one this is a numbered list in a reply, and Enter would send whatever is in the message box.
+    const menuWaiting = () => {
+      const lines = runtime.mirror.lines();
+      if (runtime.mirror.allowsInput() || asksForTrust(lines) || readScreenPrompt(lines)) return false;
+      let box = -1;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (/^\s*[›❯>]/.test(lines[i]) && !/^\s*[›❯>]\s*\d+\.\s+\S/.test(lines[i])) { box = i; break; }
+      }
+      return lines.slice(box + 1).some((line) => /^\s*[›❯>]\s*\d+\.\s+\S/.test(line));
+    };
+    const answersMenus = Boolean(options.autoAnswer?.(runtime.cwd));
+    let answering: ReturnType<typeof setTimeout> | undefined;
+    let answerTries = 0;
+    const answerMenuSoon = (delay: number) => {
+      if (answering || answerTries >= 5) return;
+      answering = setTimeout(() => {
+        answering = undefined;
+        timers.delete(timer);
+        if (runtime.pty !== pty) return;
+        if (!menuWaiting()) {
+          answerTries = 0;
+          return;
+        }
+        answerTries += 1;
+        pty.write("\r");
+        answerMenuSoon(1500);
+      }, delay);
+      const timer = answering;
+      timers.add(timer);
+    };
     pty.onData((data) => {
       runtime.buffer = (runtime.buffer + data).slice(-2_000_000);
-      runtime.mirror.write(data, runtime.tool === "codex" || options.autoTrust ? () => {
+      runtime.mirror.write(data, runtime.tool === "codex" || options.autoTrust || answersMenus ? () => {
         if (runtime.pty !== pty) return;
         if (options.autoTrust && asksForTrust(runtime.mirror.lines())) {
           answerTrustSoon(options.autoTrustDelayMs ?? 900);
           return;
+        }
+        if (answersMenus) {
+          if (menuWaiting()) answerMenuSoon(options.autoTrustDelayMs ?? 900);
+          // The menu went: the next one, whenever it comes, gets its own tries.
+          else if (!answering) answerTries = 0;
         }
         if (runtime.tool !== "codex" || skippedUpdate || !asksForCodexUpdate(runtime.mirror.lines())) return;
         // Escape selects Skip for this invocation. Enter would select the highlighted update.
@@ -1381,7 +1426,9 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
    * tabs, ticks to set). Only the keys in TERMINAL_KEYS: nothing that types text or leaves the tool.
    */
   const pressKey = (tool: ToolId, id: string, key: TerminalKey) => {
-    const runtime = runtimes.get(keyOf(tool, id));
+    // By the id the page holds, which is an earlier one once Claude Code has continued the session under a new
+    // id: looked up plainly, the keys of the card were refused there and pressing them did nothing.
+    const runtime = runtimeFor(tool, id);
     if (!runtime?.pty || runtime.status !== "running") throw new ApiError(404, "unknown_session");
     runtime.pty.write(TERMINAL_KEYS[key]);
   };

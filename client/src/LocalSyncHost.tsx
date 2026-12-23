@@ -152,6 +152,16 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
     // owner's choice, 2026-12-22), since a comparison walks the whole folder; longer for a folder so large that its
     // walk takes more than half a minute. The passes around a turn compare whenever they run, whatever this says.
     let nextCheck = 0;
+    // A pass once started is a job to finish (the owner's decision, 2026-12-23): when the link drops in the middle,
+    // or files are left over, it is tried again on every tick until the two sides agree, with nobody pressing 同步.
+    // Only then does the project go back to waiting for a turn to check the versions. Kept with the folder too
+    // (`unfinished`), so a reloaded page takes the job up again.
+    let wanted = false;
+    // A pass that ended without an error but left files over (a program on one side keeps rewriting them) is tried
+    // again after a pause that doubles, up to five minutes, so such a project does not sync every fifteen seconds
+    // for ever. A pass that failed is tried again on the next tick.
+    let leftovers = 0;
+    let retryAt = 0;
     const cacheKey = owner + "/" + id;
     const cache = hashCaches.get(cacheKey) ?? new Map();
     hashCaches.set(cacheKey, cache);
@@ -197,6 +207,17 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
           }
           signal.throwIfAborted();
           if (!cache.size && binding.seen) for (const [file, entry] of binding.seen) cache.set(file, entry);
+          if (binding.unfinished) wanted = true;
+          // An unfinished pass makes the regular tick a pass of its own, not a look.
+          if (wanted && selected && Date.now() >= retryAt) background = false;
+          const finished = async () => {
+            wanted = false;
+            leftovers = 0;
+            retryAt = 0;
+            if (!binding.unfinished) return;
+            binding.unfinished = false;
+            if (!signal.aborted) await setBinding(owner, id, binding);
+          };
           const files = browserFiles(binding.handle, exclude, signal, cache);
           // Cheap (one directory read), and wanted even when this pass will not sync: the page lists the folders.
           const folders = await topFolders(binding.handle).catch(() => undefined);
@@ -274,7 +295,15 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
           // versions agree. One another computer asked for, or one that carries a choice, always runs.
           if (!requested && !choice) {
             const diff = await compare();
-            if (!differing(diff)) return report({ phase: "ready", folders, scan: files.scan, diff, ...keep(prior) });
+            if (!differing(diff)) {
+              await finished();
+              return report({ phase: "ready", folders, scan: files.scan, diff, ...keep(prior) });
+            }
+          }
+          wanted = true;
+          if (!binding.unfinished) {
+            binding.unfinished = true;
+            await setBinding(owner, id, binding);
           }
           report({
             phase: "syncing", folders,
@@ -290,6 +319,15 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             });
             // The pass changed both sides: the version MMC's copy has now is the one this folder is in step with.
             const diff = await compare().catch(() => undefined);
+            // Done when nothing is left to move. Files only a person can decide (conflicts) do not keep it going.
+            if (diff && !diff.upload && !diff.download) {
+              wanted = false;
+              leftovers = 0;
+              retryAt = 0;
+              binding.unfinished = false;
+            } else if (diff) {
+              retryAt = Date.now() + Math.min(CHECK_MS, 30_000 * 2 ** leftovers++);
+            }
             report({ phase: "ready", last: Date.now(), scan: files.scan, ...result, ...(diff ? { diff } : {}) });
           } finally {
             // Preserve progress across reconnects, including transfers before a later file failed.

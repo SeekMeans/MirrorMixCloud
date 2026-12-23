@@ -106,7 +106,7 @@ it("offers 同步 and the sync bar only while the folder and MMC's copy differ",
   // A pass asked for around a turn asks for the two versions first and stops when they agree.
   const host = readFileSync("client/src/LocalSyncHost.tsx", "utf8");
   expect(host).toContain("remote.version !== binding.version || mine !== binding.digest");
-  expect(host).toMatch(/if \(!requested && !choice\) \{\s+const diff = await compare\(\);\s+if \(!differing\(diff\)\) return report/);
+  expect(host).toMatch(/if \(!requested && !choice\) \{\s+const diff = await compare\(\);\s+if \(!differing\(diff\)\) \{\s+await finished\(\);\s+return report/);
 });
 
 it("opens a folder to the folders inside it, each with its own switch", () => {
@@ -124,4 +124,14 @@ it("opens a folder to the folders inside it, each with its own switch", () => {
   const away = renderToStaticMarkup(createElement(SyncFolders, { project, rules: [], disabled: false, onChange: () => {} }));
   expect(away).toContain("Service");
   expect(away).toContain("local-folder-toggle");
+});
+
+it("keeps a started pass going until both sides agree, across failures and reloads", async () => {
+  const { readFileSync } = await import("node:fs");
+  const host = readFileSync("client/src/LocalSyncHost.tsx", "utf8");
+  // The regular tick becomes a pass while one is unfinished, and the folder remembers that it is.
+  expect(host).toContain("if (binding.unfinished) wanted = true;");
+  expect(host).toContain("if (wanted && selected && Date.now() >= retryAt) background = false;");
+  expect(host).toMatch(/binding\.unfinished = true;\s+await setBinding/);
+  expect(host).toContain("if (diff && !diff.upload && !diff.download) {");
 });
