@@ -17,6 +17,12 @@ export interface RemoteConfig {
   enabled: boolean;
   /** This PC's name under the server's domain. */
   subdomain: string;
+  /**
+   * A domain of the owner's own, set on the page under 外网访问, used in place of the one from
+   * mirrormix.config.json: this PC and its users are then <subdomain>.<customDomain>. Absent for the default.
+   * It changes only the addresses shown and trusted here; pointing that domain at the server is the owner's doing.
+   */
+  customDomain?: string;
 }
 
 /** The server every PC shares. Read from mirrormix.config.json, not set from the page. */
@@ -117,6 +123,8 @@ export interface RemoteStatus {
 }
 
 export interface RemoteView extends RemoteConfig, RemoteServer {
+  /** The domain from mirrormix.config.json, which `domain` is unless `customDomain` is set. */
+  defaultDomain: string;
   /** Where the server settings come from, for the page to point at. */
   configFile: string;
   /** A connection token is saved. It is only sent to the page when asked for (the eye button). */
@@ -339,6 +347,10 @@ export function remotePreviewSubdomain(slug: string, targetLabel: string): strin
  */
 export function frpcConfig(config: RemoteConfig & Omit<RemoteServer, "api">, localPort: number, token: string, previewPort?: number): string {
   const preview = previewPort ? previewSubdomain(config.subdomain) : null;
+  // Under the shared server's domain a proxy is a subdomain of it (frps subDomainHost). Under a domain of the
+  // owner's own it is named in full, which frps routes by Host whatever its subDomainHost is.
+  const host = (name: string) =>
+    config.customDomain ? `customDomains = [${tomlString(`${name}.${config.customDomain}`)}]` : `subdomain = ${tomlString(name)}`;
   return [
     `serverAddr = ${tomlString(config.server)}`,
     `serverPort = ${config.serverPort}`,
@@ -357,7 +369,7 @@ export function frpcConfig(config: RemoteConfig & Omit<RemoteServer, "api">, loc
     `type = "http"`,
     `localIP = "127.0.0.1"`,
     `localPort = ${localPort}`,
-    `subdomain = ${tomlString(config.subdomain)}`,
+    host(config.subdomain),
     ``,
     // Pages running on this PC (a dev server), relayed by MirrorMixCloud's preview listener at the root of their own address.
     ...(preview
@@ -367,7 +379,7 @@ export function frpcConfig(config: RemoteConfig & Omit<RemoteServer, "api">, loc
           `type = "http"`,
           `localIP = "127.0.0.1"`,
           `localPort = ${previewPort}`,
-          `subdomain = ${tomlString(preview)}`,
+          host(preview),
           ``,
         ]
       : []),
@@ -553,7 +565,9 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     }
     return file;
   };
-  const urlOf = (config: Pick<RemoteConfig, "subdomain">) => publicUrl(config.subdomain, shared.domain);
+  /** The domain addresses are made with: the owner's own when one is set on the page, else the shared server's. */
+  const domainNow = () => stored.customDomain || shared.domain;
+  const urlOf = (config: Pick<RemoteConfig, "subdomain">) => publicUrl(config.subdomain, domainNow());
 
   let stored: Stored = { ...defaults(), sealedToken: "" };
   try {
@@ -635,7 +649,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   };
 
   /** The frps to connect to: the one DNSMgr assigned, or the shared one from mirrormix.config.json. */
-  const frpsServer = (): RemoteServer => (stored.assigned ? { ...shared, ...stored.assigned } : shared);
+  const frpsServer = (): RemoteServer => (stored.assigned && !stored.customDomain ? { ...shared, ...stored.assigned } : shared);
 
   const start = () => {
     stop();
@@ -722,6 +736,8 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     return {
       ...config,
       ...frpsServer(),
+      domain: domainNow(),
+      defaultDomain: shared.domain,
       configFile: deps.configFile ?? "",
       hasToken: Boolean(sealedToken),
       hasAccessPassword: Boolean(accessHash),
@@ -781,6 +797,9 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   };
 
   const call = async (route: string, body: unknown): Promise<ApiResponse> => {
+    // With a domain of the owner's own (外网访问) DNSMgr is out of it, by the owner's decision (2026-12-24): the
+    // address is not applied for, looked up or bound there, and this PC goes straight to the forwarding server.
+    if (stored.customDomain) throw new RemoteError("custom_domain", "已指定域名，不经过地址服务器。");
     let answer: ApiResponse;
     try {
       answer = await post(`${shared.api}${route}`, body);
@@ -892,6 +911,10 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
 
   const refresh = (): Promise<RemoteView> =>
     serial(async () => {
+      if (stored.customDomain) {
+        apiError = "";
+        return view();
+      }
       const mine = epoch;
       const dropped = () => mine !== epoch;
       try {
@@ -1008,6 +1031,17 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       const mine = epoch;
       const slug = cleanSlug(subdomain);
       const token = cleanToken(tokenInput);
+      if (stored.customDomain) {
+        // Nothing to check the pair against: it is kept as given, and frps says whether it will have it.
+        stored = { ...stored, subdomain: slug, sealedToken: seal(token), tokenDead: undefined, wechat: undefined, assigned: undefined };
+        plainToken = token;
+        apiError = "";
+        save();
+        attempts = 0;
+        if (stored.enabled) start();
+        syncUsers();
+        return view();
+      }
       let refused: string;
       try {
         refused = await bindNow(slug, token, mine);
@@ -1137,6 +1171,13 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       if (subdomain && !SUBDOMAIN.test(subdomain)) throw new RemoteError("bad_subdomain");
       next.subdomain = subdomain;
     }
+    if (change.customDomain !== undefined) {
+      // Empty, or the shared server's own domain, is the default again.
+      const domain = String(change.customDomain ?? "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+      if (domain && !DOMAIN.test(domain)) throw new RemoteError("bad_domain");
+      if (domain && domain !== shared.domain) next.customDomain = domain;
+      else delete next.customDomain;
+    }
     if (typeof change.token === "string" && change.token.trim()) {
       if (change.token.length > 512) throw new RemoteError("bad_token");
       next.sealedToken = seal(change.token.trim());
@@ -1153,7 +1194,8 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     const restart =
       next.enabled !== stored.enabled ||
       (next.enabled &&
-        (["subdomain", "sealedToken"] as const).some((key) => next[key] !== stored[key]));
+        // The domain is in frpc's config when it is the owner's own, so changing it starts frpc again.
+        (["subdomain", "sealedToken", "customDomain"] as const).some((key) => next[key] !== stored[key]));
     stored = next;
     save();
     if (restart) {
@@ -1210,7 +1252,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     const mine = ++run.generation;
     const runFile = path.join(deps.dir, `frpc-run-${process.pid}-u${++userRunCount}.toml`);
     const preview = deps.previewPort ? previewSubdomain(slug) : null;
-    writeFileSync(runFile, frpcConfig({ enabled: true, subdomain: slug, ...frpsServer() }, deps.localPort, run.token, deps.previewPort), { mode: 0o600 });
+    writeFileSync(runFile, frpcConfig({ enabled: true, subdomain: slug, customDomain: stored.customDomain, ...frpsServer() }, deps.localPort, run.token, deps.previewPort), { mode: 0o600 });
     let removed = false;
     const forget = () => {
       if (removed) return;
@@ -1299,7 +1341,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       const record = userRecord(slug);
       const run = userRuns.get(slug);
       result[slug] = {
-        url: publicUrl(slug, shared.domain),
+        url: publicUrl(slug, domainNow()),
         application: record?.status ?? "none",
         message: record?.message ?? "",
         state: run ? run.state : "off",
@@ -1338,7 +1380,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       const name = shared.previewTargetHosts && targetLabel
         ? remotePreviewSubdomain(account, targetLabel)
         : previewSubdomain(account);
-      return name ? `https://${name}.${shared.domain}` : null;
+      return name ? `https://${name}.${domainNow()}` : null;
     },
     hasAccessPassword: () => Boolean(stored.accessHash),
     checkAccess: (password) => accessPasswordMatches(stored.accessHash, password),

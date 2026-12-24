@@ -17,11 +17,27 @@ const CLAUDE_CHOICES: Array<{ alias: string; label: string; note: string }> = [
     },
   },
   {
+    // Full ids for the 5.6 models (in Claude Code from 2.1.357): the short aliases mean whatever the installed
+    // Claude Code was built with, which on an older one is still 5.5.
+    alias: "claude-opus-5-6",
+    label: "Opus 5.6",
+    get note() {
+      return tr("最强，适合难题", "Most capable, for hard problems");
+    },
+  },
+  {
     // The full id, so the choice is Opus 5.5 itself rather than whatever the alias points at on this account.
     alias: "claude-opus-5-5",
     label: "Opus 5.5",
     get note() {
-      return tr("最强，适合难题", "Most capable, for hard problems");
+      return tr("上一代 Opus", "The previous Opus");
+    },
+  },
+  {
+    alias: "claude-sonnet-5-6",
+    label: "Sonnet 5.6",
+    get note() {
+      return tr("新一代 Sonnet，又快又好", "The new Sonnet, fast and strong");
     },
   },
   {
@@ -211,7 +227,7 @@ export function ModelChip({ tool, sessionId, model, effort, canSwitch, busy, onS
   const name = model ? modelName(model) : codex ? "Codex" : "Opus 5.5";
   // A session that has not said which model it is on yet started on Opus 5.5 (MirrorMixCloud launches new ones on it).
   const current = model
-    ? /opus-5-5/i.test(model) ? "claude-opus-5-5" : /fable-5-2/i.test(model) ? "claude-fable-5-2" : modelFamily(model)
+    ? /opus-5-6/i.test(model) ? "claude-opus-5-6" : /sonnet-5-6/i.test(model) ? "claude-sonnet-5-6" : /opus-5-5/i.test(model) ? "claude-opus-5-5" : /fable-5-2/i.test(model) ? "claude-fable-5-2" : modelFamily(model)
     : "claude-opus-5-5";
 
   const pick = async (alias: string) => {

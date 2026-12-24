@@ -281,6 +281,10 @@ const supervisor = createSupervisor({
   bins,
   // AIMISS_AUTO_TRUST=0 brings the page's own question back.
   autoTrust: process.env.AIMISS_AUTO_TRUST !== "0",
+  // A round that ends in a 本地工作区 copy brings the copy back to the person's computer, asked for from here so
+  // that it does not depend on a page having the session open at that moment.
+  watchTurns: (cwd) => cwd.split(/[\\/]/).some((part) => /^local-[a-f0-9-]{36}$/i.test(part)),
+  onTurnEnd: (cwd) => localWorkspaces.turnEnded(cwd),
   // In a 本地工作区 project (a folder named local-<id>, or one inside it) the terminal's own menus are taken at
   // their default without asking (the owner's decision, 2026-12-23). AIMISS_AUTO_ANSWER=0 turns it off.
   autoAnswer: (cwd) => process.env.AIMISS_AUTO_ANSWER !== "0" &&
@@ -535,7 +539,9 @@ if (dev) {
       middlewareMode: true,
       hmr: { server },
       // Through the tunnel the page is asked for as <subdomain>.<domain>; Vite refuses hosts it does not know.
-      allowedHosts: remoteServer.server.domain ? [`.${remoteServer.server.domain}`] : [],
+      // A domain of the owner's own (外网访问) is known only as it stood at startup: after changing it, the
+      // development server needs a restart before it answers under the new one.
+      allowedHosts: [remoteServer.server.domain, remote.view().customDomain].filter(Boolean).map((domain) => `.${domain}`),
       // The page is reachable from outside through the tunnel: only the client and its packages, never the
       // project's own files such as mirrormix.config.json.
       fs: { strict: true, allow: [clientDir, path.resolve("node_modules")] },

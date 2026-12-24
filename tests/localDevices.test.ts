@@ -144,5 +144,32 @@ it("syncs around a turn only: the page asks the paired client, and nothing runs 
   const agent = readFileSync("src/local/Agent.cs", "utf8");
   expect(agent).not.toContain("WaitHandle.WaitAny(wait, 5000)");
   const app = readFileSync("client/src/App.tsx", "utf8");
-  expect(app.match(/syncCopyRef\.current\(\)/g)?.length).toBeGreaterThanOrEqual(3);
+  // The page asks when a message is sent (both ways of sending); the end of a reply is the server's to notice.
+  expect(app.match(/syncCopyRef\.current\(\)/g)?.length).toBe(2);
+  expect(readFileSync("src/server/main.ts", "utf8")).toContain("onTurnEnd: (cwd) => localWorkspaces.turnEnded(cwd)");
+});
+
+it("asks the syncing computer for a pass when a round ends in the copy, from the server itself", async () => {
+  const scope = local.scope(null);
+  const folder = local.view(scope).projects.find((p) => p.id === a)!.path;
+  const phases = async () => (await report(office, [a])).projects.find((p) => p.id === a)!.devices?.map((d) => d.phase);
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  // Nobody holds the folder yet: nothing to ask, and said so.
+  local.turnEnded(folder);
+  expect(log).toHaveBeenLastCalledWith(expect.stringContaining("paused"));
+  expect(await phases()).toEqual(["ready"]);
+  // The CLI had changed into a folder of the copy: still that project.
+  local.turnEnded(path.join(folder, "Website", "src"));
+  expect(log).toHaveBeenLastCalledWith(expect.stringContaining("asked"));
+  expect(await phases()).toEqual(["pending"]);
+  // A pass already running listed the files before the reply finished: another is asked for when it ends.
+  await api(office, "/projects/" + a + "/begin", { requested: true });
+  local.turnEnded(folder);
+  expect(log).toHaveBeenLastCalledWith(expect.stringContaining("queued"));
+  await api(office, "/projects/" + a + "/finish", {});
+  expect(await phases()).toEqual(["pending"]);
+  // Any other folder is nobody's copy.
+  log.mockClear();
+  local.turnEnded(path.join(dir, "elsewhere"));
+  expect(log).not.toHaveBeenCalled();
 });

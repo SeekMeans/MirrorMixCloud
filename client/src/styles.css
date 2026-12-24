@@ -2809,6 +2809,10 @@ body.is-resizing-x iframe { pointer-events: none; }
 .remote-access-actions .quiet-button { height: 36px; }
 .remote-access-note { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
 .remote-access-note.is-error { color: #c4472f; }
+/* The domain row under the access password: the same row, with a choice of two when opened. */
+.remote-domain code { font-size: 12.5px; }
+.remote-domain-choice { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 13px; cursor: pointer; }
+.remote-domain-choice input { width: auto; height: auto; margin: 0; accent-color: var(--signal); }
 @media (max-width: 760px) {
   .remote-access.is-editing { grid-template-columns: minmax(0, 1fr); }
   .remote-access-field input, .remote-access-actions .quiet-button { height: 44px; font-size: 16px; }

@@ -519,3 +519,25 @@ describe("a 用户管理 user's address", () => {
     tunnel.dispose();
   });
 });
+
+describe("a domain of the owner's own goes straight to the forwarding server", () => {
+  it("binds with the subdomain and token as given, never asks the address service, and names the full host to frpc", async () => {
+    const { tunnel, dns, runs, configs } = setup();
+    tunnel.update({ accessPassword: "secret1", customDomain: "one.example.com" });
+    const before = dns.calls.length;
+    const view = await tunnel.bind("dev1", "my-frps-token");
+    expect(view.binding).toMatchObject({ bound: true, slug: "dev1" });
+    tunnel.update({ enabled: true });
+    expect(runs).toHaveLength(1);
+    expect(configs[0]).toContain('customDomains = ["dev1.one.example.com"]');
+    expect(configs[0]).not.toContain('subdomain = "dev1"');
+    expect(configs[0]).toContain('metadatas.token = "my-frps-token"');
+    // The server from mirrormix.config.json, not one the address service assigned.
+    expect(configs[0]).toContain('serverAddr = "seekmeans.cn"');
+    expect(tunnel.view().status.url).toBe("https://dev1.one.example.com");
+    await tunnel.refresh();
+    await expect(tunnel.apply("other")).rejects.toMatchObject({ code: "custom_domain" });
+    expect(dns.calls.length).toBe(before);
+    tunnel.dispose();
+  });
+});

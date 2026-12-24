@@ -744,15 +744,8 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     firstSync.current.add(localId);
     localProgress?.run?.();
   }, [needsFirstSync, localId]);
-  // Whether a round is under way, read from the transcript: `meta.status` is "running" for as long as the CLI is
-  // attached, replying or not, so it never fell back when a reply ended and the copy was not synced afterwards.
-  const replying = turnOpen(state);
-  const wasReplying = useRef({ id: meta?.id, replying });
-  useEffect(() => {
-    const before = wasReplying.current;
-    wasReplying.current = { id: meta?.id, replying };
-    if (before.id === meta?.id && before.replying && !replying) syncCopyRef.current();
-  }, [meta?.id, replying]);
+  // The sync after a reply is asked for by the server, which sees every round end (`LocalWorkspaces.turnEnded`):
+  // from here it depended on this page showing the session at that moment, and was missed whenever it was not.
   const localBadge = useMemo(() => {
     if (!localProject) return null;
     if (localProject.localMode === "remote") {

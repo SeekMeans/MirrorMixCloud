@@ -236,13 +236,18 @@ export interface LiveFrame extends SessionWindow {
 export interface RemoteConfig {
   enabled: boolean;
   subdomain: string;
+  /** A domain of the owner's own in place of the default; absent or empty for the default. */
+  customDomain?: string;
 }
 
 export interface RemoteView extends RemoteConfig {
   /** The shared server, from mirrormix.config.json: every PC is <subdomain>.<domain> on port 443. */
   server: string;
   serverPort: number;
+  /** The domain addresses are made with: the owner's own when one is set under 外网访问, else the default. */
   domain: string;
+  /** The domain from mirrormix.config.json, offered as the default choice. Absent from an older server. */
+  defaultDomain?: string;
   configFile: string;
   hasToken: boolean;
   /** An access password is set for signing in through the public address. */

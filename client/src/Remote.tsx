@@ -28,6 +28,8 @@ function errorText(failure: Failure | undefined): string {
   const code = failure?.code;
   if (failure?.detail) return failure.detail;
   if (code === "bad_subdomain") return tr("域名标识只能用小写字母、数字和中间的短横线，最长 63 个字符。", "The subdomain can use lowercase letters, digits and inner hyphens, up to 63 characters.");
+  if (code === "bad_domain") return tr("域名格式不对，应类似 mm.example.com。", "That is not a domain. It should look like mm.example.com.");
+  if (code === "custom_domain") return tr("已指定域名：直接用域名标识和连接口令绑定，不需要申请。", "With your own domain, bind directly with the subdomain and token; there is nothing to apply for.");
   if (code === "bad_access_password") return tr(`访问密码至少 ${ACCESS_MIN} 位。`, `The access password needs at least ${ACCESS_MIN} characters.`);
   if (code === "access_password_required") return tr("开启外网访问前要先设置访问密码。", "Set an access password before turning on remote access.");
   if (code === "api_unreachable") return tr("连不上地址服务器，稍后再试。", "Cannot reach the address server. Try again later.");
@@ -72,6 +74,97 @@ function ConnectionTokenNotice({ application }: { application: string }) {
       )}
     </p>
   ) : null;
+}
+
+const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * Which domain this computer's addresses are under: the default one of the shared server, or one of the owner's
+ * own. It only changes the addresses shown and trusted here; the owner's domain has to point at the server already.
+ */
+function DomainRow({ view, onSaved }: { view: RemoteView; onSaved: (view: RemoteView) => void }) {
+  const fallback = view.defaultDomain || REMOTE_DOMAIN;
+  const [editing, setEditing] = useState(false);
+  const [custom, setCustom] = useState(Boolean(view.customDomain));
+  const [value, setValue] = useState(view.customDomain ?? "");
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState("");
+  const open = () => {
+    setCustom(Boolean(view.customDomain));
+    setValue(view.customDomain ?? "");
+    setProblem("");
+    setEditing(true);
+  };
+  const save = async () => {
+    const domain = custom ? value.trim().toLowerCase().replace(/^\.+|\.+$/g, "") : "";
+    if (custom && !DOMAIN.test(domain)) return setProblem(errorText({ code: "bad_domain" }));
+    setSaving(true);
+    try {
+      onSaved(await api.saveRemote({ customDomain: domain }));
+      setEditing(false);
+    } catch (failure) {
+      setProblem(errorText(failure as Failure));
+    } finally {
+      setSaving(false);
+    }
+  };
+  if (!editing) {
+    return (
+      <div className="remote-access remote-domain">
+        <span className="remote-access-label">{tr("域名", "Domain")}</span>
+        <span className="remote-access-value">
+          <code>{view.domain || fallback}</code>
+          {view.customDomain ? tr("指定域名", "Your own") : tr("默认", "Default")}
+        </span>
+        <button type="button" className="link-button" onClick={open}>{tr("更换", "Change")}</button>
+      </div>
+    );
+  }
+  return (
+    <div className="remote-access remote-domain is-editing">
+      <div className="remote-access-field" role="radiogroup" aria-label={tr("域名", "Domain")}>
+        <span>{tr("域名", "Domain")}</span>
+        <label className="remote-domain-choice">
+          <input type="radio" name="remote-domain" checked={!custom} onChange={() => { setCustom(false); setProblem(""); }} />
+          <span>{tr("默认域名", "Default domain")} <code>{fallback}</code></span>
+        </label>
+        <label className="remote-domain-choice">
+          <input type="radio" name="remote-domain" checked={custom} onChange={() => setCustom(true)} />
+          <span>{tr("指定域名", "Your own domain")}</span>
+        </label>
+        {custom && (
+          <input
+            type="text"
+            value={value}
+            placeholder="mm.example.com"
+            autoComplete="off"
+            spellCheck={false}
+            aria-label={tr("指定域名", "Your own domain")}
+            aria-invalid={Boolean(problem)}
+            onChange={(event) => { setProblem(""); setValue(event.target.value); }}
+            onKeyDown={(event) => {
+              // The row sits inside the access password's form: Enter saves the domain, not that form.
+              if (event.key === "Enter") { event.preventDefault(); void save(); }
+              if (event.key === "Escape") setEditing(false);
+            }}
+          />
+        )}
+      </div>
+      <div className="remote-access-actions">
+        <button type="button" className="quiet-button is-primary" disabled={saving || (custom && !value.trim())} onClick={() => void save()}>
+          {saving && <Spinner />}
+          {tr("保存", "Save")}
+        </button>
+        <button type="button" className="link-button" onClick={() => setEditing(false)}>{tr("取消", "Cancel")}</button>
+      </div>
+      <p className={`remote-access-note${problem ? " is-error" : ""}`} role={problem ? "alert" : undefined}>
+        {problem || tr(
+          "指定域名后不经过地址服务器：不用申请，直接用域名标识和转发服务器的连接口令绑定，地址是 标识.域名。要先把这个域名的泛解析和证书指到转发服务器；转发服务器的地址和端口在配置文件里设置。",
+          "With your own domain the address service is not used: nothing to apply for, bind directly with the subdomain and the forwarding server's token, and the address is subdomain.domain. Point the domain's wildcard DNS and certificate at the forwarding server first; its address and port are set in the config file.",
+        )}
+      </p>
+    </div>
+  );
 }
 
 /** The subdomain field: the same for binding and for applying. */
@@ -438,6 +531,8 @@ export function RemotePanel() {
           </p>
         )}
 
+        {/* 域名：默认的，或自己指定的。放在访问密码上面，访问密码缺失时的提示条仍是卡片的最后一行 */}
+        <DomainRow view={view} onSaved={setView} />
         {/* 访问密码：从外网打开时登录用。开启外网访问必须先有它 */}
         <div className={`remote-access${editingAccess ? " is-editing" : ""}${!view.hasAccessPassword && view.enabled ? " is-missing" : ""}`}>
           {editingAccess ? (
@@ -591,7 +686,9 @@ export function RemotePanel() {
                       {tr("取消", "Cancel")}
                     </button>
                   )}
-                  <span className="remote-hint">{tr("填申请的域名标识和申请通过后得到的连接口令。这个地址正有电脑连着时绑不了。", "Enter the subdomain and the connection token you got when it was approved. Not possible while another computer is connected to it.")}</span>
+                  <span className="remote-hint">{view.customDomain
+                    ? tr(`填域名标识和转发服务器的连接口令，直接连接，地址是 标识.${domain}，不经过地址服务器。`, `Enter the subdomain and the forwarding server's token. It connects directly as subdomain.${domain}, without the address service.`)
+                    : tr("填申请的域名标识和申请通过后得到的连接口令。这个地址正有电脑连着时绑不了。", "Enter the subdomain and the connection token you got when it was approved. Not possible while another computer is connected to it.")}</span>
                 </div>
               </>
             ) : (
@@ -603,7 +700,8 @@ export function RemotePanel() {
                   </button>
                 </div>
                 {bindingInfo.error && <p className="remote-message is-warning">{bindingInfo.error}</p>}
-                <div className="remote-wechat">
+                {/* 微信绑定是地址服务器的功能，指定域名时没有 */}
+                {!view.customDomain && <div className="remote-wechat">
                   <button type="button" className="remote-wechat-button" onClick={() => setWechatOpen(true)} title={tr("绑定微信", "Bind WeChat")}>
                     <WeChatIcon size={18} />
                     <span>{tr("绑定微信", "Bind WeChat")}</span>
@@ -613,13 +711,13 @@ export function RemotePanel() {
                       ? tr(`已绑定微信${bindingInfo.nickname ? `：${bindingInfo.nickname}` : ""}`, `Bound to WeChat${bindingInfo.nickname ? `: ${bindingInfo.nickname}` : ""}`)
                       : tr("还没绑定微信。绑定后，用微信打开 MirrorMixCloud 小程序就直接进这台电脑。", "Not bound yet. Once bound, the MirrorMixCloud mini program opens this computer.")}
                   </span>
-                </div>
+                </div>}
               </>
             )}
           </section>
 
-          {/* 申请入口和申请记录 */}
-          <section className="remote-apply-block" aria-labelledby="remote-apply-head">
+          {/* 申请入口和申请记录：指定域名时不经过地址服务器，没有申请这一步 */}
+          {!view.customDomain && <section className="remote-apply-block" aria-labelledby="remote-apply-head">
             <div className="remote-app-head">
               <span className="remote-app-label" id="remote-apply-head">{tr("申请记录", "Applications")}</span>
               {records.some((record) => record.status === "pending") && (
@@ -715,7 +813,7 @@ export function RemotePanel() {
             ) : (
               !applyOpen && <p className="remote-message">{tr("还没有从这台电脑申请过地址。", "No applications from this computer yet.")}</p>
             )}
-          </section>
+          </section>}
         </>
       )}
 

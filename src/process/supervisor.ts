@@ -244,6 +244,13 @@ export interface SupervisorOptions {
    * the page does read (a command to allow, a plan, a question from the AI) are still put to the person.
    */
   autoAnswer?: (cwd: string) => boolean;
+  /**
+   * Told when a round ends in a session working in a folder `watchTurns` names, whether or not any page is
+   * showing the session: a 本地工作区 copy is synced back then, which used to hang on the page that had the
+   * session open noticing the end of the reply.
+   */
+  onTurnEnd?: (cwd: string) => void;
+  watchTurns?: (cwd: string) => boolean;
   spawn: SpawnFn;
   bins: ToolBins;
   roots: CatalogRoots;
@@ -2718,9 +2725,26 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     }
   };
 
+  /** Which watched sessions had a round open when last looked at, by runtime. */
+  const openRounds = new WeakMap<Runtime, boolean>();
+  const noticeTurnEnds = () => {
+    if (!options.onTurnEnd || !options.watchTurns) return;
+    for (const runtime of runtimes.values()) {
+      try {
+        if (!runtime.pty || runtime.status !== "running" || !options.watchTurns(runtime.cwd)) continue;
+        const open = viewOf(runtime).messages.some((message) => message.role === "turn" && !message.endedAt);
+        if (openRounds.get(runtime) && !open) options.onTurnEnd(runtime.cwd);
+        openRounds.set(runtime, open);
+      } catch {
+        // One session that cannot be read must not keep the others from being looked at.
+      }
+    }
+  };
+
   const continueTimer = setInterval(() => {
     continueCutOff();
     compactAfterReply();
+    noticeTurnEnds();
   }, Math.min(pollMs, 2_000));
   continueTimer.unref();
   timers.add(continueTimer);

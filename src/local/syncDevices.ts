@@ -18,6 +18,8 @@ interface Presence {
   last?: number;
   pending?: number;
   running?: number;
+  /** A sync was asked for while a pass was running: asked again when that pass finishes. */
+  again?: boolean;
   files?: number;
   size?: number;
   differs?: number;
@@ -107,6 +109,24 @@ export class SyncDevices {
     }
   }
 
+  /**
+   * Asks the computer that syncs a project to sync now, as the 同步 button on another device does, but from the
+   * server itself (a round of the AI ended). Says what came of it, for the log.
+   */
+  request(owner: string, project: LocalProject): "asked" | "paused" | "offline" | "queued" | "permission" {
+    if (!project.syncDevice) return "paused";
+    const status = this.lookup(owner, project.id, project.syncDevice);
+    if (!status) return "offline";
+    if (status.phase === "permission") return "permission";
+    if (status.running) {
+      // The pass under way listed the files before this round finished writing them: another follows it.
+      status.again = true;
+      return "queued";
+    }
+    status.pending = Date.now() + timeout;
+    return "asked";
+  }
+
   action({ owner, root }: Scope, project: LocalProject, device: string | undefined, action: string, target?: unknown, requested = false) {
     const { id, syncDevice } = project;
     const status = syncDevice ? this.lookup(owner, id, syncDevice) : undefined;
@@ -133,6 +153,10 @@ export class SyncDevices {
     if (!status) throw new LocalError("sync_offline", 409);
     if (action === "finish") {
       status.running = undefined;
+      if (status.again) {
+        status.again = undefined;
+        status.pending = Date.now() + timeout;
+      }
       return;
     }
     if (status.running) throw new LocalError("sync_busy", 409);

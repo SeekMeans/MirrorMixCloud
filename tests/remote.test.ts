@@ -414,3 +414,38 @@ describe("bundled frpc", () => {
     }
   });
 });
+
+describe("a domain of the owner's own", () => {
+  it("replaces the default in every address, and goes back to it when cleared", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "aimiss-remote-domain-"));
+    const frpc = path.join(dir, "frpc.exe");
+    writeFileSync(frpc, "");
+    const fake = fakeFrpc();
+    const make = () => createTunnel({
+      dir, localPort: 4789, previewPort: 4790, spawn: fake.spawn, bundledFrpc: frpc,
+      seal: (secret) => `sealed:${secret}`, unseal: (sealed) => sealed.replace(/^sealed:/, ""),
+    });
+    const tunnel = make();
+    tunnel.update({ enabled: true, subdomain: "office", token: "shared-secret", accessPassword: "secret1" });
+    expect(tunnel.view()).toMatchObject({ domain: "mm.seekmeans.cn", defaultDomain: "mm.seekmeans.cn" });
+    expect(tunnel.view().customDomain).toBeUndefined();
+
+    const changed = tunnel.update({ customDomain: " .MM.Example.com. " });
+    expect(changed).toMatchObject({ domain: "mm.example.com", customDomain: "mm.example.com", defaultDomain: "mm.seekmeans.cn" });
+    expect(changed.status.url).toBe("https://office.mm.example.com");
+    expect(tunnel.origin()).toBe("https://office.mm.example.com");
+    // The address is all that changes: frpc is not started again for it.
+    expect(fake.runs).toHaveLength(1);
+    expect(() => tunnel.update({ customDomain: "not a domain" })).toThrow("bad_domain");
+    tunnel.dispose();
+
+    // Kept across a restart, unlike the `domain` older versions saved, which is still dropped.
+    const again = make();
+    expect(again.view().domain).toBe("mm.example.com");
+    expect(again.update({ customDomain: "" })).toMatchObject({ domain: "mm.seekmeans.cn" });
+    expect(again.view().customDomain).toBeUndefined();
+    // Naming the default is the default.
+    expect(again.update({ customDomain: "mm.seekmeans.cn" }).customDomain).toBeUndefined();
+    again.dispose();
+  });
+});

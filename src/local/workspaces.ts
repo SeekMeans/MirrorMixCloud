@@ -120,6 +120,34 @@ export class LocalWorkspaces {
     return this.binding(cwd, account ? this.users.get(account.slug) : null, tool);
   }
 
+  /**
+   * A round ended in a session working in `cwd`, a project's copy or a folder inside it: what the AI wrote goes
+   * back to the person's computer now. The paired client is told, or the browser that holds the folder is asked,
+   * as its 同步 button would; nothing is moved from here. Each call is logged, so "it did not sync" can be traced.
+   */
+  turnEnded(cwd: string) {
+    try {
+      const parts = cwd.split(/[\\/]/);
+      const at = parts.findIndex((part) => /^local-[a-f0-9-]{36}$/i.test(part));
+      if (at < 0) return;
+      const binding = this.forLaunch(parts.slice(0, at + 1).join(path.sep), "claude");
+      if (!binding) return;
+      const { owner, project } = binding;
+      let outcome: string;
+      if (this.agents.list(owner).some((device) => device.id === project.id)) {
+        if (usesCopy(project.mode) || project.mirror) this.agents.refreshSync(owner, project.id);
+        outcome = "client told";
+      } else if (!usesCopy(project.mode)) {
+        return;
+      } else {
+        outcome = this.devices.request(owner, project);
+      }
+      console.log(`[local] reply ended in ${project.name}: sync ${outcome}`);
+    } catch {
+      // A copy that is gone or switched off has nothing to sync.
+    }
+  }
+
   launch(cwd: string, tool: "codex" | "claude", port: number) {
     const binding = this.forLaunch(cwd, tool);
     if (binding) return this.bridge.launch(binding, tool, port);
