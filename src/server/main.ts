@@ -33,7 +33,7 @@ import { createWorkstationLock } from "../process/workstationLock";
 import { projectCliPaths, resolveBins, runnableClaude, terminalEnv } from "../process/launch";
 import { createSupervisor } from "../process/supervisor";
 import { bundledFrpcFile, createTunnel, loadRemoteServer } from "../remote/tunnel";
-import { dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataDir";
+import { DATA_DIR_NAME, dataDir, LEGACY_DATA_DIR_NAME, migrateDataDir } from "../settings/dataDir";
 import { readServerConfig, serverMode as mode, serverPorts } from "../settings/serverConfig";
 import { createSettingsStore, detectTools } from "../settings/toolSettings";
 import { readStatusLineQuota } from "../catalog/quotas";
@@ -301,15 +301,28 @@ const supervisor = createSupervisor({
   // are no longer read: the button named only one window, the panel was read only at a screen lock and went
   // stale for days, and walking the app's window every minute cost more than it told.
   claudeUsage: () => {
+    // The status line script knows nothing of dev mode or AIMISS_DATA_DIR: it always writes ~/.mirrormixcloud.
+    // `npm run dev` / `npm run serve` keep their state in ~/.mirrormixcloud/dev, so reading only dataHome left
+    // their 5-hour card empty for good. The limits belong to the account, not to one instance, so every place the
+    // figure may have been written is looked at and the most recently written one wins.
     const primary = path.join(dataHome, "claude-usage.json");
-    const legacy = path.join(os.homedir(), LEGACY_DATA_DIR_NAME, "claude-usage.json");
+    const places = [
+      primary,
+      path.join(home, DATA_DIR_NAME, "claude-usage.json"),
+      path.join(home, LEGACY_DATA_DIR_NAME, "claude-usage.json"),
+    ];
     let chosen = primary;
-    try {
-      const pTime = existsSync(primary) ? statSync(primary).mtimeMs : -1;
-      const lTime = legacy !== primary && existsSync(legacy) ? statSync(legacy).mtimeMs : -1;
-      if (lTime > pTime) chosen = legacy;
-    } catch {
-      /* fall back to primary */
+    let newest = -1;
+    for (const place of places) {
+      try {
+        const written = existsSync(place) ? statSync(place).mtimeMs : -1;
+        if (written > newest) {
+          newest = written;
+          chosen = place;
+        }
+      } catch {
+        /* unreadable: the others still count */
+      }
     }
     return readStatusLineQuota(chosen);
   },
