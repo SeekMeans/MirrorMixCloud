@@ -19,6 +19,11 @@ export interface LocalProject {
   syncDevice?: string | null;
   /** A fresh generation requires approval on the paired PC. Null keeps a paused copy. */
   mirror?: string | null;
+  /**
+   * Folders of this project left out of sync, as paths from its root (`docs`, `assets/raw`). The page lists the
+   * project's top-level folders with a switch each; the account's own rules (`LocalSettings.exclude`) apply on top.
+   */
+  exclude?: string[];
 }
 
 export interface FileTransfer {
@@ -26,6 +31,8 @@ export interface FileTransfer {
   total: number;
   uploaded: number;
   downloaded: number;
+  /** Bytes of file content moved so far in this pass, shown beside the file count. */
+  bytes?: number;
 }
 
 export interface SyncDevice {
@@ -34,6 +41,14 @@ export interface SyncDevice {
   phase?: "offline" | "permission" | "ready" | "pending" | "syncing" | "error" | "conflict";
   last?: number;
   transfer?: FileTransfer;
+  /** What the computer's last scan found in sync: how many files and how many bytes. Shown on the sync bar. */
+  files?: number;
+  size?: number;
+  /**
+   * How many files its last check found different between its folder and MMC's copy. The list shows the 同步
+   * button and the sync bar only when this is above zero; absent until the computer has checked once.
+   */
+  differs?: number;
 }
 
 export interface LocalView {
@@ -44,9 +59,18 @@ export interface LocalView {
   thisDevice?: string;
 }
 
+/**
+ * The most one file may hold to be synced: a file travels whole, base64 in one request, and requests are capped at
+ * 12 MiB (here and at the reverse proxy). There is no cap on how many files a project has or on their total size;
+ * a big project only takes longer.
+ */
 export const MAX_FILE_BYTES = 8 * 1024 * 1024;
-export const MAX_FILES = 5000;
-export const MAX_PROJECT_BYTES = 256 * 1024 * 1024;
+
+/**
+ * What a listing gives in place of a hash for a file over MAX_FILE_BYTES. Such a file is left alone on both sides
+ * and counted as skipped. It must still be listed: a path missing from a listing means the file was deleted.
+ */
+export const LARGE = "large";
 
 // Use the same relative paths on both sides, including Windows device and stream restrictions.
 const reserved = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:lpt|com)[0-9¹²³]) *(?:\.|$)|~[0-9]+(?:\.|$)/i;
@@ -71,9 +95,32 @@ export function excluded(file: string, exclude: string[]): boolean {
   if (parts.some((part) => blocked.has(part) || part.startsWith(".env") || part.startsWith(".mirrormix-") ||
     /^id_(rsa|dsa|ecdsa|ed25519)|\.(key|pem|pfx|p12|jks|keystore)$/.test(part))) return true;
   return exclude.some((rule) => {
-    const pattern = rule.trim().replace(/\\/g, "/").replace(/^\.?\//, "").replace(/\/+$/, "").toLowerCase();
+    const plain = rule.trim().replace(/\\/g, "/");
+    // A leading slash ties a single name to the project's root (`/docs` is the top-level docs only), which is how
+    // a project's own excluded folders are written. Without it a bare name matches at any depth, as before.
+    const rooted = plain.startsWith("/");
+    const pattern = plain.replace(/^\.?\//, "").replace(/\/+$/, "").toLowerCase();
     if (!pattern) return false;
     if (pattern.startsWith("*")) return parts.some((part) => part.endsWith(pattern.slice(1)));
-    return pattern.includes("/") ? lower === pattern || lower.startsWith(pattern + "/") : parts.includes(pattern);
+    return rooted || pattern.includes("/") ? lower === pattern || lower.startsWith(pattern + "/") : parts.includes(pattern);
   });
+}
+
+/**
+ * A listing as one text, the same on both sides, so that each can hash its own and two hashes say whether the
+ * folders hold the same files without either listing travelling. Paths are sorted by code unit; no valid path
+ * holds a tab or a newline.
+ */
+export function manifestText(manifest: Record<string, string>): string {
+  return Object.keys(manifest).sort().map((file) => file + "\t" + manifest[file] + "\n").join("");
+}
+
+/** The rules in force for one project: the account's, then the project's own folders tied to its root. */
+export function projectRules(account: string[], project?: string[]): string[] {
+  return project?.length ? [...account, ...project.map((folder) => "/" + folder)] : account;
+}
+
+/** Whether `name` at the project's root is left out by the built-in list (`.git`, `node_modules`, secrets). */
+export function alwaysExcluded(name: string): boolean {
+  return excluded(name, []);
 }

@@ -8,6 +8,7 @@ import { createSupervisor } from "../src/process/supervisor";
 import {
   bundledFrpcFile,
   createTunnel,
+  DEFAULT_SERVER,
   defaultSubdomain,
   frpcConfig,
   loadRemoteServer,
@@ -52,6 +53,9 @@ function fakeFrpc() {
   return { runs, spawn };
 }
 
+// A server with a shared domain of its own, for the tests of the path without a 负载域名 (the defaults have none).
+const SHARED = { ...DEFAULT_SERVER, domain: "mm.example.com", api: "https://dns.seekmeans.cn" };
+
 function setup() {
   const dir = mkdtempSync(path.join(tmpdir(), "aimiss-remote-"));
   const frpc = path.join(dir, "frpc.exe");
@@ -60,6 +64,7 @@ function setup() {
   const tunnel = createTunnel({
     dir,
     localPort: 4789,
+    server: SHARED,
     spawn: fake.spawn,
     bundledFrpc: frpc,
     seal: (secret) => `sealed:${secret}`,
@@ -88,7 +93,7 @@ describe("frpc settings", () => {
       api: "https://dns.seekmeans.cn",
       server: "1.2.3.4",
       serverPort: 7000,
-      domain: "mm.seekmeans.cn",
+      domain: "mm.example.com",
       subdomain: "office",
     };
     const text = frpcConfig(config, 4789, 'se"cret');
@@ -100,17 +105,23 @@ describe("frpc settings", () => {
     expect(text).toContain('localIP = "127.0.0.1"');
     expect(text).toContain("localPort = 4789");
     expect(text).toContain('subdomain = "office"');
-    expect(publicUrl("office", "mm.seekmeans.cn")).toBe("https://office.mm.seekmeans.cn");
+    expect(publicUrl("office", "mm.example.com")).toBe("https://office.mm.example.com");
     expect(defaultSubdomain("CHENG_Song Song")).toBe("cheng-song-song");
   });
 
   it("talks to frps over kcp or quic only when mirrormix.config.json asks for it", () => {
-    const config: RemoteConfig & RemoteServer = { enabled: true, api: "https://dns.seekmeans.cn", server: "1.2.3.4", serverPort: 7000, domain: "mm.seekmeans.cn", subdomain: "office" };
+    const config: RemoteConfig & RemoteServer = { enabled: true, api: "https://dns.seekmeans.cn", server: "1.2.3.4", serverPort: 7000, domain: "mm.example.com", subdomain: "office" };
     expect(frpcConfig(config, 4789, "t")).not.toContain("transport.protocol");
+    // Heartbeats on, so that an address revoked on the server is cut off; this is the line frpc logs when it is.
+    expect(frpcConfig(config, 4789, "t")).toContain("transport.heartbeatInterval = 30");
+    expect(readFrpcLine("[E] pong message contains error: invalid ping: invalid user or token")?.message).toMatch(/口令/);
     expect(frpcConfig({ ...config, protocol: "tcp" }, 4789, "t")).not.toContain("transport.protocol");
     expect(frpcConfig({ ...config, protocol: "quic" }, 4789, "t")).toContain('transport.protocol = "quic"');
     expect(loadRemoteServer({ remote: { protocol: "KCP" } }).server.protocol).toBe("kcp");
     expect(loadRemoteServer({}).server.protocol).toBeUndefined();
+    expect(loadRemoteServer({}).server.lbDomain).toBe("one.seekmeans.cn");
+    expect(loadRemoteServer({ remote: { lbDomain: "https://LB.example.com/" } }).server.lbDomain).toBe("lb.example.com");
+    expect(loadRemoteServer({ remote: { lbDomain: "lb.example.com:5445" } }).problems).toEqual([expect.stringContaining("remote.lbDomain")]);
     const bad = loadRemoteServer({ remote: { protocol: "udp" } });
     expect(bad.server.protocol).toBeUndefined();
     expect(bad.problems).toHaveLength(1);
@@ -119,16 +130,16 @@ describe("frpc settings", () => {
   it("takes the server from mirrormix.config.json and falls back to seekmeans.cn:5000", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "aimiss-config-"));
     expect(loadRemoteServer(path.join(dir, "none.json"))).toEqual({
-      server: { server: "seekmeans.cn", serverPort: 5000, domain: "mm.seekmeans.cn", api: "https://dns.seekmeans.cn" },
+      server: { server: "seekmeans.cn", serverPort: 5000, domain: "", api: "", lbDomain: "one.seekmeans.cn" },
       problems: [],
     });
     const good = path.join(dir, "good.json");
     writeFileSync(good, JSON.stringify({ remote: { server: "1.2.3.4", serverPort: 7000, domain: "mm.example.com", api: "https://dns.example.com/" } }));
-    expect(loadRemoteServer(good).server).toEqual({ server: "1.2.3.4", serverPort: 7000, domain: "mm.example.com", api: "https://dns.example.com" });
+    expect(loadRemoteServer(good).server).toEqual({ server: "1.2.3.4", serverPort: 7000, domain: "mm.example.com", api: "https://dns.example.com", lbDomain: "one.seekmeans.cn" });
     const bad = path.join(dir, "bad.json");
     writeFileSync(bad, JSON.stringify({ remote: { server: 'x"y', serverPort: 70000, api: "ftp://x/y" } }));
     const loaded = loadRemoteServer(bad);
-    expect(loaded.server).toEqual({ server: "seekmeans.cn", serverPort: 5000, domain: "mm.seekmeans.cn", api: "https://dns.seekmeans.cn" });
+    expect(loaded.server).toEqual({ server: "seekmeans.cn", serverPort: 5000, domain: "", api: "", lbDomain: "one.seekmeans.cn" });
     expect(loaded.problems).toHaveLength(3);
   });
 
@@ -180,7 +191,7 @@ describe("tunnel", () => {
     const saved = readFileSync(path.join(dir, "remote.json"), "utf8");
     expect(saved).not.toContain('"shared-secret"');
     expect(saved).toContain("sealed:shared-secret");
-    expect(tunnel.view()).toMatchObject({ hasToken: true, domain: "mm.seekmeans.cn", status: { url: "https://office.mm.seekmeans.cn" } });
+    expect(tunnel.view()).toMatchObject({ hasToken: true, domain: "mm.example.com", status: { url: "https://office.mm.example.com" } });
     expect(JSON.stringify(tunnel.view())).not.toContain("shared-secret");
     expect(tunnel.token()).toBe("shared-secret");
 
@@ -195,7 +206,7 @@ describe("tunnel", () => {
     expect(written).toContain('serverAddr = "seekmeans.cn"');
     expect(written).toContain("serverPort = 5000");
     expect(tunnel.view().status.state).toBe("starting");
-    expect(tunnel.origin()).toBe("https://office.mm.seekmeans.cn");
+    expect(tunnel.origin()).toBe("https://office.mm.example.com");
 
     runs[0].say("[I] [mirrormix-office] start proxy success");
     expect(tunnel.view().status.state).toBe("connected");
@@ -232,6 +243,7 @@ describe("tunnel", () => {
     const tunnel = createTunnel({
       dir,
       localPort: 4789,
+      server: SHARED,
       bundledFrpc: frpc,
       spawn: fake.spawn,
       seal: (secret) => `sealed:${secret}`,
@@ -273,7 +285,9 @@ describe("tunnel", () => {
     const { tunnel, runs } = setup();
     tunnel.update({ enabled: true, accessPassword: "secret1" });
     expect(runs).toHaveLength(0);
-    expect(tunnel.view().status).toMatchObject({ state: "error", message: "还没有绑定地址。用域名标识和连接口令绑定。" });
+    // Nothing to connect with yet: that is waiting for a binding, not a failed connection.
+    expect(tunnel.view().status).toMatchObject({ state: "unbound", message: "还没有绑定地址。用域名标识和连接口令绑定。" });
+    expect(tunnel.view().binding.rebind).toBeUndefined();
 
     tunnel.update(filled());
     expect(runs).toHaveLength(1);
@@ -313,6 +327,7 @@ describe("tunnel", () => {
     const tunnel = createTunnel({
       dir,
       localPort: 4789,
+      server: SHARED,
       spawn: fake.spawn,
       bundledFrpc: frpc,
       seal: (secret) => `sealed:${secret}`,
@@ -384,7 +399,7 @@ describe("remote endpoint", () => {
     // The public page reaches this server through nginx and frp; its address is accepted while the tunnel is on.
     const opened = await new Promise<number>((resolve) => {
       const socket = new WebSocket(`ws://127.0.0.1:${port}/api/live?tool=claude&id=none`, {
-        headers: { origin: "https://office.mm.seekmeans.cn" },
+        headers: { origin: "https://office.mm.example.com" },
       });
       socket.on("open", () => {
         socket.close();
@@ -412,5 +427,54 @@ describe("bundled frpc", () => {
     for (const [platform, arch] of [["win32", "x64"], ["darwin", "arm64"], ["darwin", "x64"]] as const) {
       expect(existsSync(path.resolve(bundledFrpcFile(platform, arch)))).toBe(true);
     }
+  });
+});
+
+describe("a domain of the owner's own", () => {
+  it("replaces the default in every address, asks to bind again under it, and brings the old binding back when cleared", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "aimiss-remote-domain-"));
+    const frpc = path.join(dir, "frpc.exe");
+    writeFileSync(frpc, "");
+    const fake = fakeFrpc();
+    const make = () => createTunnel({
+      dir, localPort: 4789, previewPort: 4790, server: SHARED, spawn: fake.spawn, bundledFrpc: frpc,
+      seal: (secret) => `sealed:${secret}`, unseal: (sealed) => sealed.replace(/^sealed:/, ""),
+    });
+    const tunnel = make();
+    tunnel.update({ enabled: true, subdomain: "office", token: "shared-secret", accessPassword: "secret1" });
+    expect(tunnel.view()).toMatchObject({ domain: "mm.example.com", defaultDomain: "mm.example.com" });
+    expect(tunnel.view().customDomain).toBeUndefined();
+
+    expect(fake.runs).toHaveLength(1);
+
+    const changed = tunnel.update({ customDomain: " .Own.Example.com. " });
+    expect(changed).toMatchObject({ domain: "own.example.com", customDomain: "own.example.com", defaultDomain: "mm.example.com" });
+    // Under an entry the address is the forwarding server's suffix, known only once bound there.
+    expect(changed.status.url).toBe("");
+    // The pair was bound under the default domain and would only be refused here: frpc is stopped, not started again
+    // with it, and the page asks to bind again instead of saying it did not connect.
+    expect(fake.runs).toHaveLength(1);
+    expect(fake.runs[0].killed).toBe(true);
+    expect(changed.binding).toMatchObject({ bound: false, slug: "office", rebind: true });
+    expect(changed.status.state).toBe("unbound");
+    expect(changed.status.message).toMatch(/域名换成了 own\.example\.com.*office\.mm\.example\.com.*重新绑定/);
+    // The binding put aside under the old domain stays on this PC only.
+    expect(JSON.stringify(changed)).not.toContain("shared-secret");
+    expect(() => tunnel.update({ customDomain: "not a domain" })).toThrow("bad_domain");
+    tunnel.dispose();
+
+    // Kept across a restart, unlike the `domain` older versions saved, which is still dropped.
+    const again = make();
+    expect(again.view().domain).toBe("own.example.com");
+    expect(again.view().binding.rebind).toBe(true);
+    // Back on the default domain, the binding made there comes back and connects with no second binding.
+    const back = again.update({ customDomain: "" });
+    expect(back).toMatchObject({ domain: "mm.example.com", binding: { bound: true, slug: "office" }, status: { state: "starting" } });
+    expect(back.binding.rebind).toBeUndefined();
+    expect(fake.runs).toHaveLength(2);
+    expect(again.view().customDomain).toBeUndefined();
+    // Naming the default is the default.
+    expect(again.update({ customDomain: "mm.example.com" }).customDomain).toBeUndefined();
+    again.dispose();
   });
 });

@@ -1,8 +1,15 @@
-import type { FolderHandle, Manifest } from "./localSync";
+import type { FolderHandle, HashCache, Manifest } from "./localSync";
 
 export interface Binding {
   handle: FolderHandle;
   base: Manifest;
+  /** The version of MMC's copy this folder was last in step with, and the hash of this folder's listing then. */
+  version?: number;
+  digest?: string;
+  /** A pass was started and has not yet ended with both sides in step: the page keeps trying, across reloads. */
+  unfinished?: boolean;
+  /** Each file's hash by its size and time, kept so a reloaded page does not read the whole folder again. */
+  seen?: HashCache;
 }
 
 // File System Access handles are structured-cloneable. Keep the handle and its own baseline

@@ -5,8 +5,9 @@
   gap: 6px;
   padding: 3px 8px;
   font-size: 12px;
-  margin-right: 4px;
 }
+/* The sync state follows the name: the name takes only the room its text needs, and is the one to shorten. */
+.session-name.has-local h1 { flex: 0 1 auto; }
 
 .local-dot {
   flex: none;
@@ -112,18 +113,46 @@
   .local-picker { grid-template-columns: minmax(0, 1fr); }
   .local-picker .mm-select { height: 44px; }
 }
-.local-group, .local-project {
+.local-group {
   display: grid;
   gap: 10px;
   border-top: 1px solid var(--line-soft);
   padding: 14px 0 4px;
   min-width: 0;
 }
-.local-project.is-focused {
-  padding: 12px;
-  border: 1px solid color-mix(in srgb, var(--signal) 45%, var(--line));
+/* Each project is one card: its name, sync bar, folders and actions read as a single thing. */
+.local-project {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
   border-radius: 10px;
+  background: var(--surface);
+  min-width: 0;
+}
+.local-project.is-focused {
+  border-color: color-mix(in srgb, var(--signal) 45%, var(--line));
   background: color-mix(in srgb, var(--signal) 5%, var(--surface));
+}
+/* Name and mode on the left, the computer that syncs it on the right. */
+.local-project-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.local-project-head .local-status-inline { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+.local-project-head .mm-select { flex: 0 1 220px; min-width: 120px; }
+.local-project-head .mm-select-icon { color: var(--muted); }
+.local-mode-tag {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
 }
 .local-project .local-row > span { color: var(--muted); font-size: 13px; }
 .local-conflict {
@@ -169,4 +198,142 @@
   white-space: pre-wrap;
   max-height: 280px;
   overflow: auto;
+}
+
+/* The bar stays in the card whether or not a pass is running, so the height of a project does not jump. */
+.local-syncbar .local-row > span { color: var(--muted); }
+.local-syncbar .local-row > strong { font-weight: 500; font-size: 12.5px; color: var(--muted); }
+.local-syncbar.is-syncing .local-row > strong { color: var(--ink); }
+.local-folders { font-size: 13px; min-width: 0; }
+/* One line: the folders on the left, to open; what state the project is in on the right. */
+.local-folders summary { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; cursor: pointer; color: var(--ink); list-style: none; }
+.local-folders summary::-webkit-details-marker { display: none; }
+.local-folders-title::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 8px 1px 2px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform 0.12s; }
+.local-folders[open] .local-folders-title::before { transform: rotate(45deg); }
+.local-folders-title span { color: var(--muted); }
+.local-workspaces .local-folders-aside { margin-left: auto; color: var(--muted); font-size: 12.5px; text-align: right; }
+.local-workspaces .local-folders-aside.is-alone { margin-left: 0; text-align: left; }
+.local-folders summary:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 4px; }
+@media (prefers-reduced-motion: reduce) { .local-folders-title::before { transition: none; } }
+.local-folders ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+}
+.local-folders li { min-width: 0; }
+.local-folder-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  min-height: 36px;
+}
+.local-folders li + li { border-top: 1px solid var(--line-soft); }
+/* The folders inside a folder: the same rows, set in under their parent, with no frame of their own. */
+.local-folders li > ul { margin: 0 0 0 22px; border: 0; border-top: 1px solid var(--line-soft); border-radius: 0; }
+.local-folder-toggle { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.local-folder-toggle:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 4px; }
+.local-folder-caret { flex: none; width: 6px; height: 6px; margin: 0 3px 1px 2px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform 0.12s; }
+.local-folder-toggle[aria-expanded="true"] .local-folder-caret { transform: rotate(45deg); }
+.local-folder-caret.is-none { visibility: hidden; }
+.local-workspaces .local-folder-empty { margin: 0 0 0 22px; padding: 7px 10px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 12.5px; }
+@media (prefers-reduced-motion: reduce) { .local-folder-caret { transition: none; } }
+.local-folder-name { display: inline-flex; align-items: center; gap: 7px; min-width: 0; overflow-wrap: anywhere; }
+.local-folder-name svg { flex: none; width: 14px; height: 14px; color: var(--muted); }
+.local-folder-note { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; }
+@media (max-width: 640px) {
+  /* Too narrow for both on one line: the select drops under the name, full width. */
+  .local-project-head { flex-wrap: wrap; }
+  .local-project-head .mm-select { flex-basis: 100%; }
+}
+
+/* The local command line takes the place of the host's in a session, so it borrows that box's place and colours. */
+.local-cmd { width: min(560px, 100%); height: min(420px, 100%); }
+.local-cmd.is-sheet { width: auto; height: auto; }
+.local-cmd-head { gap: 8px; padding: 0 2px 0 10px; min-height: 34px; font-size: 13px; }
+.local-cmd-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-family: var(--mono); font-size: 12px; }
+.local-cmd-body { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--term); border: 1px solid var(--line); border-right: 0; }
+.local-cmd-empty { align-items: flex-start; gap: 12px; padding: 16px; }
+.local-cmd-empty p { margin: 0; line-height: 1.6; }
+.local-cmd-screen { flex: 1; min-height: 120px; margin: 0; padding: 10px 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; color: var(--term-ink); }
+.local-cmd-tool { flex: none; height: 24px; padding: 0 8px; font-size: 12px; }
+.local-cmd-head .icon-button { margin-left: 0; }
+.local-cmd-where { flex: 1; }
+.local-term-screen { flex: 1; min-height: 0; padding: 6px 0 0 8px; background: #0f1f26; }
+.local-cmd-prompt { color: #8fd0a8; }
+.local-cmd-note { display: block; opacity: 0.65; }
+.local-cmd-error { color: #f0a0a0; }
+.local-cmd-problem { margin: 0; padding: 6px 12px; font-size: 12.5px; color: #f0c48a; }
+.local-cmd-line { flex: none; display: flex; gap: 6px; padding: 8px; border-top: 1px solid rgba(215, 230, 236, 0.14); }
+.local-cmd-line input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid rgba(215, 230, 236, 0.2); border-radius: 6px; background: rgba(0, 0, 0, 0.25); color: var(--term-ink); font-family: var(--mono); font-size: 13px; }
+.local-cmd.is-sheet .local-cmd-line input { font-size: 16px; height: 40px; }
+.local-note { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+
+/*
+ * The settings panel. One header that says what this is and whether it is on; one line with the two tabs on the
+ * left and what the shown tab can do on the right; under it a single sheet. No rule is drawn twice: the header and
+ * the tab line are set apart by space, and lines appear only between the rows of a sheet.
+ */
+.local-workspaces fieldset { padding: 4px 0 0; gap: 14px; }
+.local-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
+.local-head-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.local-workspaces .local-head h3 { font-size: 16px; font-weight: 650; }
+.local-state { font-size: 12.5px; color: var(--muted); }
+.local-state.is-on { color: var(--signal); }
+
+.local-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px 12px; flex-wrap: wrap; }
+/* A segmented control, not underlined tabs: there are only two, and an underline would sit on the sheet's border. */
+.local-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--page); border: 1px solid var(--line-soft); }
+.local-tab { height: 30px; padding: 0 14px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 13.5px; cursor: pointer; }
+.local-tab:hover { color: var(--ink); }
+.local-tab.is-active { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(20, 30, 40, 0.08); }
+.local-tab:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
+.local-tab-count { margin-left: 6px; color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.local-tab-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+/* Wider than its text, so the text is centred: the button lays its content out from the left by default. */
+.local-tab-actions .quiet-button { min-width: 72px; justify-content: center; }
+
+.local-sheet { border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface); min-width: 0; }
+.local-workspaces .local-sheet > .local-group { border-top: 0; padding: 14px 16px; }
+/* Label on the left, its control on the right, a line between rows. */
+.local-workspaces form.local-fields { display: block; }
+.local-field { display: grid; grid-template-columns: minmax(96px, 168px) minmax(0, 1fr); align-items: center; gap: 12px; padding: 11px 16px; min-height: 52px; }
+.local-field + .local-field { border-top: 1px solid var(--line-soft); }
+.local-field.is-top { align-items: start; }
+.local-field.is-top > span:first-child { padding-top: 7px; }
+.local-field > span:first-child { color: var(--ink); font-size: 13.5px; }
+.local-workspaces .local-field :is(textarea, input:not([type="number"])) { margin-top: 0; }
+.local-workspaces .local-field input[type="number"] { margin-left: 0; }
+.local-field-unit { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.local-list { display: grid; gap: 10px; min-width: 0; }
+@media (max-width: 640px) {
+  .local-field { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .local-field.is-top > span:first-child { padding-top: 0; }
+  .local-tab-actions { width: 100%; justify-content: flex-end; }
+}
+/* The client's sheet sits outside the fieldset (it stays usable while a save is under way), so it sets its own gap,
+   and its rows keep to the same two columns as the fields above. */
+.local-workspaces > .local-sheet { margin-top: 14px; }
+.local-sheet .local-picker { grid-template-columns: minmax(96px, 168px) minmax(0, 1fr); gap: 12px; }
+.local-sheet .local-row > a { color: var(--signal); font-size: 13px; text-decoration: none; }
+.local-sheet .local-row > a:hover { text-decoration: underline; }
+.local-off { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+@media (max-width: 640px) {
+  .local-sheet .local-picker { grid-template-columns: minmax(0, 1fr); }
+}
+.local-tab-actions:empty { display: none; }
+
+/* The card's first line: name on the left; the computer it syncs with, then its actions, on the right. */
+.local-project-head { flex-wrap: wrap; gap: 8px 10px; }
+.local-project-head .local-status-inline { flex: 1 1 160px; }
+.local-project-head .mm-select { flex: 0 1 200px; }
+.local-project-head .local-actions { flex: none; flex-wrap: nowrap; gap: 6px; margin-left: auto; }
+@media (max-width: 640px) {
+  .local-project-head .local-status-inline { flex: 1 1 100%; }
+  .local-project-head .mm-select { flex: 1 1 100%; }
+  .local-project-head .local-actions { flex-wrap: wrap; margin-left: 0; }
 }

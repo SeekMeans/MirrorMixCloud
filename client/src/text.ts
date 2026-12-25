@@ -163,7 +163,7 @@ const ERRORS: Record<string, [string, string]> = {
   local_remote: ["远程计算项目请使用配对电脑上的客户端。", "Use the paired Windows Agent for remote compute projects."],
   local_ondemand: ["按需访问工作区仅支持在 Claude Code 或 Codex 中通过浏览器读写。", "On-demand workspaces only support browser file access in Claude Code or Codex."],
   local_bad_path: ["路径不符合本地工作区同步规则，请检查排除项。", "Path is not allowed by local workspace sync rules."],
-  local_too_large: ["文件或项目超出本地工作区同步上限。", "File or project exceeds local workspace sync limits."],
+  local_too_large: ["单个文件超过 8 MiB，本地工作区无法传输。", "A single file is over 8 MiB, more than a local workspace can transfer."],
   local_conflict: ["同步时文件发生变更，请重试。", "A file changed during sync. Please try again."],
   agent_bound: ["该项目已配对 Windows 客户端，由客户端负责同步。", "This project is paired with a Windows Agent, which manages its sync."],
   agent_offline: ["配对的 Windows 客户端当前离线，请确认客户端已运行并连接。", "The paired Windows Agent is offline. Check that it is running and connected."],

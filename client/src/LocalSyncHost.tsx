@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { AgentStatus } from "../../src/local/agent";
-import type { FileTransfer, LocalProject, LocalView } from "../../src/shared/local";
+import { projectRules, type FileTransfer, type LocalProject, type LocalView } from "../../src/shared/local";
 import { apiRequest } from "./api";
 import { browserKey, browserSupported, computerName, forgetBinding, getBinding, projectLock, setBinding } from "./localBindings";
 import {
-  browserFiles, cloudFiles, handleFileRequest, localApi, reconcile,
-  type Conflict, type FileSide, type FolderHandle, type Resolution,
+  browserFiles, cloudFiles, differences, handleFileRequest, localApi, manifestDigest, reconcile, topFolders,
+  type Conflict, type Difference, type FileSide, type FolderHandle, type HashCache, type Resolution, type ScanInfo,
 } from "./localSync";
 
 export interface LocalProgress {
@@ -17,9 +17,22 @@ export interface LocalProgress {
   last?: number;
   uploaded?: number;
   downloaded?: number;
+  /** Bytes moved by the last finished pass. */
+  bytes?: number;
+  /** The folders directly inside the linked folder, read on every pass whether or not it syncs. */
+  folders?: string[];
+  /** What the last full scan found in sync, and per top-level folder. */
+  scan?: ScanInfo;
+  /**
+   * What the last check found different between this folder and MMC's copy. All zero when the two versions agree;
+   * absent until this page has checked. The list shows 同步 and the sync bar only when something differs.
+   */
+  diff?: Difference;
   handle?: FolderHandle;
   run?: (choice?: Resolution, background?: boolean) => void;
   disconnect?: () => Promise<void>;
+  /** The folders directly inside the folder at `path` of the linked folder, read when the list opens it. */
+  browse?: (path: string) => Promise<string[]>;
 }
 
 export interface LocalSnapshot {
@@ -69,6 +82,17 @@ export function useLocalState() {
   return useSyncExternalStore(subscribe, current, current);
 }
 
+/** How often an open page compares a linked folder with MMC's copy by itself, to show whether they differ. */
+const CHECK_MS = 5 * 60_000;
+
+/** How many files a check found out of step, in all. */
+export function differing(diff?: Difference) {
+  return diff ? diff.upload + diff.download + diff.conflicts : undefined;
+}
+
+/** Kept across the passes of one page, per linked folder, so only files that changed are read and hashed again. */
+const hashCaches = new Map<string, HashCache>();
+
 function serve(owner: string, id: string, files: FileSide, signal: AbortSignal, ready: () => void) {
   const url = new URL("/api/local/browser", location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -106,10 +130,9 @@ function serve(owner: string, id: string, files: FileSide, signal: AbortSignal, 
 function FolderSync({ view, project }: { view: LocalView; project: LocalProject }) {
   const { owner, settings } = view;
   const { id, mode } = project;
-  const auto = settings.auto;
   const selected = !!view.thisDevice && project.syncDevice === view.thisDevice;
   const pending = selected && project.devices?.some((d) => d.id === view.thisDevice && d.phase === "pending");
-  const excludeKey = JSON.stringify(settings.exclude);
+  const excludeKey = JSON.stringify(projectRules(settings.exclude, project.exclude));
   const exclude = useMemo(() => JSON.parse(excludeKey) as string[], [excludeKey]);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
@@ -117,6 +140,31 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
     const { signal } = controller;
     let running = false;
     let linked = false;
+    // What is known of the folder itself, carried into every report so the list can always show it.
+    const known = (): Pick<LocalProgress, "folders" | "scan" | "diff"> => {
+      const before = snapshot.progress[id];
+      return {
+        ...(before?.folders ? { folders: before.folders } : {}), ...(before?.scan ? { scan: before.scan } : {}),
+        ...(before?.diff ? { diff: before.diff } : {}),
+      };
+    };
+    // When the folder may next be compared with MMC's copy between passes: five minutes after the last time (the
+    // owner's choice, 2026-12-22), since a comparison walks the whole folder; longer for a folder so large that its
+    // walk takes more than half a minute. The passes around a turn compare whenever they run, whatever this says.
+    let nextCheck = 0;
+    // A pass once started is a job to finish (the owner's decision, 2026-12-23): when the link drops in the middle,
+    // or files are left over, it is tried again on every tick until the two sides agree, with nobody pressing 同步.
+    // Only then does the project go back to waiting for a turn to check the versions. Kept with the folder too
+    // (`unfinished`), so a reloaded page takes the job up again.
+    let wanted = false;
+    // A pass that ended without an error but left files over (a program on one side keeps rewriting them) is tried
+    // again after a pause that doubles, up to five minutes, so such a project does not sync every fifteen seconds
+    // for ever. A pass that failed is tried again on the next tick.
+    let leftovers = 0;
+    let retryAt = 0;
+    const cacheKey = owner + "/" + id;
+    const cache = hashCaches.get(cacheKey) ?? new Map();
+    hashCaches.set(cacheKey, cache);
     const disconnect = async () => {
       // Close this tab's on-demand socket before waiting for its directory lock.
       controller.abort();
@@ -126,6 +174,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             await localApi(owner, "/projects/" + id + "/unlink", "POST", {});
           }
           await forgetBinding(owner, id);
+          hashCaches.delete(cacheKey);
           const progress = { ...snapshot.progress };
           delete progress[id];
           update({ progress });
@@ -134,10 +183,14 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
         setRevision((n) => n + 1);
       }
     };
+    const browse = async (folder: string) => {
+      const binding = await getBinding(owner, id);
+      return binding ? topFolders(binding.handle, folder) : [];
+    };
     const report = (progress: LocalProgress) => {
       if (signal.aborted) return;
       const changed = !!snapshot.progress[id]?.linked !== linked;
-      update({ progress: { ...snapshot.progress, [id]: { run, disconnect, linked, ...progress } } });
+      update({ progress: { ...snapshot.progress, [id]: { run, disconnect, browse, linked, ...known(), ...progress } } });
       if (changed && mode !== "ondemand") window.dispatchEvent(new Event("local-device-changed"));
     };
     const run = async (choice?: Resolution, background = false) => {
@@ -153,40 +206,129 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             return report({ phase: "permission", handle: binding.handle });
           }
           signal.throwIfAborted();
-          const files = browserFiles(binding.handle, exclude, signal);
+          if (!cache.size && binding.seen) for (const [file, entry] of binding.seen) cache.set(file, entry);
+          if (binding.unfinished) wanted = true;
+          // An unfinished pass makes the regular tick a pass of its own, not a look.
+          if (wanted && selected && Date.now() >= retryAt) background = false;
+          const finished = async () => {
+            wanted = false;
+            leftovers = 0;
+            retryAt = 0;
+            if (!binding.unfinished) return;
+            binding.unfinished = false;
+            if (!signal.aborted) await setBinding(owner, id, binding);
+          };
+          const files = browserFiles(binding.handle, exclude, signal, cache);
+          // Cheap (one directory read), and wanted even when this pass will not sync: the page lists the folders.
+          const folders = await topFolders(binding.handle).catch(() => undefined);
           if (mode === "ondemand") {
             await serve(owner, id, files, signal, () => report({ phase: "connected" }));
             return report({ phase: "error", error: "offline" });
           }
           const requested = snapshot.view?.projects.find((p) => p.id === id)?.devices?.some(
             (d) => d.id === snapshot.view?.thisDevice && d.phase === "pending");
-          if (!selected || (background && !auto && !requested)) {
+          // Nothing syncs on a timer (the owner's decision, 2026-12-22): only a pass somebody asked for runs, which
+          // is the one after a message is sent, the one after its reply ends, the 同步 button, and another device
+          // asking this one. The regular tick stays for what it also does: permission, the folder list, requests.
+          const prefix = "/projects/" + id;
+          const cloud = cloudFiles(owner, id, signal);
+          // The two sides are in step while MMC's copy still has the version this folder last synced to and the
+          // folder's own listing still hashes as it did then. Only when one of them moved are the listings held
+          // against each other, to count what a pass would move; a difference that turns out to be none (the same
+          // edit on both sides, or a first check after an older sync) is recorded as in step.
+          const compare = async (): Promise<Difference> => {
+            const here = await files.list();
+            const mine = await manifestDigest(here);
+            const remote = await localApi<{ version: number; digest: string }>(owner, prefix + "/digest", "GET", undefined, signal);
+            let store = (files.hashed ?? 0) > 0;
+            let diff: Difference = { upload: 0, download: 0, conflicts: 0 };
+            if (remote.version !== binding.version || mine !== binding.digest) {
+              if (mine !== remote.digest) diff = differences(here, await cloud.list(), binding.base, exclude);
+              if (!differing(diff)) {
+                binding.version = remote.version;
+                binding.digest = mine;
+                store = true;
+              }
+            }
+            if (store && !signal.aborted) {
+              binding.seen = cache;
+              await setBinding(owner, id, binding);
+            }
+            return diff;
+          };
+          const keep = (status?: LocalProgress) => ({
+            ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded, bytes: status.bytes } : {}),
+            ...(status?.conflicts ? { conflicts: status.conflicts } : {}),
+          });
+          if (selected && background && !requested && Date.now() >= nextCheck) {
+            const started = Date.now();
+            // A check that fails (the link dropped, another computer took the project over) says nothing new: the
+            // card keeps what it showed, and the next pass somebody asks for reports the trouble.
+            const diff = await compare().catch(() => undefined);
+            nextCheck = Date.now() + Math.max(CHECK_MS, (Date.now() - started) * 10);
+            if (signal.aborted) return;
+            const status = snapshot.progress[id];
+            if (diff && status?.phase !== "error") {
+              const next = { phase: "ready" as const, folders, scan: files.scan, diff };
+              if (status?.run !== run || JSON.stringify([status.phase, status.folders, status.scan, status.diff]) !==
+                  JSON.stringify([next.phase, next.folders, next.scan, next.diff])) {
+                report({ ...next, ...keep(status) });
+              }
+              return;
+            }
+          }
+          if (!selected || (background && !requested)) {
             const status = snapshot.progress[id];
             if (status?.run !== run || ["permission", "unbound", "other"].includes(status.phase)) {
               report({
-                phase: "ready",
-                ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded } : {}),
+                phase: "ready", folders,
+                ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded, bytes: status.bytes } : {}),
                 ...(status?.conflicts ? { conflicts: status.conflicts } : {}),
               });
+            } else if (folders && JSON.stringify(status.folders) !== JSON.stringify(folders)) {
+              update({ progress: { ...snapshot.progress, [id]: { ...status, folders } } });
             }
             return;
           }
           const prior = snapshot.progress[id];
+          // A pass asked for by a turn (a message sent, a reply ended) or by the button does nothing while the two
+          // versions agree. One another computer asked for, or one that carries a choice, always runs.
+          if (!requested && !choice) {
+            const diff = await compare();
+            if (!differing(diff)) {
+              await finished();
+              return report({ phase: "ready", folders, scan: files.scan, diff, ...keep(prior) });
+            }
+          }
+          wanted = true;
+          if (!binding.unfinished) {
+            binding.unfinished = true;
+            await setBinding(owner, id, binding);
+          }
           report({
-            phase: "syncing",
-            ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded } : {}),
+            phase: "syncing", folders,
+            ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded, bytes: prior.bytes } : {}),
           });
-          const prefix = "/projects/" + id;
           await localApi(owner, prefix + "/begin", "POST", { requested }, signal);
           try {
-            const cloud = cloudFiles(owner, id, signal);
             let lastReport = 0;
             const result = await reconcile(files, cloud, binding.base, exclude, choice, (transfer) => {
               if (Date.now() - lastReport < 180) return;
               lastReport = Date.now();
-              report({ phase: "syncing", transfer, last: prior?.last, uploaded: prior?.uploaded, downloaded: prior?.downloaded });
+              report({ phase: "syncing", transfer, scan: files.scan, last: prior?.last, uploaded: prior?.uploaded, downloaded: prior?.downloaded, bytes: prior?.bytes });
             });
-            report({ phase: "ready", last: Date.now(), ...result });
+            // The pass changed both sides: the version MMC's copy has now is the one this folder is in step with.
+            const diff = await compare().catch(() => undefined);
+            // Done when nothing is left to move. Files only a person can decide (conflicts) do not keep it going.
+            if (diff && !diff.upload && !diff.download) {
+              wanted = false;
+              leftovers = 0;
+              retryAt = 0;
+              binding.unfinished = false;
+            } else if (diff) {
+              retryAt = Date.now() + Math.min(CHECK_MS, 30_000 * 2 ** leftovers++);
+            }
+            report({ phase: "ready", last: Date.now(), scan: files.scan, ...result, ...(diff ? { diff } : {}) });
           } finally {
             // Preserve progress across reconnects, including transfers before a later file failed.
             try {
@@ -202,7 +344,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
         report({
           phase: "error",
           error: error instanceof Error ? error.message : "",
-          ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded } : {}),
+          ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded, bytes: prior.bytes } : {}),
         });
       } finally {
         running = false;
@@ -217,7 +359,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
       window.clearInterval(timer);
       window.removeEventListener("online", tick);
     };
-  }, [owner, id, mode, auto, exclude, revision, selected]);
+  }, [owner, id, mode, exclude, revision, selected]);
   useEffect(() => {
     if (pending) snapshot.progress[id]?.run?.(undefined, true);
   }, [pending, id]);
@@ -242,7 +384,11 @@ export function LocalSyncHost() {
             name: computerName(owner),
             projects: Object.entries(snapshot.progress)
               .filter(([, item]) => item.linked && item.phase !== "other")
-              .map(([id, item]) => ({ id, phase: item.conflicts?.length ? "conflict" : item.phase, last: item.last, transfer: item.transfer })),
+              .map(([id, item]) => ({
+                id, phase: item.conflicts?.length ? "conflict" : item.phase, last: item.last, transfer: item.transfer,
+                ...(item.scan ? { files: item.scan.files, size: item.scan.bytes } : {}),
+                ...(item.diff ? { differs: differing(item.diff) } : {}),
+              })),
           }, signal);
         if (signal.aborted) return;
         if (JSON.stringify(snapshot.view) !== JSON.stringify(next)) {

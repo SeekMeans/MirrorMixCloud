@@ -17,7 +17,27 @@ export interface RemoteConfig {
   enabled: boolean;
   /** This PC's name under the server's domain. */
   subdomain: string;
+  /**
+   * 指定域名, set on the page under 外网访问 in place of the shared address service: a domain of OneMgr's, no port
+   * (2026-12-24 外网申请装到每台执行机). A new application asks it which forwarding server to go to (`assign`, on a
+   * 负载服务器); an entry without that is taken to be a forwarding server itself, applied to at api.<domain>. The
+   * address is then <subdomain>.<that forwarding server's suffix>, as its DNSMgr says. Absent only for the shared
+   * address service, which is left for a config without `lbDomain` (the page offers 负载 and 直连 alone, 2026-12-24).
+   * Always the domain of the mode in use: `lbDomain` (or the config's) under 负载, `directDomain` under 直连.
+   */
+  customDomain?: string;
+  /**
+   * 负载 (absent): ask the 负载服务器 at the entry which forwarding server to apply at. 直连 ("direct"): the entry is
+   * a forwarding server's suffix and the application goes straight to api.<suffix>, the balancer never asked.
+   */
+  entryMode?: EntryMode;
+  /** The 负载域名 typed on the page, when it is not the config's `lbDomain`. */
+  lbDomain?: string;
+  /** The forwarding server's suffix for 直连, kept while 负载 is in use so switching back needs no retyping. */
+  directDomain?: string;
 }
+
+export type EntryMode = "lb" | "direct";
 
 /** The server every PC shares. Read from mirrormix.config.json, not set from the page. */
 export interface RemoteServer {
@@ -36,6 +56,11 @@ export interface RemoteServer {
   previewTargetHosts?: boolean;
   /** DNSMgr: where this PC applies for its address, learns when it is approved and fetches its connection token. */
   api: string;
+  /**
+   * OneMgr's 负载域名, the 负载 mode's entry unless the page names another. With it the shared address service is
+   * not offered (the page has 负载 and 直连 only); without it, as in older configs and the tests, it still is.
+   */
+  lbDomain?: string;
 }
 
 export type RemoteProtocol = "tcp" | "kcp" | "quic";
@@ -62,6 +87,17 @@ export interface RemoteApplication {
   bindError?: string;
   /** Applied for one of 用户管理's users: never bound as this PC's own address, connected alongside it instead. */
   forUser?: boolean;
+  /**
+   * The domain (指定域名 entry) it was applied for under. Each has its own DNSMgr, so the same subdomain under two
+   * of them is two applications. Absent in older saves: the default.
+   */
+  domain?: string;
+  /** Under an entry: the forwarding server's DNSMgr this application lives on (`node.api`); a review may move it. */
+  api?: string;
+  /** Under an entry: that forwarding server's suffix, with `:port` when not 443. An approved address is under it. */
+  site?: string;
+  /** Under an entry: that forwarding server's frps, when `assign` named it. */
+  server?: { server: string; serverPort: number };
 }
 
 /** A 用户管理 user's address: how its application stands, and its own frpc. */
@@ -94,6 +130,11 @@ export interface RemoteBinding {
   boundAt?: number;
   /** DNSMgr could not be reached, turned the last request down, or said the token no longer works. */
   error?: string;
+  /**
+   * This PC was bound before, but that binding does not hold here any more: the domain was changed since, or the token
+   * stopped working. The page says 需要重新绑定 rather than 没有连上.
+   */
+  rebind?: boolean;
 }
 
 /** The mini program code shown for 绑定微信. `image` is a PNG/JPEG as base64, empty when DNSMgr could not make one. */
@@ -104,7 +145,12 @@ export interface BindCode {
   imageError?: string;
 }
 
-export type RemoteState = "off" | "starting" | "connected" | "error";
+/**
+ * `unbound`: switched on, but there is no binding that holds for the domain in use (none yet, the domain was changed
+ * on the page, or DNSMgr dropped the token). Nothing is connecting, so the page asks to bind instead of showing a
+ * failed connection.
+ */
+export type RemoteState = "off" | "starting" | "connected" | "error" | "unbound";
 
 export interface RemoteStatus {
   state: RemoteState;
@@ -117,6 +163,10 @@ export interface RemoteStatus {
 }
 
 export interface RemoteView extends RemoteConfig, RemoteServer {
+  /** The domain from mirrormix.config.json, which `domain` is unless `customDomain` is set. */
+  defaultDomain: string;
+  /** The config's 负载域名, which the page offers to go back to. Absent when the config has none (shared service). */
+  defaultLbDomain?: string;
   /** Where the server settings come from, for the page to point at. */
   configFile: string;
   /** A connection token is saved. It is only sent to the page when asked for (the eye button). */
@@ -150,6 +200,26 @@ interface Stored extends RemoteConfig {
   applications?: StoredApplication[];
   /** The frps this address was assigned to, when DNSMgr says one; otherwise the server from mirrormix.config.json. */
   assigned?: { server: string; serverPort: number };
+  /**
+   * The domain `subdomain` and `sealedToken` were bound under. The pair only works there: after the domain is changed
+   * on the page it would only be refused, so the binding counts only while this is the domain in use.
+   */
+  boundDomain?: string;
+  /**
+   * Bindings made under other domains, by domain, kept when the domain is changed so that changing back binds again
+   * by itself. Never sent to the page.
+   */
+  domainBindings?: Record<string, {
+    subdomain: string;
+    sealedToken: string;
+    assigned?: { server: string; serverPort: number };
+    boundApi?: string;
+    site?: string;
+  }>;
+  /** Under an entry: the forwarding server's DNSMgr the binding is checked with. */
+  boundApi?: string;
+  /** Under an entry: the bound address's suffix (with `:port` when not 443), from the `url` its DNSMgr gave. */
+  site?: string;
 }
 
 /** What DNSMgr answered: HTTP status and the JSON body ({} when there was none). */
@@ -242,18 +312,44 @@ export class RemoteError extends Error {
   }
 }
 
-export const DEFAULT_SERVER: RemoteServer = { server: "seekmeans.cn", serverPort: 5000, domain: "mm.seekmeans.cn", api: "https://dns.seekmeans.cn" };
+// No shared domain or address service: addresses come from the 负载 / 直连 entry and the forwarding server it leads to.
+export const DEFAULT_SERVER: RemoteServer = { server: "seekmeans.cn", serverPort: 5000, domain: "", api: "" };
+/** The 负载域名 a config gets when it names none: mirrormix.config.json always offers 负载 / 直连 (2026-12-24). */
+export const DEFAULT_LB_DOMAIN = "one.seekmeans.cn";
 const API = /^https?:\/\/[a-z0-9.\-:[\]]{1,253}$/i;
 const SUBDOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const HOST = /^[a-z0-9.\-:[\]]{1,253}$/i;
 const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 /**
+ * 指定域名 as typed: a host name only, no port (owner's decision, 2026-12-24). The 负载服务器 answers on its own
+ * 负载端口 (`RemoteServer.lbPort`, 5445), not on 443, which stays with the server's other sites; ports the
+ * forwarding servers use come back from them (`node.api`, `url`). Lower case, a scheme, a trailing slash and stray
+ * dots trimmed. Null when it is not a host name, a port included.
+ */
+export function cleanEntry(value: string): string | null {
+  const host = String(value ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/+$/, "").replace(/^\.+|\.+$/g, "");
+  return DOMAIN.test(host) ? host : null;
+}
+
+/** An https address of a DNSMgr as OneMgr hands it out (`node.api`, or `api` after a move): no path, query or user. */
+function cleanApi(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !DOMAIN.test(url.hostname)) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Reads the "remote" part of mirrormix.config.json. Anything missing or malformed falls back
  * to DEFAULT_SERVER, and what was wrong is returned so startup can say so.
  */
 export function loadRemoteServer(source: string | Record<string, unknown>): { server: RemoteServer; problems: string[] } {
-  const server = { ...DEFAULT_SERVER };
+  const server: RemoteServer = { ...DEFAULT_SERVER, lbDomain: DEFAULT_LB_DOMAIN };
   const problems: string[] = [];
   let raw: Record<string, unknown>;
   try {
@@ -286,6 +382,11 @@ export function loadRemoteServer(source: string | Record<string, unknown>): { se
   if (remote.previewTargetHosts !== undefined) {
     if (typeof remote.previewTargetHosts === "boolean") server.previewTargetHosts = remote.previewTargetHosts;
     else problems.push("remote.previewTargetHosts must be true or false.");
+  }
+  if (remote.lbDomain !== undefined) {
+    const value = cleanEntry(String(remote.lbDomain));
+    if (value) server.lbDomain = value;
+    else problems.push(`remote.lbDomain "${String(remote.lbDomain)}" is not a domain (no port).`);
   }
   if (remote.api !== undefined) {
     const value = String(remote.api).trim().replace(/\/+$/, "");
@@ -339,6 +440,9 @@ export function remotePreviewSubdomain(slug: string, targetLabel: string): strin
  */
 export function frpcConfig(config: RemoteConfig & Omit<RemoteServer, "api">, localPort: number, token: string, previewPort?: number): string {
   const preview = previewPort ? previewSubdomain(config.subdomain) : null;
+  // A proxy is always a subdomain, which the frps puts under its own suffix (subDomainHost). OneMgr's frps 鉴权 turns
+  // customDomains down ("custom domains not granted to this user"), forwarding servers under an entry included.
+  const host = (name: string) => `subdomain = ${tomlString(name)}`;
   return [
     `serverAddr = ${tomlString(config.server)}`,
     `serverPort = ${config.serverPort}`,
@@ -348,6 +452,10 @@ export function frpcConfig(config: RemoteConfig & Omit<RemoteServer, "api">, loc
     `metadatas.token = ${tomlString(token)}`,
     // Keep trying when the server is unreachable instead of quitting on the first failure.
     `loginFailExit = false`,
+    // With connection multiplexing (the default) frpc sends no heartbeat, so the server never asks again whether this
+    // address is still granted: a revoked one stayed connected. With it, a revoke ends the connection within 30 s.
+    `transport.heartbeatInterval = 30`,
+    `transport.heartbeatTimeout = 90`,
     `log.to = "console"`,
     `log.level = "info"`,
     `log.disablePrintColor = true`,
@@ -357,7 +465,7 @@ export function frpcConfig(config: RemoteConfig & Omit<RemoteServer, "api">, loc
     `type = "http"`,
     `localIP = "127.0.0.1"`,
     `localPort = ${localPort}`,
-    `subdomain = ${tomlString(config.subdomain)}`,
+    host(config.subdomain),
     ``,
     // Pages running on this PC (a dev server), relayed by MirrorMixCloud's preview listener at the root of their own address.
     ...(preview
@@ -367,7 +475,7 @@ export function frpcConfig(config: RemoteConfig & Omit<RemoteServer, "api">, loc
           `type = "http"`,
           `localIP = "127.0.0.1"`,
           `localPort = ${previewPort}`,
-          `subdomain = ${tomlString(preview)}`,
+          host(preview),
           ``,
         ]
       : []),
@@ -490,6 +598,11 @@ export interface Tunnel {
   apply(subdomain: string, options?: { forUser?: boolean }): Promise<RemoteView>;
   /** Removes a local PC application record. The PC's binding is stored separately. */
   deleteApplication(subdomain: string): Promise<RemoteView>;
+  /**
+   * 解绑: this PC lets go of its address. frpc stops and the saved token is forgotten; the subdomain stays filled in and
+   * the application records keep their tokens, so binding again is the same form as the first time.
+   */
+  unbind(): Promise<RemoteView>;
   /** The users whose approved addresses are connected too, each by an frpc of its own, while remote access is on. */
   setUsers?(slugs: string[]): void;
   /** Each user's address, by slug. */
@@ -553,7 +666,32 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     }
     return file;
   };
-  const urlOf = (config: Pick<RemoteConfig, "subdomain">) => publicUrl(config.subdomain, shared.domain);
+  /**
+   * The domain in use, the key bindings and applications are kept under: the 指定域名 entry when one is set on the
+   * page, else the shared server's.
+   */
+  const domainNow = () => stored.customDomain || shared.domain;
+  /** 负载: the entry is a 负载服务器, asked which forwarding server takes an application; the address is that server's. */
+  const balanced = () => Boolean(shared.lbDomain && stored.customDomain) && stored.entryMode !== "direct";
+  /**
+   * Where this PC's address is: under the shared domain, that domain. Under an entry, the suffix (and port) of the
+   * forwarding server the binding is on, as its DNSMgr said. Under 负载 the 负载域名 stands in until an approved
+   * binding says which server that is; under 直连 there is nothing until then.
+   */
+  const siteNow = () => {
+    if (!stored.customDomain) return shared.domain;
+    if (stored.boundDomain !== stored.customDomain) return "";
+    if (!balanced()) return stored.site || "";
+    const approved = Boolean(stored.sealedToken) && !stored.tokenDead;
+    return (approved && stored.site) || stored.customDomain;
+  };
+  /**
+   * The suffix of one application's address: a record is only looked at while its domain is the one in use. Approved,
+   * it is the forwarding server's; before that, under 负载, no server is settled as far as the person is concerned.
+   */
+  const recordSite = (record: StoredApplication | undefined) =>
+    record && balanced() && (record.status !== "ready" || !record.site) ? stored.customDomain : record?.site;
+  const urlOf = (config: Pick<RemoteConfig, "subdomain">) => publicUrl(config.subdomain, siteNow());
 
   let stored: Stored = { ...defaults(), sealedToken: "" };
   try {
@@ -572,6 +710,24 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     stored = { ...stored, applications: [...(stored.applications ?? []).filter((item) => !kept.has(item.slug)), ...own] };
   } catch {
     /* no user addresses yet */
+  }
+
+  // Saved before bindings named their domain: such a binding was made under the domain in use then, which is the one
+  // still in use (changing the domain is what writes boundDomain from now on).
+  if (stored.sealedToken && stored.subdomain && !stored.boundDomain) stored = { ...stored, boundDomain: domainNow() };
+  // 负载 / 直连 (2026-12-24): with a 负载域名 configured there is always an entry. A save from before carries either
+  // nothing (the shared service, now gone: its binding then asks to be bound again) or a 指定域名, kept as the 负载
+  // entry, which still goes to api.<entry> when it is no balancer.
+  if (shared.lbDomain) {
+    const legacy = !stored.entryMode && !stored.lbDomain && stored.customDomain && stored.customDomain !== shared.lbDomain ? stored.customDomain : undefined;
+    const lbDomain = stored.lbDomain || legacy;
+    const direct = stored.entryMode === "direct" && stored.directDomain;
+    stored = {
+      ...stored,
+      ...(lbDomain ? { lbDomain } : {}),
+      ...(direct ? {} : { entryMode: undefined }),
+      customDomain: direct ? stored.directDomain : lbDomain || shared.lbDomain,
+    };
   }
 
   let status: RemoteStatus = { state: "off", message: "", url: urlOf(stored) };
@@ -625,7 +781,13 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
 
   const frpcBinary = (): string | null => bundledFrpc();
 
+  /** A binding exists, but it was made under another domain than the one in use. */
+  const otherDomain = () => Boolean(stored.subdomain && stored.boundDomain && stored.boundDomain !== domainNow());
+
   const missing = (): string => {
+    if (otherDomain()) {
+      return `域名换成了 ${domainNow()}，原来的绑定（${stored.subdomain}.${stored.boundDomain}）在这里用不了。用这个域名下的域名标识和连接口令重新绑定。`;
+    }
     if (stored.tokenDead) return stored.tokenDead;
     if (!stored.sealedToken || !stored.subdomain) {
       if ((stored.applications ?? []).some((record) => !record.forUser && record.status === "pending")) return "申请还在审核，通过后会自动绑定并连上。";
@@ -635,7 +797,10 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   };
 
   /** The frps to connect to: the one DNSMgr assigned, or the shared one from mirrormix.config.json. */
-  const frpsServer = (): RemoteServer => (stored.assigned ? { ...shared, ...stored.assigned } : shared);
+  // Under an entry, frpc goes over TCP: OneMgr's forwarding servers listen on their bindPort only, whatever protocol the
+  // shared server is set to use.
+  const frpsServer = (): RemoteServer =>
+    stored.customDomain ? { ...shared, protocol: "tcp", ...stored.assigned } : stored.assigned ? { ...shared, ...stored.assigned } : shared;
 
   const start = () => {
     stop();
@@ -645,7 +810,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     }
     const gap = missing();
     if (gap) {
-      setStatus("error", gap);
+      setStatus("unbound", gap);
       return;
     }
     const binary = frpcBinary();
@@ -717,11 +882,19 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   };
 
   const view = (): RemoteView => {
-    const { sealedToken, accessHash, wechat, tokenDead, applications, assigned: _a, ...config } = stored;
-    const bound = Boolean(sealedToken && stored.subdomain && !tokenDead);
+    const {
+      sealedToken, accessHash, wechat, tokenDead, applications: _all, assigned: _a, boundDomain: _bd, domainBindings: _db,
+      boundApi: _ba, site: _s, lbDomain, ...config
+    } = stored;
+    const bound = Boolean(sealedToken && stored.subdomain && !tokenDead) && !otherDomain();
+    const rebind = !bound && Boolean(stored.subdomain && ((sealedToken && otherDomain()) || tokenDead));
     return {
       ...config,
       ...frpsServer(),
+      // The suffix addresses are shown under: the bound forwarding server's under an entry, else the entry itself.
+      domain: siteNow() || domainNow(),
+      defaultDomain: shared.domain,
+      ...(shared.lbDomain ? { lbDomain: lbDomain || shared.lbDomain, defaultLbDomain: shared.lbDomain } : {}),
       configFile: deps.configFile ?? "",
       hasToken: Boolean(sealedToken),
       hasAccessPassword: Boolean(accessHash),
@@ -733,10 +906,13 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
         nickname: bound ? wechat?.nickname ?? "" : "",
         ...(bound && wechat?.boundAt ? { boundAt: wechat.boundAt } : {}),
         ...(tokenDead || apiError ? { error: tokenDead || apiError } : {}),
+        ...(rebind ? { rebind: true } : {}),
       },
-      applications: (applications ?? []).map(({ sealedKey: _k, sealedToken: recordToken, ...record }) => {
+      // Only the domain in use: the others' applications wait for it to be in use again.
+      applications: records().map(({ sealedKey: _k, sealedToken: recordToken, api: _api, server: _server, ...record }) => {
         const current = bound && record.status === "ready" && record.slug === stored.subdomain;
-        return { ...record, current, hasToken: record.status === "ready" && Boolean(recordToken || current) };
+        const site = recordSite(record) || domainNow();
+        return { ...record, site, current, hasToken: record.status === "ready" && Boolean(recordToken || current) };
       }),
     };
   };
@@ -769,8 +945,26 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     return plainToken;
   };
 
-  const records = () => stored.applications ?? [];
-  const bound = () => Boolean(stored.sealedToken && stored.subdomain && !stored.tokenDead);
+  /**
+   * Under an entry the address is applied for and approved too, by the owner's decision (2026-12-24, replacing that
+   * day's earlier "go straight to the forwarding server"), following OneMgr's 外网申请装到每台执行机: each forwarding
+   * server keeps its own DNSMgr. `directApi` is the entry's own, api.<entry> (第一期, an entry that is a forwarding
+   * server); `apiNow` is where this PC's binding is checked, the forwarding server it was bound on.
+   */
+  const directApi = () => `https://api.${stored.customDomain}`;
+  /** The 负载服务器 under the entry. */
+  const lbOrigin = () => `https://${stored.customDomain}`;
+  const apiNow = () =>
+    stored.customDomain ? (stored.boundDomain === stored.customDomain && stored.boundApi) || directApi() : shared.api;
+  /** The DNSMgr an application lives on: the shared one, or under an entry the forwarding server's it was sent to. */
+  const recordApi = (item: StoredApplication) =>
+    item.api || (recordDomain(item) === shared.domain ? shared.api : `https://api.${recordDomain(item)}`);
+  const recordDomain = (item: StoredApplication) => item.domain || shared.domain;
+  /** Every record kept, under any domain. */
+  const allRecords = () => stored.applications ?? [];
+  /** The records under the domain in use: the only ones applied, polled, bound or shown while it is. */
+  const records = () => allRecords().filter((item) => recordDomain(item) === domainNow());
+  const bound = () => Boolean(stored.sealedToken && stored.subdomain && !stored.tokenDead) && !otherDomain();
 
   const schedulePoll = () => {
     if (poll) clearTimeout(poll);
@@ -780,17 +974,17 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     if (wait > 0) poll = setTimeout(() => void refresh().catch(() => undefined), wait);
   };
 
-  const call = async (route: string, body: unknown): Promise<ApiResponse> => {
+  const call = async (route: string, body: unknown, api = apiNow()): Promise<ApiResponse> => {
     let answer: ApiResponse;
     try {
-      answer = await post(`${shared.api}${route}`, body);
+      answer = await post(`${api}${route}`, body);
     } catch {
-      apiError = `连不上 ${shared.api}，稍后会再试。`;
+      apiError = `连不上 ${api}，稍后会再试。`;
       throw new RemoteError("api_unreachable", apiError);
     }
     // nginx sent the request to DNSMgr's admin page, which wants a sign-in: the server's nginx config predates these endpoints.
     if (answer.status === 401 && answer.body.error === "login_required") {
-      apiError = `地址服务器还没开放外网访问的接口（${shared.api} 上的 nginx 配置是旧的），请服务器管理员按 DNSMgr 的说明更新 nginx 配置。`;
+      apiError = `地址服务器还没开放外网访问的接口（${api} 上的 nginx 配置是旧的），请服务器管理员按 DNSMgr 的说明更新 nginx 配置。`;
       throw new RemoteError("api_outdated", apiError);
     }
     return answer;
@@ -817,9 +1011,86 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     }
   };
 
+  /**
+   * A forwarding server answers that a review moved the application to another one (OneMgr's 2.1.0: `apply-status`
+   * says status "moved", `bind` and `status` a 409 "moved", each with the new `api`). Ask that one instead, once; the
+   * caller keeps the address it ended at.
+   */
+  const callNode = async (route: string, body: unknown, api: string): Promise<{ answer: ApiResponse; api: string }> => {
+    const answer = await call(route, body, api);
+    const moved = answer.body.status === "moved" || answer.body.error === "moved" ? cleanApi(answer.body.api) : null;
+    if (!moved || moved === api) return { answer, api };
+    return { answer: await call(route, body, moved), api: moved };
+  };
+
+  interface Node { api: string; site: string; server?: { server: string; serverPort: number } }
+  /** OneMgr's `node`: {api, domain, public_port, server: {host, port}}. Null when it is not one. */
+  const readNode = (value: unknown): Node | null => {
+    const node = value as { api?: unknown; domain?: unknown; public_port?: unknown; server?: { host?: unknown; port?: unknown } } | null;
+    const api = cleanApi(node?.api);
+    const domain = text(node?.domain).toLowerCase();
+    if (!api || !DOMAIN.test(domain)) return null;
+    const port = Number(node?.public_port);
+    const host = text(node?.server?.host);
+    const frps = Number(node?.server?.port);
+    return {
+      api,
+      site: Number.isInteger(port) && port > 0 && port < 65536 && port !== 443 ? `${domain}:${port}` : domain,
+      ...(host && HOST.test(host) && Number.isInteger(frps) && frps > 0 && frps < 65536 ? { server: { server: host, serverPort: frps } } : {}),
+    };
+  };
+  /** The entry taken as a forwarding server itself: what to use when it has no assign or locate. */
+  const entryNode = (): Node => ({ api: directApi(), site: stored.customDomain ?? "" });
+  /**
+   * The entry has no such route: unreachable, or a 404 that is not OneMgr's "missing" (nginx's own page, or a 负载 from
+   * before assign, which hands unknown paths round to the forwarding servers).
+   */
+  const unsupported = (answer: ApiResponse | null) =>
+    !answer || answer.status === 405 || (answer.status === 404 && answer.body.error !== "missing");
+
+  /**
+   * 第二期: ask the entry, a 负载服务器, which forwarding server takes a new application for `slug`. It only picks one;
+   * the application itself is sent there. An entry without assign is applied to directly.
+   */
+  const assignNode = async (slug: string): Promise<Node & { unreached?: boolean }> => {
+    let answer: ApiResponse | null = null;
+    try {
+      answer = await post(`${lbOrigin()}/api/site/assign`, { slug });
+    } catch {
+      /* not a 负载服务器 that can be reached: try it as a forwarding server */
+    }
+    // Not reached at all: when api.<entry> is not reached either, the entry is what to look at, not api.<entry> alone.
+    if (unsupported(answer)) return { ...entryNode(), ...(answer ? {} : { unreached: true }) };
+    const node = answer!.status === 200 ? readNode(answer!.body.node) : null;
+    if (node) return node;
+    throw new RemoteError(text(answer!.body.error) || "assign_failed", text(answer!.body.message) || `${stored.customDomain} 返回了 ${answer!.status}。`);
+  };
+
+  /**
+   * Binding by hand under an entry: which forwarding servers hold `slug` (OneMgr's locate, usually one). A record of
+   * this PC's own goes first. Empty when the entry says there is none; the entry itself when it has no locate.
+   */
+  const locateNodes = async (slug: string): Promise<Node[]> => {
+    const own = records().find((item) => item.slug === slug && !item.forUser);
+    const first = own ? [recordNode(own)] : [];
+    let answer: ApiResponse | null = null;
+    try {
+      // 直连: the entry is the forwarding server, no balancer to ask.
+      if (stored.entryMode !== "direct") answer = await post(`${lbOrigin()}/api/site/locate`, { slug });
+    } catch {
+      /* as with assign */
+    }
+    let found: Node[];
+    if (unsupported(answer)) found = [entryNode()];
+    else if (answer!.status === 200 && Array.isArray(answer!.body.nodes)) found = answer!.body.nodes.map(readNode).filter((node): node is Node => Boolean(node));
+    else if (answer!.status === 404) found = [];
+    else throw new RemoteError(text(answer!.body.error) || "locate_failed", text(answer!.body.message) || `${stored.customDomain} 返回了 ${answer!.status}。`);
+    return [...first, ...found.filter((node) => !first.some((item) => item.api === node.api))];
+  };
+
   /** Keeps a record of an application, newest first, one per subdomain, at most 20 besides the users' own. */
   const keepRecord = (record: StoredApplication) => {
-    const others = records().filter((item) => item.slug !== record.slug);
+    const others = allRecords().filter((item) => item.slug !== record.slug || recordDomain(item) !== recordDomain(record));
     const all = [record, ...others];
     let kept = 0;
     stored = { ...stored, applications: all.filter((item) => item.forUser || ++kept <= 20) };
@@ -828,16 +1099,34 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   const setRecord = (slug: string, change: Partial<StoredApplication>) => {
     stored = {
       ...stored,
-      applications: records().map((item) => (item.slug === slug ? { ...item, ...change } : item)),
+      applications: allRecords().map((item) => (item.slug === slug && recordDomain(item) === domainNow() ? { ...item, ...change } : item)),
     };
   };
 
-  /** What DNSMgr says about this PC's address (bind or status): token, server, WeChat. Starts or restarts frpc when it changed. */
-  const absorbPc = (body: Record<string, unknown>) => {
+  /** The suffix (with `:port` when not 443) of an address DNSMgr gave for `slug`; null when it is not one. */
+  const siteOfUrl = (value: unknown, slug: string): string | null => {
+    let shown: URL;
+    try {
+      shown = new URL(text(value));
+    } catch {
+      return null;
+    }
+    const suffix = shown.hostname.slice(slug.length + 1);
+    if (shown.protocol !== "https:" || !shown.hostname.startsWith(`${slug}.`) || !DOMAIN.test(suffix)) return null;
+    return suffix + (shown.port ? `:${shown.port}` : "");
+  };
+
+  /**
+   * What DNSMgr says about this PC's address (bind or status): token, server, WeChat, and under an entry where it was
+   * asked (`api`) and the address's suffix from its `url` (`site` when there is none). Starts or restarts frpc when it changed.
+   */
+  const absorbPc = (body: Record<string, unknown>, api?: string, site?: string) => {
     const tunnel = body.tunnel as { user?: unknown; token?: unknown; server?: { host?: unknown; port?: unknown } } | undefined;
     const next: Stored = {
       ...stored,
       tokenDead: undefined,
+      // Each DNSMgr answers for its own domain: the one in use when it was asked.
+      boundDomain: domainNow(),
       wechat: {
         bound: body.bound === true,
         nickname: text(body.nickname),
@@ -846,6 +1135,11 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     };
     const slug = text(tunnel?.user) || text(body.slug);
     if (SUBDOMAIN.test(slug)) next.subdomain = slug;
+    if (stored.customDomain) {
+      next.boundApi = api ?? next.boundApi;
+      // OneMgr: "网址以返回的 url 为准，不要自己拼" — the suffix and port come from it.
+      next.site = siteOfUrl(body.url, next.subdomain) ?? site ?? next.site;
+    }
     const token = text(tunnel?.token);
     if (token && token !== currentToken()) {
       next.sealedToken = seal(token);
@@ -857,10 +1151,11 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       next.assigned = host && HOST.test(host) && Number.isInteger(port) && port > 0 && port < 65536 ? { server: host, serverPort: port } : undefined;
     }
     const restart =
-      (["subdomain", "sealedToken"] as const).some((key) => next[key] !== stored[key]) ||
+      (["subdomain", "sealedToken", "boundDomain"] as const).some((key) => next[key] !== stored[key]) ||
       JSON.stringify(next.assigned) !== JSON.stringify(stored.assigned) ||
       Boolean(stored.tokenDead);
     stored = next;
+    if (next.customDomain && next.site && next.subdomain) setRecord(next.subdomain, { site: next.site });
     apiError = "";
     save();
     if (restart && stored.enabled) {
@@ -879,16 +1174,20 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     if (stored.enabled) start();
   };
 
-  /** Inside `serial`: binds this PC with a subdomain and token. Returns DNSMgr's refusal, or "" when bound. */
-  const bindNow = async (slug: string, token: string, mine: number): Promise<string> => {
-    const answer = await call("/api/site/bind", { slug, token });
+  /**
+   * Inside `serial`: binds this PC with a subdomain and token, at `node` under an entry (the shared DNSMgr otherwise).
+   * Returns DNSMgr's refusal, or "" when bound.
+   */
+  const bindNow = async (slug: string, token: string, mine: number, node?: Node): Promise<string> => {
+    const { answer, api } = await callNode("/api/site/bind", { slug, token }, node?.api ?? apiNow());
     if (mine !== epoch) return "";
     if (answer.status !== 200) {
       return text(answer.body.message) || `DNSMgr 返回了 ${answer.status}。`;
     }
-    absorbPc(answer.body);
+    absorbPc(answer.body, api, node?.site);
     return "";
   };
+  const recordNode = (item: StoredApplication): Node => ({ api: recordApi(item), site: item.site ?? stored.customDomain ?? "" });
 
   const refresh = (): Promise<RemoteView> =>
     serial(async () => {
@@ -897,10 +1196,14 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       try {
         // Applications under review: ask how they stand, with the key they were sent with. Once approved the token comes
         // back: it is kept in the record for the person to save, and binds this PC at once when it has no address yet.
-        for (const record of records().filter((item) => item.status === "pending" || (item.status === "ready" && (item.bindError || !item.sealedToken)))) {
+        for (const record of records().filter((item) => item.status === "pending" || (item.status === "ready" && (item.bindError || !item.sealedToken || (stored.customDomain && !item.site))))) {
           const key = opened(record.sealedKey);
-          const answer = await call("/api/site/apply-status", key ? { slug: record.slug, key } : { slug: record.slug });
+          const asked = await callNode("/api/site/apply-status", key ? { slug: record.slug, key } : { slug: record.slug }, recordApi(record));
+          const answer = asked.answer;
           if (dropped()) return view();
+          // Moved to another forwarding server at review: that one is where it lives from now on.
+          // Its suffix is that one's too, not the one assign named.
+          if (asked.api !== recordApi(record)) setRecord(record.slug, { api: asked.api, site: undefined });
           if (answer.status === 404) {
             setRecord(record.slug, { status: "rejected", message: "服务器上没有这条申请了", checkedAt: Date.now() });
             continue;
@@ -915,9 +1218,36 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
             ...(token ? { sealedToken: seal(token) } : {}),
             ...(state !== "ready" ? { sealedToken: undefined } : {}),
           });
-          const kept = token || opened(records().find((item) => item.slug === record.slug)?.sealedToken);
+          const current = records().find((item) => item.slug === record.slug) ?? record;
+          const kept = token || opened(current.sealedToken);
           if (state === "ready" && kept && !bound() && !record.forUser) {
-            const refused = await bindNow(record.slug, kept, mine);
+            const refused = await bindNow(record.slug, kept, mine, stored.customDomain ? recordNode(current) : undefined);
+            if (dropped()) return view();
+            setRecord(record.slug, refused ? { bindError: refused } : { bindError: undefined });
+          }
+          const settled = records().find((item) => item.slug === record.slug) ?? record;
+          if (state === "ready" && kept && stored.customDomain && !settled.site) {
+            // Ask the server the application ended up on where the address is: binding says it too, but not every
+            // approved address is bound here. Unreachable for now: a later poll asks again.
+            try {
+              const told = await callNode("/api/site/status", { slug: record.slug, token: kept }, recordApi(settled));
+              if (dropped()) return view();
+              const site = told.answer.status === 200 ? siteOfUrl(told.answer.body.url, record.slug) : null;
+              if (site) setRecord(record.slug, { site });
+            } catch {
+              /* the address shows under the 负载域名 until then */
+            }
+          }
+        }
+        // The binding left is one made under another domain (the domain was just changed, with none put aside for this
+        // one, as in a save from before they were), while an approved application here still holds its token: bind
+        // with it again, the current subdomain's first, so the page does not ask for it. Not after 解绑, which leaves none.
+        if (!bound() && otherDomain()) {
+          const ready = records().filter((item) => !item.forUser && item.status === "ready" && !item.bindError && item.sealedToken);
+          const record = ready.find((item) => item.slug === stored.subdomain) ?? ready[0];
+          const kept = opened(record?.sealedToken);
+          if (record && kept) {
+            const refused = await bindNow(record.slug, kept, mine, stored.customDomain ? recordNode(record) : undefined);
             if (dropped()) return view();
             setRecord(record.slug, refused ? { bindError: refused } : { bindError: undefined });
           }
@@ -927,10 +1257,10 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
         // This PC's address: the WeChat account bound to it, and whether the token still works.
         const token = currentToken();
         if (bound() && token) {
-          const answer = await call("/api/site/status", { slug: stored.subdomain, token });
+          const { answer, api } = await callNode("/api/site/status", { slug: stored.subdomain, token }, apiNow());
           if (dropped()) return view();
           if (answer.status === 401) tokenGone(text(answer.body.message) || "连接口令已经失效。拿到新口令后重新绑定。");
-          else if (answer.status === 200) absorbPc(answer.body);
+          else if (answer.status === 200) absorbPc(answer.body, api);
           else apiError = text(answer.body.message) || `DNSMgr 返回了 ${answer.status}。`;
         }
         apiError = dropped() ? "" : apiError;
@@ -960,12 +1290,20 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       // This PC's own key for the application: DNSMgr keeps its hash and gives the token only to whoever shows it.
       const key = randomBytes(24).toString("base64url");
       let answer: ApiResponse;
+      let node: (Node & { unreached?: boolean }) | undefined;
       try {
-        answer = await call("/api/site/apply", { slug, key });
+        // Under an entry: the forwarding server it picks, kept with the record and asked from then on (not assigned again).
+        node = !stored.customDomain ? undefined : stored.entryMode === "direct" ? entryNode() : await assignNode(slug);
+        if (mine !== epoch) return view();
+        answer = await call("/api/site/apply", { slug, key }, node?.api ?? apiNow());
       } catch (error) {
         if (mine !== epoch) {
           apiError = "";
           return view();
+        }
+        if (node?.unreached && error instanceof RemoteError && error.code === "api_unreachable") {
+          apiError = `连不上 ${lbOrigin()}，也连不上 ${node.api}。`;
+          throw new RemoteError("api_unreachable", apiError);
         }
         throw error;
       }
@@ -981,6 +1319,8 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
         submittedAt: Date.now(),
         checkedAt: Date.now(),
         sealedKey: seal(key),
+        domain: domainNow(),
+        ...(node ? { api: node.api, site: node.site, ...(node.server ? { server: node.server } : {}) } : {}),
         ...(applyOptions.forUser ? { forUser: true } : {}),
       });
       apiError = "";
@@ -995,11 +1335,29 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       const slug = cleanSlug(subdomain);
       const record = records().find((item) => item.slug === slug && !item.forUser);
       if (!record) throw new RemoteError("application_not_found");
-      const next = { ...stored, applications: records().filter((item) => item !== record) };
+      const next = { ...stored, applications: allRecords().filter((item) => item !== record) };
       save(next);
       stored = next;
-      if (stored.enabled && !bound()) setStatus("error", missing());
+      if (stored.enabled && !bound()) setStatus("unbound", missing());
       schedulePoll();
+      return view();
+    });
+
+  const unbind = (): Promise<RemoteView> =>
+    serial(async () => {
+      stored = {
+        ...stored, sealedToken: "", tokenDead: undefined, wechat: undefined, assigned: undefined, boundDomain: undefined,
+        boundApi: undefined, site: undefined,
+      };
+      plainToken = null;
+      apiError = "";
+      save();
+      attempts = 0;
+      // Switched on, start() finds nothing to connect with and says so; off, frpc is not running anyway.
+      if (stored.enabled) start();
+      else stop();
+      schedulePoll();
+      syncUsers();
       return view();
     });
 
@@ -1008,9 +1366,18 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       const mine = epoch;
       const slug = cleanSlug(subdomain);
       const token = cleanToken(tokenInput);
-      let refused: string;
+      let refused = "";
       try {
-        refused = await bindNow(slug, token, mine);
+        if (!stored.customDomain) refused = await bindNow(slug, token, mine);
+        else {
+          // Under an entry: the forwarding servers that hold this subdomain, tried in turn until one takes the token.
+          const nodes = await locateNodes(slug);
+          if (!nodes.length) refused = "没有这个标识的申请。";
+          for (const node of nodes) {
+            refused = await bindNow(slug, token, mine, node);
+            if (!refused || mine !== epoch) break;
+          }
+        }
       } catch (error) {
         if (mine !== epoch) {
           apiError = "";
@@ -1063,7 +1430,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       if (answer.status !== 200) throw new RemoteError(text(answer.body.error) || "status_failed", text(answer.body.message));
       if (answer.body.bound !== true) return { bound: false, nickname: "" };
       const avatar = text(answer.body.avatar_url) || text(answer.body.avatar);
-      const url = avatar && URL.canParse(avatar, shared.api) ? new URL(avatar, shared.api) : null;
+      const url = avatar && URL.canParse(avatar, apiNow()) ? new URL(avatar, apiNow()) : null;
       return {
         bound: true,
         nickname: text(answer.body.nickname),
@@ -1130,6 +1497,39 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     return view();
   };
 
+  /**
+   * The domain in `next` differs from the one in use: put the binding made under the old domain aside, and bring back
+   * the one made under the new domain if there was one, so changing back and forth needs no second binding. Without
+   * one the binding stays as it was, which `otherDomain` then no longer counts: the page asks to bind again.
+   */
+  const switchDomain = (next: Stored) => {
+    const domain = next.customDomain || shared.domain;
+    if (domain === domainNow()) return;
+    const kept = { ...(next.domainBindings ?? {}) };
+    if (next.sealedToken && next.subdomain && next.boundDomain && next.boundDomain !== domain && !next.tokenDead) {
+      kept[next.boundDomain] = {
+        subdomain: next.subdomain,
+        sealedToken: next.sealedToken,
+        ...(next.assigned ? { assigned: next.assigned } : {}),
+        ...(next.boundApi ? { boundApi: next.boundApi } : {}),
+        ...(next.site ? { site: next.site } : {}),
+      };
+    }
+    const earlier = kept[domain];
+    if (earlier && next.boundDomain !== domain) {
+      Object.assign(next, {
+        subdomain: earlier.subdomain, sealedToken: earlier.sealedToken, assigned: earlier.assigned, boundDomain: domain,
+        boundApi: earlier.boundApi, site: earlier.site,
+      });
+      next.tokenDead = undefined;
+      next.wechat = undefined;
+      plainToken = null;
+      delete kept[domain];
+    }
+    if (Object.keys(kept).length) next.domainBindings = kept;
+    else delete next.domainBindings;
+  };
+
   const update = (change: RemoteUpdate): RemoteView => {
     const next: Stored = { ...stored };
     if (change.subdomain !== undefined) {
@@ -1137,10 +1537,42 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       if (subdomain && !SUBDOMAIN.test(subdomain)) throw new RemoteError("bad_subdomain");
       next.subdomain = subdomain;
     }
+    if (shared.lbDomain && (change.customDomain !== undefined || change.entryMode !== undefined)) {
+      // 负载 / 直连: the domain typed is the one of the mode chosen (or the mode in use). An empty 负载域名 is the
+      // config's again; 直连 needs a forwarding server's suffix.
+      const mode: EntryMode = change.entryMode === "direct" || change.entryMode === "lb" ? change.entryMode : next.entryMode ?? "lb";
+      const typed = change.customDomain === undefined ? undefined : String(change.customDomain ?? "").trim();
+      const domain = typed ? cleanEntry(typed) : typed;
+      if (domain === null) throw new RemoteError("bad_domain");
+      if (mode === "direct") {
+        const target = domain || (domain === undefined ? next.directDomain : "");
+        if (!target) throw new RemoteError("bad_domain");
+        next.directDomain = target;
+        next.entryMode = "direct";
+        next.customDomain = target;
+      } else {
+        if (domain !== undefined) {
+          if (domain && domain !== shared.lbDomain) next.lbDomain = domain;
+          else delete next.lbDomain;
+        }
+        delete next.entryMode;
+        next.customDomain = next.lbDomain || shared.lbDomain;
+      }
+      switchDomain(next);
+    } else if (change.customDomain !== undefined) {
+      // Empty, or the shared server's own domain, is the default again.
+      const typed = String(change.customDomain ?? "").trim();
+      const domain = typed ? cleanEntry(typed) : "";
+      if (domain === null) throw new RemoteError("bad_domain");
+      if (domain && domain !== shared.domain) next.customDomain = domain;
+      else delete next.customDomain;
+      switchDomain(next);
+    }
     if (typeof change.token === "string" && change.token.trim()) {
       if (change.token.length > 512) throw new RemoteError("bad_token");
       next.sealedToken = seal(change.token.trim());
       next.tokenDead = undefined;
+      next.boundDomain = next.customDomain || shared.domain;
       plainToken = null;
     }
     if (typeof change.accessPassword === "string" && change.accessPassword) {
@@ -1153,7 +1585,11 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     const restart =
       next.enabled !== stored.enabled ||
       (next.enabled &&
-        (["subdomain", "sealedToken"] as const).some((key) => next[key] !== stored[key]));
+        // The domain is in frpc's config when it is the owner's own, so changing it starts frpc again.
+        (["subdomain", "sealedToken", "customDomain"] as const).some((key) => next[key] !== stored[key]));
+    const domainChanged = (next.customDomain || shared.domain) !== domainNow();
+    // A DNSMgr request still on its way belongs to the old domain: its answer must not land under the new one.
+    if (domainChanged) epoch += 1;
     stored = next;
     save();
     if (restart) {
@@ -1163,6 +1599,9 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       status = { ...status, url: urlOf(stored) };
     }
     syncUsers();
+    // The new domain's DNSMgr checks the binding brought back, binds an approved application again, and picks up
+    // the applications still under review there.
+    if (domainChanged) void refresh().catch(() => undefined);
     return view();
   };
 
@@ -1210,7 +1649,9 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     const mine = ++run.generation;
     const runFile = path.join(deps.dir, `frpc-run-${process.pid}-u${++userRunCount}.toml`);
     const preview = deps.previewPort ? previewSubdomain(slug) : null;
-    writeFileSync(runFile, frpcConfig({ enabled: true, subdomain: slug, ...frpsServer() }, deps.localPort, run.token, deps.previewPort), { mode: 0o600 });
+    // Under an entry a user's address may be on another forwarding server than this PC's: the one assign named.
+    const server = { ...frpsServer(), ...userRecord(slug)?.server };
+    writeFileSync(runFile, frpcConfig({ enabled: true, subdomain: slug, ...server }, deps.localPort, run.token, deps.previewPort), { mode: 0o600 });
     let removed = false;
     const forget = () => {
       if (removed) return;
@@ -1299,7 +1740,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       const record = userRecord(slug);
       const run = userRuns.get(slug);
       result[slug] = {
-        url: publicUrl(slug, shared.domain),
+        url: publicUrl(slug, recordSite(record) ?? siteNow()),
         application: record?.status ?? "none",
         message: record?.message ?? "",
         state: run ? run.state : "off",
@@ -1323,6 +1764,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     retryNow,
     apply,
     deleteApplication,
+    unbind,
     bind,
     refresh,
     bindCode,
@@ -1338,7 +1780,8 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       const name = shared.previewTargetHosts && targetLabel
         ? remotePreviewSubdomain(account, targetLabel)
         : previewSubdomain(account);
-      return name ? `https://${name}.${shared.domain}` : null;
+      const site = (slug ? recordSite(userRecord(slug)) : undefined) ?? siteNow();
+      return name && site ? `https://${name}.${site}` : null;
     },
     hasAccessPassword: () => Boolean(stored.accessHash),
     checkAccess: (password) => accessPasswordMatches(stored.accessHash, password),

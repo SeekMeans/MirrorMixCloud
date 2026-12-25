@@ -230,6 +230,27 @@ export interface TerminalSocket {
 
 export interface SupervisorOptions {
   messageLogDir?: string;
+  /**
+   * Answer a CLI's "do you trust this folder?" with yes as soon as it shows, instead of leaving it to the page's
+   * banner. Off unless set, so the banner and `answer` still work as before where it is not wanted.
+   */
+  autoTrust?: boolean;
+  /** How long after the question shows the first answer is sent. Tests shorten it. */
+  autoTrustDelayMs?: number;
+  /**
+   * Whether a session working in `cwd` has its terminal's own menus taken at their default. Only the menus the
+   * page cannot read as a question (the ones it shows as "终端在等你操作", with keys to press): the highlighted row,
+   * which is the first unless the tool chose otherwise, is confirmed with Enter and nobody is asked. Questions
+   * the page does read (a command to allow, a plan, a question from the AI) are still put to the person.
+   */
+  autoAnswer?: (cwd: string) => boolean;
+  /**
+   * Told when a round ends in a session working in a folder `watchTurns` names, whether or not any page is
+   * showing the session: a 本地工作区 copy is synced back then, which used to hang on the page that had the
+   * session open noticing the end of the reply.
+   */
+  onTurnEnd?: (cwd: string) => void;
+  watchTurns?: (cwd: string) => boolean;
   spawn: SpawnFn;
   bins: ToolBins;
   roots: CatalogRoots;
@@ -798,12 +819,14 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       status: runtime.status,
       sendEnabled,
       ...(runtime.webFollowUpError ? { queueError: runtime.webFollowUpError } : {}),
-      ...(!screenReady && runtime.status === "running" ? { inputPrompt: runtime.mirror.prompt() } : {}),
+      // The trust question has its banner (or is answered here): its menu is not also shown as a terminal question.
+      ...(!screenReady && !trusting && runtime.status === "running" ? { inputPrompt: runtime.mirror.prompt() } : {}),
       ...(runtime.exitNote && runtime.status !== "running" ? { exitNote: runtime.exitNote } : {}),
       attached: runtime.inbox && !runtime.pty ? (runtime.tool === "codex" ? "desktop" : "claude") : "process",
       ...(runtime.takenOver ? { takenOver: true } : {}),
       ...(dshAppOnly ? { readOnlyReason: "deepseek_app_session" } : agyAppOnly ? { readOnlyReason: "antigravity_app_session" } : {}),
-      ...(trusting ? { question: "trust" as const } : {}),
+      // With auto trust the question is being answered here; the page is not asked, and only sees a session starting.
+      ...(trusting && !options.autoTrust ? { question: "trust" as const } : {}),
       ...((() => {
         const prompt = trusting ? undefined : promptFor(runtime, stored, !turnComplete || Boolean(running));
         return prompt ? { prompt } : {};
@@ -908,10 +931,75 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     runtime.ptyStartedAt = Date.now();
     runtime.mirror.replyWith((data) => runtime.pty?.write(data));
     let skippedUpdate = false;
+    // The owner's decision (2026-12-22): a folder a CLI has not run in is trusted without asking, so a first
+    // session is not held up by a question most people only click through. The answer is not sent the moment the
+    // menu shows: Claude Code ignores Enter for an instant after drawing a dialog (seen 2026-12-22 on 2.1.332: the
+    // arrow moved the highlight and the Enter was dropped, leaving the question up for good). So it is sent a
+    // moment later, from the screen as it is then, and again while the menu is still there.
+    let trusting: ReturnType<typeof setTimeout> | undefined;
+    let trustTries = 0;
+    const answerTrustSoon = (delay: number) => {
+      if (trusting || trustTries >= 8) return;
+      trusting = setTimeout(() => {
+        trusting = undefined;
+        timers.delete(timer);
+        if (runtime.pty !== pty) return;
+        const keys = trustKeys(runtime.mirror.lines(), "trust");
+        if (!keys) return;
+        trustTries += 1;
+        pty.write(keys);
+        answerTrustSoon(1500);
+      }, delay);
+      const timer = trusting;
+      timers.add(timer);
+    };
+    // The owner's decision (2026-12-23), for the projects `autoAnswer` names: a menu of the terminal that the page
+    // can only show as rows and keys is confirmed as it stands. It is sent a moment after the menu shows, for the
+    // reason given above, from the screen as it is then, and only while a numbered row is highlighted: without
+    // one this is a numbered list in a reply, and Enter would send whatever is in the message box.
+    const menuWaiting = () => {
+      const lines = runtime.mirror.lines();
+      if (runtime.mirror.allowsInput() || asksForTrust(lines) || readScreenPrompt(lines)) return false;
+      let box = -1;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (/^\s*[›❯>]/.test(lines[i]) && !/^\s*[›❯>]\s*\d+\.\s+\S/.test(lines[i])) { box = i; break; }
+      }
+      return lines.slice(box + 1).some((line) => /^\s*[›❯>]\s*\d+\.\s+\S/.test(line));
+    };
+    const answersMenus = Boolean(options.autoAnswer?.(runtime.cwd));
+    let answering: ReturnType<typeof setTimeout> | undefined;
+    let answerTries = 0;
+    const answerMenuSoon = (delay: number) => {
+      if (answering || answerTries >= 5) return;
+      answering = setTimeout(() => {
+        answering = undefined;
+        timers.delete(timer);
+        if (runtime.pty !== pty) return;
+        if (!menuWaiting()) {
+          answerTries = 0;
+          return;
+        }
+        answerTries += 1;
+        pty.write("\r");
+        answerMenuSoon(1500);
+      }, delay);
+      const timer = answering;
+      timers.add(timer);
+    };
     pty.onData((data) => {
       runtime.buffer = (runtime.buffer + data).slice(-2_000_000);
-      runtime.mirror.write(data, runtime.tool === "codex" ? () => {
-        if (skippedUpdate || runtime.pty !== pty || !asksForCodexUpdate(runtime.mirror.lines())) return;
+      runtime.mirror.write(data, runtime.tool === "codex" || options.autoTrust || answersMenus ? () => {
+        if (runtime.pty !== pty) return;
+        if (options.autoTrust && asksForTrust(runtime.mirror.lines())) {
+          answerTrustSoon(options.autoTrustDelayMs ?? 900);
+          return;
+        }
+        if (answersMenus) {
+          if (menuWaiting()) answerMenuSoon(options.autoTrustDelayMs ?? 900);
+          // The menu went: the next one, whenever it comes, gets its own tries.
+          else if (!answering) answerTries = 0;
+        }
+        if (runtime.tool !== "codex" || skippedUpdate || !asksForCodexUpdate(runtime.mirror.lines())) return;
         // Escape selects Skip for this invocation. Enter would select the highlighted update.
         skippedUpdate = true;
         pty.write("\u001b");
@@ -1345,7 +1433,9 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
    * tabs, ticks to set). Only the keys in TERMINAL_KEYS: nothing that types text or leaves the tool.
    */
   const pressKey = (tool: ToolId, id: string, key: TerminalKey) => {
-    const runtime = runtimes.get(keyOf(tool, id));
+    // By the id the page holds, which is an earlier one once Claude Code has continued the session under a new
+    // id: looked up plainly, the keys of the card were refused there and pressing them did nothing.
+    const runtime = runtimeFor(tool, id);
     if (!runtime?.pty || runtime.status !== "running") throw new ApiError(404, "unknown_session");
     runtime.pty.write(TERMINAL_KEYS[key]);
   };
@@ -2635,9 +2725,26 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     }
   };
 
+  /** Which watched sessions had a round open when last looked at, by runtime. */
+  const openRounds = new WeakMap<Runtime, boolean>();
+  const noticeTurnEnds = () => {
+    if (!options.onTurnEnd || !options.watchTurns) return;
+    for (const runtime of runtimes.values()) {
+      try {
+        if (!runtime.pty || runtime.status !== "running" || !options.watchTurns(runtime.cwd)) continue;
+        const open = viewOf(runtime).messages.some((message) => message.role === "turn" && !message.endedAt);
+        if (openRounds.get(runtime) && !open) options.onTurnEnd(runtime.cwd);
+        openRounds.set(runtime, open);
+      } catch {
+        // One session that cannot be read must not keep the others from being looked at.
+      }
+    }
+  };
+
   const continueTimer = setInterval(() => {
     continueCutOff();
     compactAfterReply();
+    noticeTurnEnds();
   }, Math.min(pollMs, 2_000));
   continueTimer.unref();
   timers.add(continueTimer);

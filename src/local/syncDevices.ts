@@ -18,6 +18,11 @@ interface Presence {
   last?: number;
   pending?: number;
   running?: number;
+  /** A sync was asked for while a pass was running: asked again when that pass finishes. */
+  again?: boolean;
+  files?: number;
+  size?: number;
+  differs?: number;
 }
 
 const timeout = 75_000; // Background tabs can wake only once a minute.
@@ -46,6 +51,8 @@ export class SyncDevices {
         device.phase = !status ? "offline" : status.running ? "syncing" :
           (status.pending ?? 0) > Date.now() ? "pending" : status.phase;
         device.last = status?.last;
+        if (status?.files !== undefined) Object.assign(device, { files: status.files, size: status.size });
+        if (status?.differs !== undefined) device.differs = status.differs;
         if (status?.running) device.transfer = status.transfer;
       }
     }
@@ -54,7 +61,7 @@ export class SyncDevices {
 
   // Only a browser with a locally stored directory handle advertises the project.
   report(scope: Scope, view: LocalView, device: string | undefined, body: unknown) {
-    const data = body as { name: string; projects: { id: string; phase: string; last?: number; transfer?: SyncDevice["transfer"] }[] };
+    const data = body as { name: string; projects: { id: string; phase: string; last?: number; transfer?: SyncDevice["transfer"]; files?: number; size?: number; differs?: number }[] };
     if (!device || typeof data?.name !== "string" || !data.name.trim() || data.name.length > 48 ||
         !Array.isArray(data.projects)) throw new LocalError("local_invalid");
     const { owner, root } = scope;
@@ -79,10 +86,10 @@ export class SyncDevices {
       if (item.phase === "syncing") {
         if (status.running) status.running = status.seen;
         if (status.running && item.transfer) {
-          const { phase, total, uploaded, downloaded } = item.transfer;
+          const { phase, total, uploaded, downloaded, bytes = 0 } = item.transfer;
           if ((phase === "upload" || phase === "download") && uploaded + downloaded <= total &&
-              [total, uploaded, downloaded].every((n) => Number.isSafeInteger(n) && n >= 0)) {
-            status.transfer = { phase, total, uploaded, downloaded };
+              [total, uploaded, downloaded, bytes].every((n) => Number.isSafeInteger(n) && n >= 0)) {
+            status.transfer = { phase, total, uploaded, downloaded, bytes };
           }
         }
       } else {
@@ -91,8 +98,33 @@ export class SyncDevices {
         if (item.phase === "permission") status.pending = undefined;
       }
       if (typeof item.last === "number" && Number.isSafeInteger(item.last) && item.last > (status.last ?? 0)) status.last = item.last;
+      // What its last scan found in sync, for the sync bar on the other devices of the account.
+      if ([item.files, item.size].every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)) {
+        status.files = item.files;
+        status.size = item.size;
+      }
+      // How many files its last check found different from MMC's copy: what brings up 同步 on the other devices.
+      if (typeof item.differs === "number" && Number.isSafeInteger(item.differs) && item.differs >= 0) status.differs = item.differs;
       this.live.set([owner, id, device].join("/"), status);
     }
+  }
+
+  /**
+   * Asks the computer that syncs a project to sync now, as the 同步 button on another device does, but from the
+   * server itself (a round of the AI ended). Says what came of it, for the log.
+   */
+  request(owner: string, project: LocalProject): "asked" | "paused" | "offline" | "queued" | "permission" {
+    if (!project.syncDevice) return "paused";
+    const status = this.lookup(owner, project.id, project.syncDevice);
+    if (!status) return "offline";
+    if (status.phase === "permission") return "permission";
+    if (status.running) {
+      // The pass under way listed the files before this round finished writing them: another follows it.
+      status.again = true;
+      return "queued";
+    }
+    status.pending = Date.now() + timeout;
+    return "asked";
   }
 
   action({ owner, root }: Scope, project: LocalProject, device: string | undefined, action: string, target?: unknown, requested = false) {
@@ -121,6 +153,10 @@ export class SyncDevices {
     if (!status) throw new LocalError("sync_offline", 409);
     if (action === "finish") {
       status.running = undefined;
+      if (status.again) {
+        status.again = undefined;
+        status.pending = Date.now() + timeout;
+      }
       return;
     }
     if (status.running) throw new LocalError("sync_busy", 409);

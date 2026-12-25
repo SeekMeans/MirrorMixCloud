@@ -147,7 +147,7 @@ describe("Windows agent", () => {
     execFileSync(compiler, [
       "/nologo", "/codepage:65001", "/out:" + exe, "/main:AgentFixture",
       "/reference:System.Web.Extensions.dll,System.Net.Http.dll,System.Security.dll",
-      path.resolve("src/local/Agent.cs"), path.resolve("src/local/Sync.cs"), path.resolve("tests/fixtures/AgentFixture.cs"),
+      path.resolve("src/local/Agent.cs"), path.resolve("src/local/Sync.cs"), path.resolve("src/local/Term.cs"), path.resolve("tests/fixtures/AgentFixture.cs"),
     ], { windowsHide: true });
     return exe;
   }
@@ -167,6 +167,66 @@ describe("Windows agent", () => {
     expect(await message(ws)).toMatchObject({ op: "list", type: "remote" });
     broker.revoke(owner, "x");
     await result;
+  });
+
+  it("relays an interactive terminal between a page and the paired computer", async () => {
+    const { EventEmitter } = await import("node:events");
+    const page = () => {
+      const got: Buffer[] = [];
+      const fake = Object.assign(new EventEmitter(), {
+        readyState: WebSocket.OPEN, got, closed: 0,
+        send: (chunk: Buffer) => { got.push(chunk); },
+        close(code: number) { fake.closed = code; fake.emit("close"); },
+        terminate() { fake.emit("close"); },
+      });
+      return fake;
+    };
+    const text = (item: { got: Buffer[] }) => Buffer.concat(item.got).toString();
+
+    // Nothing connected, or a client too old to do it: the page is told at once.
+    const early = page();
+    broker.terminal(owner, "t", early as unknown as WebSocket);
+    expect(early.closed).toBe(4404);
+    const old = connect("Pair " + broker.pair(owner, "old").code);
+    await message(old);
+    await ready(old);
+    const refused = page();
+    broker.terminal(owner, "old", refused as unknown as WebSocket);
+    expect(refused.closed).toBe(4404);
+
+    const ws = connect("Pair " + broker.pair(owner, "t").code);
+    await message(ws);
+    ws.send(JSON.stringify({ type: "ready", folder: "C:\\demo", term: true }));
+    expect(await message(ws)).toEqual({ type: "connected" });
+    expect(broker.list(owner).find((d) => d.id === "t")).toMatchObject({ term: true, online: true });
+
+    const first = page();
+    broker.terminal(owner, "t", first as unknown as WebSocket, { cols: 100, rows: 40, shell: "powershell" });
+    expect(await message(ws)).toEqual({ type: "term", op: "open", cols: 100, rows: 40, shell: "powershell" });
+    first.emit("message", Buffer.from("dir 目录\r"), false);
+    expect(await message(ws)).toEqual({ type: "term", op: "input", data: Buffer.from("dir 目录\r").toString("base64") });
+    first.emit("message", Buffer.from('{"type":"resize","cols":80,"rows":24}'), false);
+    expect(await message(ws)).toEqual({ type: "term", op: "resize", cols: 80, rows: 24 });
+    ws.send(JSON.stringify({ type: "term", kind: "data", data: Buffer.from("C:\\demo> 好").toString("base64") }));
+    await vi.waitFor(() => expect(text(first)).toBe("C:\\demo> 好"));
+
+    // A second page, or the first one back after a dropped link, is given what was printed so far.
+    const second = page();
+    broker.terminal(owner, "t", second as unknown as WebSocket);
+    expect(text(second)).toBe("C:\\demo> 好");
+
+    // The shell exits; the next key from a page starts a new one.
+    ws.send(JSON.stringify({ type: "term", kind: "exit", code: 0 }));
+    await vi.waitFor(() => expect(text(first)).toContain("[exit 0]"));
+    first.emit("message", Buffer.from("x"), false);
+    expect(await message(ws)).toMatchObject({ type: "term", op: "open", shell: "powershell" });
+    broker.closeTerminal(owner, "t");
+    expect(await message(ws)).toEqual({ type: "term", op: "close" });
+
+    // The computer goes away: its pages are told, to attach again when it is back.
+    ws.close();
+    await vi.waitFor(() => expect(first.closed).toBe(4404));
+    expect(second.closed).toBe(4404);
   });
 
   it.runIf(process.platform === "win32")("runs native remote tools and syncs both ways only after mirror approval", async () => {

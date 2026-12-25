@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSy
 import { opendir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { usesCopy } from "../shared/local";
-import { excluded, MAX_FILE_BYTES, MAX_FILES, MAX_PROJECT_BYTES, validPath, type LocalProject, type LocalSettings, type LocalView } from "../shared/local";
+import { excluded, LARGE, manifestText, MAX_FILE_BYTES, projectRules, validPath, type LocalProject, type LocalSettings, type LocalView } from "../shared/local";
 
 export class LocalError extends Error {
   constructor(public code: string, public status = 400) {
@@ -15,6 +15,10 @@ interface Copy extends Omit<LocalProject, "path"> {
   root: string;
   identity: string;
   touched: number;
+  /** Goes up by one each time the copy's files are found changed (`digest`). */
+  version?: number;
+  /** The hash of the listing that `version` stands for. */
+  listing?: string;
 }
 
 interface Account {
@@ -58,6 +62,7 @@ function location(copy: Copy): string {
 function project(copy: Copy): LocalProject {
   return { id: copy.id, name: copy.name, mode: copy.mode, path: location(copy),
     ...(copy.mirror !== undefined && { mirror: copy.mirror }),
+    ...(copy.exclude?.length && { exclude: copy.exclude }),
     ...(copy.devices && { devices: copy.devices, syncDevice: copy.syncDevice }) };
 }
 
@@ -102,17 +107,30 @@ function decode(data: string): Buffer {
   return bytes;
 }
 
-/** Check the actual spelling on Windows too, so aliases cannot bypass the exclusions. */
-function entry(file: string) {
+/**
+ * Check the actual spelling on Windows too, so aliases cannot bypass the exclusions. `large` lets a file over the
+ * size limit through, for a listing that only names it; reading or replacing one is still refused.
+ */
+function entry(file: string, large = false) {
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return;
   if (stat.isSymbolicLink() || realpathSync.native(file) !== file) badPath();
   if (!stat.isDirectory()) {
     if (!stat.isFile() || stat.nlink !== 1) badPath();
-    if (stat.size > MAX_FILE_BYTES) tooLarge();
+    if (stat.size > MAX_FILE_BYTES && !large) tooLarge();
   }
   return stat;
 }
+
+/**
+ * The hash of each file as it was last read, kept by what `lstat` says of it. A project has no cap on its size any
+ * more and its listing is asked for every few seconds while a computer syncs, so reading and hashing every file
+ * each time would keep the disk and the server busy for nothing. A file touched in the last two seconds is read
+ * again regardless: an edit within the clock's resolution could leave its size and times as they were.
+ */
+const hashes = new Map<string, { size: number; mtimeMs: number; ctimeMs: number; ino: number; hash: string }>();
+const FRESH_MS = 2000;
+const MAX_HASHES = 500_000;
 
 function target(folder: string, file: string, exclude: string[], create: boolean) {
   if (!validPath(file) || excluded(file, exclude)) badPath();
@@ -250,6 +268,22 @@ export class LocalStore {
     });
   }
 
+  /** The folders of one project to leave out of sync, as paths from its root. Replaces the list it had. */
+  setExclude(owner: string, root: string, id: string, exclude: unknown) {
+    return io(() => {
+      const { accounts, account, copy } = this.find(owner, root, id);
+      if (!account.settings.enabled) throw new LocalError("local_disabled", 403);
+      if (!Array.isArray(exclude) || exclude.length > 200 || exclude.some((folder) => typeof folder !== "string" || !validPath(folder))) {
+        throw new LocalError("local_invalid");
+      }
+      const unique = [...new Map((exclude as string[]).map((folder) => [folder.toLowerCase(), folder])).values()];
+      if (unique.length) copy.exclude = unique;
+      else delete copy.exclude;
+      this.save(accounts);
+      return project(copy);
+    });
+  }
+
   remove(owner: string, root: string, id: string): void {
     io(() => {
       const { accounts, account, copy } = this.find(owner, root, id);
@@ -270,7 +304,7 @@ export class LocalStore {
       copy.touched = now;
       this.save(accounts);
     }
-    return { folder, exclude: account.settings.exclude, copy };
+    return { folder, exclude: projectRules(account.settings.exclude, copy.exclude), copy };
   }
 
   folder(owner: string, root: string, id: string): string {
@@ -281,30 +315,59 @@ export class LocalStore {
     this.folder(owner, root, id);
   }
 
+  /**
+   * The copy's version: a number that goes up by one each time its files are found changed, with the hash of the
+   * listing (`manifestText`) it stands for. The syncing computer keeps the number it last synced to and asks for
+   * this around each turn; an unchanged number means nothing an AI tool or anyone else did here needs fetching.
+   * The change is noticed when asked, not when it happens: every writer (the CLIs, their shells, the page's file
+   * manager) would otherwise have to report in, and one that did not would be a change nobody syncs.
+   */
+  async digest(owner: string, root: string, id: string): Promise<{ version: number; digest: string; files: number }> {
+    const manifest = await this.manifest(owner, root, id);
+    const digest = hash(Buffer.from(manifestText(manifest), "utf8"));
+    return io(() => {
+      const { accounts, copy } = this.find(owner, root, id);
+      if (copy.listing !== digest) {
+        copy.version = (copy.version ?? 0) + 1;
+        copy.listing = digest;
+        this.save(accounts);
+      }
+      return { version: copy.version ?? 0, digest, files: Object.keys(manifest).length };
+    });
+  }
+
   async manifest(owner: string, root: string, id: string): Promise<Record<string, string>> {
     const { folder, exclude } = io(() => this.access(owner, root, id, true));
     const result: Record<string, string> = Object.create(null);
-    let count = 0, entries = 0, bytes = 0;
     // Never return a partial manifest. Missing entries could cause a deletion on the device.
     async function walk(dir: string, prefix: string) {
       const names = new Set<string>();
       for await (const item of await opendir(dir)) {
-        if (++entries > MAX_FILES * 4) tooLarge();
         const file = prefix + item.name;
         if (excluded(file, exclude)) continue;
         if (!validPath(file) || names.has(item.name.toLowerCase())) badPath();
         names.add(item.name.toLowerCase());
         const full = path.join(dir, item.name);
-        const stat = entry(full);
+        const stat = entry(full, true);
         if (!stat) throw new LocalError("local_conflict", 409);
         if (stat.isDirectory()) {
           await walk(full, file + "/");
+        } else if (stat.size > MAX_FILE_BYTES) {
+          // Named, so that it does not read as deleted, but not synced.
+          result[file] = LARGE;
         } else {
-          bytes += stat.size;
-          if (++count > MAX_FILES || bytes > MAX_PROJECT_BYTES) tooLarge();
+          const known = hashes.get(full);
+          if (known && known.size === stat.size && known.mtimeMs === stat.mtimeMs && known.ctimeMs === stat.ctimeMs &&
+              known.ino === stat.ino && Date.now() - stat.mtimeMs > FRESH_MS) {
+            result[file] = known.hash;
+            continue;
+          }
           const contents = await readFile(full);
           if (contents.length !== stat.size) throw new LocalError("local_conflict", 409);
-          result[file] = hash(contents);
+          const value = hash(contents);
+          if (hashes.size >= MAX_HASHES) hashes.clear();
+          hashes.set(full, { size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino, hash: value });
+          result[file] = value;
         }
       }
     }

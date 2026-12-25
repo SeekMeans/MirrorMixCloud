@@ -11,31 +11,36 @@ import { createApp, listenLocal } from "../src/server/app";
  * DNSMgr's /api/site/* endpoints, in memory. Apply with a subdomain and a key the PC makes up; once approved the token
  * goes to whoever shows that key. Binding takes the subdomain and token and never changes the token.
  */
-function fakeDnsMgr(supportsWechatUnlink = true) {
+function fakeDnsMgr(supportsWechatUnlink = true, site = { suffix: "mm.example.com", frps: "hk.example.com", frpsPort: 7000 }) {
   type App = { slug: string; key: string; status: string; message: string; token: string; wechat: boolean; nickname: string; avatarUrl?: string; boundAt?: number };
   const apps: App[] = [];
   const connected = new Set<string>();
-  const calls: Array<{ route: string; body: Record<string, unknown> }> = [];
+  const calls: Array<{ route: string; body: Record<string, unknown>; host: string }> = [];
   let down = false;
   let tokens = 0;
   const reply = (status: number, body: Record<string, unknown>): ApiResponse => ({ status, body });
+  // Moved to another forwarding server at review (OneMgr 2.1.0): slug → that server's api.
+  const moved = new Map<string, string>();
   const pcView = (app: App) => ({
     slug: app.slug,
     status: app.status,
-    url: `https://${app.slug}.mm.seekmeans.cn`,
-    tunnel: { user: app.slug, token: app.token, server: { host: "hk.example.com", port: 7000 } },
+    url: `https://${app.slug}.${site.suffix}`,
+    tunnel: { user: app.slug, token: app.token, server: { host: site.frps, port: site.frpsPort } },
     bound: app.wechat,
     nickname: app.nickname,
     avatar_url: app.avatarUrl ?? "",
     bound_at: app.boundAt ?? null,
   });
   const post = async (url: string, raw: unknown): Promise<ApiResponse> => {
-    const route = url.replace("https://dns.test", "");
+    const { host, pathname: route } = new URL(url);
     const body = raw as Record<string, unknown>;
-    calls.push({ route, body });
+    calls.push({ route, body, host });
     if (down) throw new Error("ECONNREFUSED");
     const slug = String(body.slug ?? "");
     const app = apps.find((item) => item.slug === slug);
+    const movedTo = moved.get(slug);
+    if (movedTo && route === "/api/site/apply-status") return reply(200, { slug, status: "moved", message: "这个地址已转到另一台服务器", api: movedTo });
+    if (movedTo && route !== "/api/site/apply") return reply(409, { error: "moved", message: "这个地址已转到另一台服务器", api: movedTo });
     if (route === "/api/site/apply") {
       if (app && app.status !== "rejected") return reply(409, { error: "taken", message: `这个标识已被占用（${app.status === "pending" ? "审核中" : "已开通"}）` });
       if (app) Object.assign(app, { status: "pending", message: "", key: String(body.key ?? ""), token: "" });
@@ -73,7 +78,7 @@ function fakeDnsMgr(supportsWechatUnlink = true) {
     for (const app of apps) if (app.slug === slug) app.token = `tok-${++tokens}`;
   };
   const tokenOf = (slug: string) => apps.find((app) => app.slug === slug)?.token ?? "";
-  return { apps, calls, connected, post, approve, reset, tokenOf, setDown: (value: boolean) => void (down = value) };
+  return { apps, calls, connected, moved, post, approve, reset, tokenOf, setDown: (value: boolean) => void (down = value) };
 }
 
 function fakeFrpc() {
@@ -93,7 +98,72 @@ function fakeFrpc() {
   return { runs, spawn };
 }
 
-function setup(dir = mkdtempSync(path.join(tmpdir(), "aimiss-apply-")), dns = fakeDnsMgr(), previewPort?: number) {
+/**
+ * OneMgr after 外网申请装到每台执行机: the shared DNSMgr at dns.test, two forwarding servers each with its own at
+ * api.<suffix>[:port], and a 负载 at lb.example.com whose assign picks one of them and whose locate finds a slug. `port` is the
+ * forwarding servers' 网页端口: the entry never carries one, what they hand back may.
+ */
+function fakeOneMgr(port = 5443) {
+  const central = fakeDnsMgr();
+  const at = port === 443 ? "" : `:${port}`;
+  const servers = {
+    xjp: fakeDnsMgr(true, { suffix: `xjp.example.com${at}`, frps: "47.84.0.1", frpsPort: 5000 }),
+    wm: fakeDnsMgr(true, { suffix: `wm.example.com${at}`, frps: "47.93.0.1", frpsPort: 5000 }),
+  };
+  type Name = keyof typeof servers;
+  const apiOf = (name: Name) => `https://api.${name}.example.com${at}`;
+  const nodeOf = (name: Name) => ({
+    id: `srv-${name}`, api: apiOf(name), domain: `${name}.example.com`, public_port: port,
+    server: { host: name === "xjp" ? "47.84.0.1" : "47.93.0.1", port: 5000 },
+  });
+  const calls: Array<{ host: string; route: string; body: Record<string, unknown> }> = [];
+  let pick: Name = "xjp";
+  let balancer = true;
+  const post = async (url: string, raw: unknown): Promise<ApiResponse> => {
+    const { host, pathname } = new URL(url);
+    const body = raw as Record<string, unknown>;
+    calls.push({ host, route: pathname, body });
+    if (host === "dns.test") return central.post(url, raw);
+    for (const name of Object.keys(servers) as Name[]) {
+      if (host === `api.${name}.example.com${at}`) return servers[name].post(url, raw);
+    }
+    if (host === "lb.example.com" && balancer) {
+      const holders = (Object.keys(servers) as Name[]).filter((name) =>
+        servers[name].apps.some((app) => app.slug === body.slug && app.status !== "rejected"));
+      if (pathname === "/api/site/assign") {
+        if (holders.length) return { status: 409, body: { error: "taken", message: "这个标识已被占用" } };
+        return { status: 200, body: { slug: body.slug, node: nodeOf(pick) } };
+      }
+      if (pathname === "/api/site/locate") {
+        return holders.length ? { status: 200, body: { nodes: holders.map(nodeOf) } } : { status: 404, body: { error: "missing", message: "没有这个标识" } };
+      }
+    }
+    // nginx's own page: no JSON.
+    if (host.includes(".example.com")) return { status: 404, body: {} };
+    throw new Error("ECONNREFUSED");
+  };
+  return {
+    central, servers, calls, post, apiOf,
+    pickNext: (name: Name) => void (pick = name),
+    withoutBalancer: () => void (balancer = false),
+    // A review that moves a pending application to another forwarding server, approved there.
+    move: (slug: string, from: Name, to: Name) => {
+      const app = servers[from].apps.find((item) => item.slug === slug)!;
+      servers[to].apps.push({ ...app });
+      servers[from].apps.splice(servers[from].apps.indexOf(app), 1);
+      servers[from].moved.set(slug, apiOf(to));
+      servers[to].approve(slug);
+    },
+  };
+}
+
+function setup(
+  dir = mkdtempSync(path.join(tmpdir(), "aimiss-apply-")),
+  dns = fakeDnsMgr(),
+  previewPort?: number,
+  post: (url: string, raw: unknown) => Promise<ApiResponse> = dns.post,
+  lbDomain?: string,
+) {
   const frpc = path.join(dir, "frpc.exe");
   writeFileSync(frpc, "");
   const fake = fakeFrpc();
@@ -103,7 +173,7 @@ function setup(dir = mkdtempSync(path.join(tmpdir(), "aimiss-apply-")), dns = fa
     dir,
     localPort: 4789,
     previewPort,
-    server: { server: "seekmeans.cn", serverPort: 5000, domain: "mm.seekmeans.cn", api: "https://dns.test" },
+    server: { server: "seekmeans.cn", serverPort: 5000, domain: "mm.example.com", api: "https://dns.test", ...(lbDomain ? { lbDomain } : {}) },
     spawn: (_file, args) => {
       configs.push(readFileSync(args[1], "utf8"));
       return fake.spawn();
@@ -112,7 +182,7 @@ function setup(dir = mkdtempSync(path.join(tmpdir(), "aimiss-apply-")), dns = fa
     seal: (secret) => `sealed:${secret}`,
     unseal: (sealed) => sealed.replace(/^sealed:/, ""),
     retryMs: () => 60_000,
-    post: dns.post,
+    post,
     pollMs: () => 0,
   });
   return { dir, tunnel, dns, runs: fake.runs, configs };
@@ -191,6 +261,35 @@ describe("applying for an address", () => {
     } finally {
       tunnel.dispose();
     }
+  });
+
+  it("unbinds: stops frpc, forgets the token, keeps the record's, and does not bind again by itself", async () => {
+    const { tunnel, dns, runs } = setup();
+    tunnel.update({ enabled: true, accessPassword: "secret1" });
+    await tunnel.apply("office");
+    dns.approve("office");
+    await tunnel.refresh();
+    expect(runs).toHaveLength(1);
+
+    const off = await tunnel.unbind();
+    expect(runs[0].killed).toBe(true);
+    expect(runs).toHaveLength(1);
+    expect(off).toMatchObject({ hasToken: false, subdomain: "office", binding: { bound: false, slug: "office" }, status: { state: "unbound" } });
+    expect(off.binding.rebind).toBeUndefined();
+    expect(off.applications[0]).toMatchObject({ slug: "office", status: "ready", current: false, hasToken: true });
+    expect(tunnel.token()).toBeNull();
+    expect(tunnel.token("office")).toBe("tok-1");
+
+    // Checking with DNSMgr leaves it unbound: letting go was the point.
+    const calls = dns.calls.length;
+    expect((await tunnel.refresh()).binding.bound).toBe(false);
+    expect(dns.calls.slice(calls).some((call) => call.route === "/api/site/bind")).toBe(false);
+    expect(runs).toHaveLength(1);
+
+    // Binding again is the same as the first time.
+    expect((await tunnel.bind("office", "tok-1")).binding).toMatchObject({ bound: true, slug: "office" });
+    expect(runs).toHaveLength(2);
+    tunnel.dispose();
   });
 
   it("keeps the token in the record even when another computer is connected, so it can bind later", async () => {
@@ -277,7 +376,7 @@ describe("binding this computer", () => {
     dns.approve("office");
     await tunnel.refresh();
     expect(await tunnel.bindCode()).toEqual({ image: "iVBORw0KGgo=", ticket: "Abcdefgh23456789", expiresIn: 600 });
-    expect(dns.calls.at(-1)).toEqual({ route: "/api/site/bind-code", body: { slug: "office", token: "tok-1" } });
+    expect(dns.calls.at(-1)).toEqual({ host: "dns.test", route: "/api/site/bind-code", body: { slug: "office", token: "tok-1" } });
     for (const app of dns.apps) Object.assign(app, { wechat: true, nickname: "阿松", boundAt: 1700000000 });
     expect((await tunnel.refresh()).binding).toMatchObject({ wechat: true, nickname: "阿松", boundAt: 1700000000 });
     tunnel.dispose();
@@ -309,7 +408,7 @@ describe("a server whose nginx predates these endpoints", () => {
     const tunnel = createTunnel({
       dir,
       localPort: 4789,
-      server: { server: "seekmeans.cn", serverPort: 5000, domain: "mm.seekmeans.cn", api: "https://dns.test" },
+      server: { server: "seekmeans.cn", serverPort: 5000, domain: "mm.example.com", api: "https://dns.test" },
       bundledFrpc: path.join(dir, "frpc.exe"),
       seal: (secret) => `sealed:${secret}`,
       unseal: (sealed) => sealed.replace(/^sealed:/, ""),
@@ -380,6 +479,13 @@ describe("remote access endpoints", () => {
 
     dns.setDown(true);
     expect((await post("/api/remote/refresh")).status).toBe(502);
+
+    // 解绑 needs no DNSMgr: it works with the address service down too.
+    expect((await post("/api/remote/unbind", undefined, "https://evil.example")).status).toBe(403);
+    expect(tunnel.view().binding.bound).toBe(true);
+    const unbound = await post("/api/remote/unbind");
+    expect(unbound.status).toBe(200);
+    expect(await unbound.json()).toMatchObject({ hasToken: false, binding: { bound: false, slug: "office" } });
     tunnel.dispose();
     supervisor.dispose();
   });
@@ -424,7 +530,7 @@ describe("a 用户管理 user's address", () => {
       runs[0].say("[mirrormix-alice] connect to local service [127.0.0.1:4789] error: dial tcp: connection refused");
       runs[0].say("[mirrormix-alice-preview] connect to local service [127.0.0.1:4790] error: dial tcp: connection refused");
       expect(tunnel.userAddresses?.().alice.state).toBe("connected");
-      expect(tunnel.previewOrigin("alice")).toBe("https://alice-preview.mm.seekmeans.cn");
+      expect(tunnel.previewOrigin("alice")).toBe("https://alice-preview.mm.example.com");
       expect(tunnel.previewOrigin("bob")).toBeNull();
     } finally {
       tunnel.dispose();
@@ -442,7 +548,7 @@ describe("a 用户管理 user's address", () => {
       runs[0].say("2026-12-04 10:42:32.120 [I] [client/control.go:168] [0a1b2c3d4e5f6a7b] [alice.mirrormix-alice] start proxy success");
       expect(tunnel.previewOrigin("alice")).toBeNull();
       runs[0].say("2026-12-04 10:42:32.121 [I] [client/control.go:168] [0a1b2c3d4e5f6a7b] [alice.mirrormix-alice-preview] start proxy success");
-      expect(tunnel.previewOrigin("alice")).toBe("https://alice-preview.mm.seekmeans.cn");
+      expect(tunnel.previewOrigin("alice")).toBe("https://alice-preview.mm.example.com");
       runs[0].say("[W] [alice.mirrormix-alice-preview] start error: proxy [alice.mirrormix-alice-preview] already exists");
       expect(tunnel.previewOrigin("alice")).toBeNull();
     } finally {
@@ -457,7 +563,7 @@ describe("a 用户管理 user's address", () => {
     dns.approve("alice");
     await tunnel.refresh();
     expect((await tunnel.userBindCode!("alice")).ticket).toBe("Abcdefgh23456789");
-    expect(dns.calls.at(-1)).toEqual({ route: "/api/site/bind-code", body: { slug: "alice", token: dns.tokenOf("alice") } });
+    expect(dns.calls.at(-1)).toEqual({ host: "dns.test", route: "/api/site/bind-code", body: { slug: "alice", token: dns.tokenOf("alice") } });
     expect(await tunnel.userWechat!("alice")).toMatchObject({ bound: false });
     const avatarUrl = "https://avatar.example.com/alice.jpg";
     for (const app of dns.apps) if (app.slug === "alice") Object.assign(app, { wechat: true, nickname: "小艾", avatarUrl, boundAt: 1700000001 });
@@ -466,8 +572,8 @@ describe("a 用户管理 user's address", () => {
     await expect(tunnel.userBindCode!("bob")).rejects.toMatchObject({ code: "no_address" });
     await tunnel.userWechatUnbind!("alice");
     expect(dns.calls.slice(-2)).toEqual([
-      { route: "/api/site/unbind-wechat", body: { slug: "alice", token: dns.tokenOf("alice") } },
-      { route: "/api/site/status", body: { slug: "alice", token: dns.tokenOf("alice") } },
+      { host: "dns.test", route: "/api/site/unbind-wechat", body: { slug: "alice", token: dns.tokenOf("alice") } },
+      { host: "dns.test", route: "/api/site/status", body: { slug: "alice", token: dns.tokenOf("alice") } },
     ]);
     expect(await tunnel.userWechat!("alice")).toEqual({ bound: false, nickname: "" });
     tunnel.dispose();
@@ -517,5 +623,242 @@ describe("a 用户管理 user's address", () => {
     expect(readFileSync(path.join(dir, "user-addresses.json"), "utf8")).toContain("bob");
     expect(readFileSync(path.join(dir, "remote.json"), "utf8")).not.toContain("bob");
     tunnel.dispose();
+  });
+});
+
+describe("负载 / 直连", () => {
+  it("shows a 负载 application under the 负载域名 until approved, then under its forwarding server's own", async () => {
+    const one = fakeOneMgr();
+    const { dir, tunnel, configs } = setup(undefined, one.central, undefined, one.post, "lb.example.com");
+    tunnel.update({ enabled: true, accessPassword: "secret1" });
+    await tunnel.apply("dev1");
+    expect(tunnel.view().applications).toMatchObject([{ slug: "dev1", status: "pending", site: "lb.example.com" }]);
+    one.servers.xjp.approve("dev1");
+    await tunnel.refresh();
+    await tick();
+    expect(tunnel.view().applications).toMatchObject([{ slug: "dev1", status: "ready", site: "xjp.example.com:5443" }]);
+    expect(tunnel.view()).toMatchObject({ domain: "xjp.example.com:5443", server: "47.84.0.1", status: { url: "https://dev1.xjp.example.com:5443" } });
+    // frpc still registers its name on the forwarding server's own frps.
+    expect(configs.at(-1)).toContain('serverAddr = "47.84.0.1"');
+    // /api/site/status answers with the forwarding server's own url.
+    await tunnel.refresh();
+    expect(tunnel.view().status.url).toBe("https://dev1.xjp.example.com:5443");
+    expect(tunnel.origin()).toBe("https://dev1.xjp.example.com:5443");
+    tunnel.dispose();
+
+    // A token that stopped working is no approved binding any more: back to the 负载域名.
+    const file = path.join(dir, "remote.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), tokenDead: "连接口令已经失效", sealedToken: "" }));
+    const again = setup(dir, one.central, undefined, one.post, "lb.example.com");
+    expect(again.tunnel.view()).toMatchObject({ domain: "lb.example.com", status: { url: "https://dev1.lb.example.com" } });
+    again.tunnel.dispose();
+  });
+
+  it("starts on the configured 负载域名 and applies through the balancer", async () => {
+    const one = fakeOneMgr();
+    const { tunnel } = setup(undefined, one.central, undefined, one.post, "lb.example.com");
+    expect(tunnel.view()).toMatchObject({ customDomain: "lb.example.com", lbDomain: "lb.example.com", defaultLbDomain: "lb.example.com" });
+    expect(tunnel.view().entryMode).toBeUndefined();
+    tunnel.update({ enabled: true, accessPassword: "secret1" });
+    await tunnel.apply("dev1");
+    expect(one.calls.map((call) => `${call.host}${call.route}`)).toEqual(["lb.example.com/api/site/assign", "api.xjp.example.com:5443/api/site/apply"]);
+    tunnel.dispose();
+  });
+
+  it("直连 goes straight to api.<domain> without asking the balancer, and switching back keeps the 直连 domain", async () => {
+    const one = fakeOneMgr(443);
+    const { tunnel } = setup(undefined, one.central, undefined, one.post, "lb.example.com");
+    tunnel.update({ enabled: true, accessPassword: "secret1" });
+    expect(() => tunnel.update({ entryMode: "direct" })).toThrow(expect.objectContaining({ code: "bad_domain" }));
+    expect(() => tunnel.update({ entryMode: "direct", customDomain: "xjp.example.com:5443" })).toThrow(expect.objectContaining({ code: "bad_domain" }));
+    expect(tunnel.update({ entryMode: "direct", customDomain: "https://XJP.example.com/" })).toMatchObject({ entryMode: "direct", customDomain: "xjp.example.com", directDomain: "xjp.example.com" });
+    await tunnel.apply("dev1");
+    expect(one.calls.map((call) => `${call.host}${call.route}`)).toEqual(["api.xjp.example.com/api/site/apply"]);
+    one.calls.length = 0;
+    await tunnel.bind("dev1", "tok-x").catch(() => undefined);
+    expect(one.calls.some((call) => call.host === "lb.example.com")).toBe(false);
+
+    const back = tunnel.update({ entryMode: "lb" });
+    expect(back).toMatchObject({ customDomain: "lb.example.com", directDomain: "xjp.example.com" });
+    expect(back.entryMode).toBeUndefined();
+    expect(tunnel.update({ entryMode: "direct" })).toMatchObject({ entryMode: "direct", customDomain: "xjp.example.com" });
+    // A 负载域名 of the page's own, and empty again for the config's
+    expect(tunnel.update({ entryMode: "lb", customDomain: "other.example.com" })).toMatchObject({ customDomain: "other.example.com", lbDomain: "other.example.com" });
+    expect(tunnel.update({ entryMode: "lb", customDomain: "" })).toMatchObject({ customDomain: "lb.example.com", lbDomain: "lb.example.com" });
+    tunnel.dispose();
+  });
+
+  it("reads a save from before: the shared service gives way to the 负载域名, a 指定域名 stays as the 负载 entry", () => {
+    const one = fakeOneMgr();
+    const plain = mkdtempSync(path.join(tmpdir(), "aimiss-apply-"));
+    writeFileSync(path.join(plain, "remote.json"), JSON.stringify({ enabled: false, subdomain: "dev1", sealedToken: "sealed:t", boundDomain: "mm.example.com" }));
+    const first = setup(plain, one.central, undefined, one.post, "lb.example.com");
+    expect(first.tunnel.view()).toMatchObject({ customDomain: "lb.example.com", binding: { bound: false, rebind: true } });
+    first.tunnel.dispose();
+
+    const entry = mkdtempSync(path.join(tmpdir(), "aimiss-apply-"));
+    writeFileSync(path.join(entry, "remote.json"), JSON.stringify({ enabled: false, subdomain: "", sealedToken: "", customDomain: "xjp.example.com" }));
+    const second = setup(entry, one.central, undefined, one.post, "lb.example.com");
+    expect(second.tunnel.view()).toMatchObject({ customDomain: "xjp.example.com", lbDomain: "xjp.example.com", defaultLbDomain: "lb.example.com" });
+    second.tunnel.dispose();
+  });
+});
+
+describe("a 指定域名 (OneMgr)", () => {
+  it("takes the entry as a forwarding server when it cannot assign: applies at api.<entry>, binds, and shows the url it gave", async () => {
+    const one = fakeOneMgr(443);
+    const { tunnel, runs, configs } = setup(undefined, one.central, undefined, one.post);
+    tunnel.update({ enabled: true, accessPassword: "secret1", customDomain: "https://XJP.example.com/" });
+    expect(tunnel.view().customDomain).toBe("xjp.example.com");
+    const applied = await tunnel.apply("dev1");
+    expect(applied.applications).toEqual([expect.objectContaining({ slug: "dev1", status: "pending", domain: "xjp.example.com" })]);
+    expect(applied.status).toMatchObject({ state: "unbound", message: "申请还在审核，通过后会自动绑定并连上。" });
+    expect(one.calls.map((call) => `${call.host}${call.route}`)).toEqual([
+      "xjp.example.com/api/site/assign",
+      "api.xjp.example.com/api/site/apply",
+    ]);
+    expect(runs).toHaveLength(0);
+
+    one.servers.xjp.approve("dev1");
+    const ready = await tunnel.refresh();
+    expect(ready.binding).toMatchObject({ bound: true, slug: "dev1" });
+    expect(runs).toHaveLength(1);
+    // Always a subdomain: OneMgr's frps 鉴权 refuses customDomains. Its frps, over TCP.
+    expect(configs[0]).toContain('subdomain = "dev1"');
+    expect(configs[0]).not.toContain("customDomains");
+    expect(configs[0]).toContain('serverAddr = "47.84.0.1"');
+    expect(configs[0]).not.toContain("transport.protocol");
+    expect(ready.status.url).toBe("https://dev1.xjp.example.com");
+    expect(ready.domain).toBe("xjp.example.com");
+    expect(one.central.calls).toHaveLength(0);
+
+    // Binding by hand: the entry has no locate either, so it is asked itself.
+    await tunnel.unbind();
+    await expect(tunnel.bind("dev1", "wrong")).rejects.toMatchObject({ code: "bind_refused" });
+    expect(one.calls.at(-1)).toMatchObject({ host: "api.xjp.example.com", route: "/api/site/bind" });
+    tunnel.dispose();
+  });
+
+  it("asks the balancer where to apply, follows a move at review, and another PC finds the address with locate", async () => {
+    const one = fakeOneMgr();
+    const { tunnel, configs } = setup(undefined, one.central, undefined, one.post);
+    tunnel.update({ enabled: true, accessPassword: "secret1", customDomain: "lb.example.com" });
+    one.pickNext("wm");
+    await tunnel.apply("dev1");
+    expect(one.calls.map((call) => `${call.host}${call.route}`)).toEqual([
+      "lb.example.com/api/site/assign",
+      "api.wm.example.com:5443/api/site/apply",
+    ]);
+    // Nothing of the forwarding server leaks into the page's record.
+    expect(JSON.stringify(tunnel.view().applications)).not.toContain("api.wm");
+
+    // The review moves it to xjp and approves it there: refresh follows, keeps asking xjp, and binds there.
+    one.move("dev1", "wm", "xjp");
+    const ready = await tunnel.refresh();
+    expect(ready.binding).toMatchObject({ bound: true, slug: "dev1" });
+    expect(ready.status.url).toBe("https://dev1.xjp.example.com:5443");
+    expect(configs.at(-1)).toContain('serverAddr = "47.84.0.1"');
+    expect(one.calls.slice(2).map((call) => `${call.host}${call.route}`)).toEqual([
+      "api.wm.example.com:5443/api/site/apply-status",
+      "api.xjp.example.com:5443/api/site/apply-status",
+      "api.xjp.example.com:5443/api/site/bind",
+      // The binding is checked where it lives.
+      "api.xjp.example.com:5443/api/site/status",
+    ]);
+    await tunnel.refresh();
+    expect(one.calls.at(-1)).toMatchObject({ host: "api.xjp.example.com:5443", route: "/api/site/status" });
+    tunnel.dispose();
+
+    // Another PC, with the subdomain and token only: locate on the balancer says xjp.
+    const other = setup(undefined, one.central, undefined, one.post);
+    other.tunnel.update({ enabled: true, accessPassword: "secret1", customDomain: "lb.example.com" });
+    const before = one.calls.length;
+    const bound = await other.tunnel.bind("dev1", one.servers.xjp.tokenOf("dev1"));
+    expect(bound).toMatchObject({ binding: { bound: true, slug: "dev1" }, status: { url: "https://dev1.xjp.example.com:5443" } });
+    expect(one.calls.slice(before).map((call) => `${call.host}${call.route}`)).toEqual([
+      "lb.example.com/api/site/locate",
+      "api.xjp.example.com:5443/api/site/bind",
+    ]);
+    // A subdomain nobody holds is refused without asking any forwarding server.
+    await other.tunnel.unbind();
+    await expect(other.tunnel.bind("nobody", "x")).rejects.toMatchObject({ code: "bind_refused", message: "没有这个标识的申请。" });
+    other.tunnel.dispose();
+  });
+
+  it("names the entry when neither it nor api.<entry> can be reached", async () => {
+    const { tunnel } = setup(undefined, undefined, undefined, async () => {
+      throw new Error("ECONNRESET");
+    });
+    tunnel.update({ enabled: true, accessPassword: "secret1", customDomain: "one.example.com" });
+    await expect(tunnel.apply("dev1")).rejects.toMatchObject({
+      code: "api_unreachable",
+      message: "连不上 https://one.example.com，也连不上 https://api.one.example.com。",
+    });
+    tunnel.dispose();
+  });
+
+  it("refuses an entry that is not a host", () => {
+    const { tunnel } = setup();
+    expect(() => tunnel.update({ customDomain: "not a domain" })).toThrow(expect.objectContaining({ code: "bad_domain" }));
+    // No port: the entry is a name the server's Nginx routes on 443.
+    for (const bad of ["one.example.com:5445", "one.example.com:443", "https://one.example.com:5445/"]) {
+      expect(() => tunnel.update({ customDomain: bad })).toThrow(expect.objectContaining({ code: "bad_domain" }));
+    }
+    expect(tunnel.update({ customDomain: " https://One.Example.com/ " }).customDomain).toBe("one.example.com");
+    tunnel.dispose();
+  });
+
+  it("keeps each domain's applications and binding apart, and binds again when changed back", async () => {
+    const one = fakeOneMgr();
+    const dns = one.central;
+    const { dir, tunnel, runs, configs } = setup(undefined, dns, undefined, one.post);
+    tunnel.update({ enabled: true, accessPassword: "secret1" });
+    await tunnel.apply("office");
+    dns.approve("office");
+    expect((await tunnel.refresh()).binding).toMatchObject({ bound: true, slug: "office" });
+    expect(runs).toHaveLength(1);
+
+    // Another domain: the default binding does not hold there, and its applications are not listed.
+    const own = tunnel.update({ customDomain: "lb.example.com" });
+    expect(own).toMatchObject({ applications: [], status: { state: "unbound" }, binding: { bound: false, slug: "office", rebind: true } });
+    expect(runs).toHaveLength(1);
+    await tunnel.apply("dev1");
+    one.servers.xjp.approve("dev1");
+    expect((await tunnel.refresh()).applications).toEqual([expect.objectContaining({ slug: "dev1", current: true })]);
+    expect(runs).toHaveLength(2);
+    expect(configs.at(-1)).toContain('subdomain = "dev1"');
+
+    // Back to the default: the binding made under it returns and connects, checked with the shared DNSMgr.
+    const back = tunnel.update({ customDomain: "" });
+    expect(back.binding).toMatchObject({ bound: true, slug: "office" });
+    expect(back.status.url).toBe("https://office.mm.example.com");
+    expect(back.applications).toEqual([expect.objectContaining({ slug: "office", current: true })]);
+    expect(runs).toHaveLength(3);
+    expect(configs.at(-1)).toContain('subdomain = "office"');
+    await tick();
+    expect(one.calls.at(-1)).toMatchObject({ host: "dns.test", route: "/api/site/status", body: { slug: "office" } });
+
+    // And to the entry again: the dev1 binding made there comes back, with its forwarding server and address.
+    const again = tunnel.update({ customDomain: "lb.example.com" });
+    expect(again).toMatchObject({ binding: { bound: true, slug: "dev1" }, status: { url: "https://dev1.xjp.example.com:5443" } });
+    await tick();
+    expect(one.calls.at(-1)).toMatchObject({ host: "api.xjp.example.com:5443", route: "/api/site/status" });
+    tunnel.dispose();
+
+    // A save from before bindings were put aside per domain has only the dev1 one. Back on the default, the approved
+    // application in 申请记录 still holds the token and binds again by itself.
+    const saved = JSON.parse(readFileSync(path.join(dir, "remote.json"), "utf8"));
+    delete saved.domainBindings;
+    delete saved.boundDomain;
+    writeFileSync(path.join(dir, "remote.json"), JSON.stringify(saved));
+    const older = setup(dir, dns, undefined, one.post);
+    expect(older.tunnel.view().binding).toMatchObject({ bound: true, slug: "dev1" });
+    const restored = older.tunnel.update({ customDomain: "" });
+    expect(restored).toMatchObject({ status: { state: "unbound" }, binding: { bound: false, rebind: true } });
+    await tick();
+    await older.tunnel.refresh();
+    expect(older.tunnel.view()).toMatchObject({ binding: { bound: true, slug: "office" }, status: { state: "starting" } });
+    expect(older.configs.at(-1)).toContain('metadatas.token = "tok-1"');
+    older.tunnel.dispose();
   });
 });

@@ -173,7 +173,7 @@ describe("preview through the tunnel", () => {
     expect(remotePreviewSubdomain("a".repeat(42), "f0123456789ab")).toBeNull();
   });
   it("publishes the preview listener on <subdomain>-preview", () => {
-    const config = { enabled: true, subdomain: "home", server: "seekmeans.cn", serverPort: 5000, domain: "mm.seekmeans.cn" };
+    const config = { enabled: true, subdomain: "home", server: "seekmeans.cn", serverPort: 5000, domain: "mm.example.com" };
     const text = frpcConfig(config, 4789, "t", 4790);
     expect(text).toContain('subdomain = "home-preview"');
     expect(text).toContain("localPort = 4790");

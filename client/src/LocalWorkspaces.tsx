@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { LocalProject, LocalSettings, LocalView, SyncDevice } from "../../src/shared/local";
-import { usesCopy } from "../../src/shared/local";
+import type { FileTransfer, LocalProject, LocalSettings, LocalView, SyncDevice } from "../../src/shared/local";
+import { alwaysExcluded, excluded, MAX_FILE_BYTES, usesCopy } from "../../src/shared/local";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { AgentSyncProgress, LocalAgentPanel, TransferProgress } from "./LocalAgentPanel";
+import { AgentSyncProgress, LocalAgentPanel } from "./LocalAgentPanel";
 import { Select } from "./Select";
 import { ClockIcon, ComputerIcon, FolderIcon } from "./icons";
-import { useLocalState } from "./LocalSyncHost";
+import { differing, useLocalState, type LocalProgress } from "./LocalSyncHost";
 import { browserSupported, computerName, forgetBinding, getBinding, pickFolder, projectLock, renameComputer, setBinding } from "./localBindings";
 import { localApi, type Resolution } from "./localSync";
 import { tr, uiLocale } from "./i18n";
@@ -19,14 +19,14 @@ function changed() {
 
 export function localProblemText(code?: string) {
   switch (code) {
-    case "local_mode_changed": return tr("新项目工作模式已变更，请核对后重试。", "The project mode changed. Check it and try again.");
+    case "local_mode_changed": return tr("工作模式已变更，请核对后重试。", "The project mode changed. Check it and try again.");
     case "sync_busy": return tr("同步请求正在处理，请稍后再试。", "A sync is in progress. Try again shortly.");
     case "sync_offline": return tr("同步电脑离线，请在该电脑上打开 MirrorMixCloud。", "Open MirrorMixCloud on the offline computer.");
     case "sync_device": return tr("同步电脑已变更，请检查项目设置。", "The sync computer changed. Check project settings.");
     case "sync_permission": return tr("请在同步电脑上重新授权文件夹。", "Allow folder access again on the sync computer.");
     case "local_case_conflict": return tr("文件名仅大小写不同，请先统一大小写。", "Resolve filenames that differ only in case.");
     case "local_conflict": return tr("文件在同步时发生变化，请重试。", "A file changed during sync. Try again.");
-    case "local_too_large": return tr("超出同步上限，请排除大文件或目录。", "Sync limit exceeded. Exclude large files or folders.");
+    case "local_too_large": return tr("单个文件超过 8 MiB，无法传输。可以排除它所在的文件夹。", "A single file is over 8 MiB and cannot be transferred. You can exclude its folder.");
     case "local_bad_path": return tr("请排除链接或 Windows 不支持的路径。", "Exclude links or paths unsupported by Windows.");
     case "local_disabled": return tr("本地工作区未启用，请先打开开关。", "Local workspaces are disabled. Turn them on first.");
     case "local_project_missing": return tr("该项目已被移除或到期清理。", "This project was removed or expired.");
@@ -55,6 +55,163 @@ export function computerStatus(device: SyncDevice) {
       : tr("在线，等待同步", "Online, ready to sync");
     default: return localProblemText("sync_offline");
   }
+}
+
+/** A size as people read it: `0 B`, `812 KB`, `56.7 MB`, `3.2 GB`. */
+export function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes) || 0)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value >= 100 ? Math.round(value) : value.toFixed(1).replace(/\.0$/, "")} ${units[unit]}`;
+}
+
+const countOf = (files: number) => tr(`${files.toLocaleString(uiLocale())} 个文件`, `${files.toLocaleString(uiLocale())} files`);
+
+/**
+ * The sync bar of one project, always there: moving while a pass runs (how many files of how many, and how much
+ * has been moved), full once both sides agree, empty before the first sync. Beside it, what is in sync in all.
+ */
+export function SyncBar({ label, syncing, synced, transfer, files, size, detail }: {
+  /** What to say while idle. Left out where the card says it elsewhere (beside the folders): then the line holds
+      only what is in sync in all, and is not drawn when that is not known either. */
+  label?: string;
+  syncing: boolean;
+  /** Both sides agreed at the end of the last pass. */
+  synced: boolean;
+  transfer?: FileTransfer;
+  files?: number;
+  size?: number;
+  detail?: string;
+}) {
+  const done = transfer ? transfer.uploaded + transfer.downloaded : 0;
+  const percent = transfer?.total ? Math.floor(done * 100 / transfer.total) : 0;
+  // A pass with nothing counted yet is still reading the folders: a moving bar, no number.
+  const scanning = syncing && !transfer?.total;
+  const moved = transfer?.bytes ? tr(` · 已传 ${formatSize(transfer.bytes)}`, ` · ${formatSize(transfer.bytes)} moved`) : "";
+  return <div className={syncing ? "local-transfer local-syncbar is-syncing" : "local-transfer local-syncbar"} role="status">
+    {(syncing || label || files !== undefined) && <div className="local-row">
+      <span>{scanning ? tr("正在扫描文件…", "Scanning files…")
+        : syncing ? transfer?.phase === "download" ? tr("正在下载到电脑", "Downloading to PC") : tr("正在上传到 MMC", "Uploading to MMC")
+        : label ?? tr("已同步的内容", "In sync")}</span>
+      <strong>{syncing && transfer?.total
+        ? `${done}/${transfer.total} · ${percent}%${moved}`
+        : files !== undefined ? `${countOf(files)} · ${formatSize(size ?? 0)}` : ""}</strong>
+    </div>}
+    <progress aria-label={tr("文件同步进度", "File sync progress")} max={100}
+      value={scanning ? undefined : syncing ? percent : synced ? 100 : 0} />
+    {detail && <p>{detail}</p>}
+  </div>;
+}
+
+/** Whether two folder paths are the same folder, or the first holds the second. Case does not tell folders apart. */
+const holds = (outer: string, inner: string) => {
+  const a = outer.toLowerCase();
+  const b = inner.toLowerCase();
+  return a === b || b.startsWith(a + "/");
+};
+
+/**
+ * One folder of a project in the list: its name, what it holds where that is known, and its switch. It opens to
+ * the folders inside it, each with a switch of its own, read from the computer when opened; on a device that does
+ * not hold the folder only the ones left out are known, which is enough to put them back.
+ */
+function SyncFolder({ project, status, rules, disabled, path, onChange }: {
+  project: LocalProject;
+  status?: LocalProgress;
+  rules: string[];
+  disabled: boolean;
+  /** From the project's root, with forward slashes. */
+  path: string;
+  onChange: (exclude: string[]) => void;
+}) {
+  const out = project.exclude ?? [];
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const [open, setOpen] = useState(false);
+  const [found, setFound] = useState<string[]>();
+  // What is left out below this folder is known on every device, and reason enough to let it open.
+  const below = [...new Set(out.filter((folder) => holds(path, folder) && folder.length > path.length)
+    .map((folder) => folder.slice(path.length + 1).split("/")[0]))];
+  const fixed = alwaysExcluded(name) ? tr("默认排除", "Always excluded")
+    : excluded(path, rules) ? tr("已被排除规则排除", "Excluded by a rule") : "";
+  const own = out.some((folder) => folder.toLowerCase() === path.toLowerCase());
+  // Left out with a folder above it: shown as not synced, and only that folder's switch brings it back.
+  const inherited = !own && out.some((folder) => holds(folder, path));
+  const off = own || inherited;
+  const held = path.includes("/") ? undefined : status?.scan?.folders[path];
+  const canOpen = !fixed && (!!status?.browse || below.length > 0);
+  const children = [...new Map([...(found ?? []), ...below].map((child) => [child.toLowerCase(), child])).values()]
+    .sort((a, b) => a.localeCompare(b));
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && status?.browse) void status.browse(path).then(setFound, () => setFound([]));
+  };
+  return <li className={path.includes("/") ? "is-nested" : undefined}>
+    <div className="local-folder-row">
+      {canOpen
+        ? <button type="button" className="local-folder-name local-folder-toggle" aria-expanded={open} onClick={toggle}>
+          <span className="local-folder-caret" aria-hidden="true" /><FolderIcon />{name}
+        </button>
+        : <span className="local-folder-name"><span className="local-folder-caret is-none" aria-hidden="true" /><FolderIcon />{name}</span>}
+      <span className="local-folder-note">{fixed || (off ? tr("不同步", "Not synced")
+        : held ? `${countOf(held.files)} · ${formatSize(held.bytes)}` : !path.includes("/") && status?.scan ? tr("空", "Empty") : "")}</span>
+      {!fixed && <button type="button" className="switch" role="switch" aria-checked={!off} disabled={disabled || inherited}
+        aria-label={project.name + " · " + path + " · " + tr("同步", "Sync")}
+        // Leaving a folder out covers everything inside it, so what was left out below it need not be kept.
+        onClick={() => onChange(off ? out.filter((folder) => folder.toLowerCase() !== path.toLowerCase())
+          : [...out.filter((folder) => !holds(path, folder)), path])}>
+        <span />
+      </button>}
+    </div>
+    {open && (children.length > 0
+      ? <ul>{children.map((child) => <SyncFolder key={child} project={project} status={status} rules={rules}
+          disabled={disabled} path={path + "/" + child} onChange={onChange} />)}</ul>
+      : <p className="local-folder-empty">{found || !status?.browse ? tr("没有子文件夹", "No folders inside") : tr("读取中…", "Reading…")}</p>)}
+  </li>;
+}
+
+/**
+ * The folders of a project, each with a switch to leave it out of sync, and each opening to the folders inside it.
+ * On the computer that holds the folder they are read from it, with what each top-level one holds; elsewhere only
+ * the ones left out are known, to put back.
+ */
+export function SyncFolders({ project, status, rules, disabled, aside, onChange }: {
+  /** The project's state in words ("已同步…", "3 个文件待同步"), shown on the same line, to the right. */
+  aside?: string;
+  project: LocalProject;
+  status?: LocalProgress;
+  rules: string[];
+  disabled: boolean;
+  onChange: (exclude: string[]) => void;
+}) {
+  const out = project.exclude ?? [];
+  const names = [...new Map([...(status?.folders ?? []), ...out.map((folder) => folder.split("/")[0])]
+    .map((name) => [name.toLowerCase(), name])).values()].sort((a, b) => a.localeCompare(b));
+  // No folder known yet (nothing linked in this browser, or an empty project): the state alone, on its line.
+  if (!names.length) return aside ? <p className="local-folders-aside is-alone" role="status">{aside}</p> : null;
+  const title = tr("同步文件夹", "Synced folders");
+  const root = status?.scan?.folders[""];
+  return <details className="local-folders">
+    <summary>
+      <span className="local-folders-title">{title}{out.length > 0 && <span>{tr(` · 已排除 ${out.length} 个`, ` · ${out.length} excluded`)}</span>}</span>
+      {aside && <span className="local-folders-aside" role="status">{aside}</span>}
+    </summary>
+    <ul>
+      {names.map((name) => <SyncFolder key={name} project={project} status={status} rules={rules}
+        disabled={disabled} path={name} onChange={onChange} />)}
+      {root && <li>
+        <div className="local-folder-row">
+          <span className="local-folder-name">{tr("（根目录下的文件）", "(files in the root)")}</span>
+          <span className="local-folder-note">{countOf(root.files)} · {formatSize(root.bytes)}</span>
+        </div>
+      </li>}
+    </ul>
+  </details>;
 }
 
 export function localModeLabel(mode: LocalSettings["mode"]) {
@@ -94,7 +251,7 @@ type Confirmation = { project: LocalProject; action: "remove" } |
   { project: LocalProject; action: "link" } |
   { project: LocalProject; action: "resolve"; choice: Resolution };
 
-function Panel({
+export function Panel({
   view,
   projectId,
   onStartSession,
@@ -114,6 +271,8 @@ function Panel({
   const [exclude, setExclude] = useState<string>();
   const [hours, setHours] = useState<string>();
   const [agentProjectId, setAgentProjectId] = useState(projectId ?? "");
+  // Opened for one project (from its session): straight to the list it is in.
+  const [tab, setTab] = useState<"basic" | "projects">(projectId ? "projects" : "basic");
   const agentPanelRef = useRef<HTMLElement | null>(null);
   const focusedRef = useRef<HTMLDivElement | null>(null);
   const supported = browserSupported();
@@ -127,6 +286,7 @@ function Panel({
     if (projectId) {
       setFilter("");
       setAgentProjectId(projectId);
+      setTab("projects");
       focusedRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
     }
   }, [projectId]);
@@ -151,16 +311,36 @@ function Panel({
     if (patch.exclude) setExclude(undefined);
     if (patch.hours) setHours(undefined);
   });
-  const toggle = (label: string, key: "auto" | "enabled") => (
+  const toggle = (label: string, key: "enabled") => (
     <button type="button" className="switch" role="switch" aria-label={label} aria-checked={settings[key]}
       onClick={() => save({ [key]: !settings[key] })}><span /></button>
   );
   const enable = tr("启用本地工作区", "Enable local workspaces");
-  const auto = tr("自动双向同步", "Automatic two-way sync");
-  const storage = tr("新项目工作模式", "Mode for new projects");
+  // The basics are edited in place and saved together, by the one button beside the tabs.
+  const dirty = deviceName !== undefined || hours !== undefined || exclude !== undefined;
+  const valid = (deviceName === undefined || Boolean(deviceName.trim())) &&
+    (hours === undefined || (Number.isInteger(Number(hours)) && Number(hours) >= 1 && Number(hours) <= 720));
+  const saveAll = () => void perform(async () => {
+    if (deviceName !== undefined) {
+      renameComputer(owner, deviceName);
+      setDeviceName(undefined);
+    }
+    const patch: Partial<LocalSettings> = {
+      ...(hours !== undefined ? { hours: Number(hours) } : {}),
+      ...(exclude !== undefined ? { exclude: exclude.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean) } : {}),
+    };
+    if (Object.keys(patch).length) {
+      await localApi(owner, "", "PUT", patch);
+      setExclude(undefined);
+      setHours(undefined);
+    }
+  });
+  const storage = tr("工作模式", "Working mode");
   const remote = settings.mode === "remote";
   const focusAgent = (id: string) => {
     setAgentProjectId(id);
+    // The client lives with the basic settings.
+    setTab("basic");
     window.setTimeout(() => agentPanelRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }), 30);
   };
   const runConfirm = () => {
@@ -184,26 +364,44 @@ function Panel({
       {offline && <p className="banner is-warning" role="status">{localProblemText("offline")}</p>}
       {error && <p className="banner is-warning" role="alert">{error}</p>}
       <fieldset disabled={busy || offline}>
-        <div className="local-row">
-          <h3>{enable}</h3>
+        <header className="local-head">
+          <div className="local-head-title">
+            <h3>{tr("本地工作区", "Local workspaces")}</h3>
+            <span className={settings.enabled ? "local-state is-on" : "local-state"}>{settings.enabled ? tr("已启用", "On") : tr("未启用", "Off")}</span>
+          </div>
           {toggle(enable, "enabled")}
-        </div>
+        </header>
+        {!settings.enabled && <p className="local-off">{tr("启用后，可以把自己电脑上的项目文件夹交给这里的 AI 处理。", "Turn this on to let the AI here work on project folders from your own computer.")}</p>}
         {settings.enabled && <>
-          {supported && !remote && <form className="local-group local-name" onSubmit={(event) => {
+          <div className="local-toolbar">
+            <div className="local-tabs" role="tablist" aria-label={tr("本地工作区", "Local workspaces")}>
+              {([["basic", tr("基本配置", "Basics")], ["projects", tr("关联项目", "Linked projects")]] as const).map(([key, text]) =>
+                <button type="button" key={key} role="tab" aria-selected={tab === key}
+                  className={tab === key ? "local-tab is-active" : "local-tab"} onClick={() => setTab(key)}>
+                  {text}{key === "projects" && projects.length > 0 && <span className="local-tab-count">{projects.length}</span>}
+                </button>)}
+            </div>
+            <div className="local-tab-actions">
+              {tab === "basic" && <button type="button" className="quiet-button is-primary" disabled={!dirty || !valid} onClick={saveAll}>
+                {tr("保存", "Save")}
+              </button>}
+              {tab === "projects" && computers.size > 1 && <Select ariaLabel={tr("按电脑筛选", "Filter by computer")} value={activeFilter} onChange={setFilter}
+                options={[{ value: "", label: tr("全部电脑", "All computers") },
+                  ...Array.from(computers, ([value, label]) => ({ value, label, icon: <ComputerIcon /> }))]} />}
+              {tab === "projects" && supported && !remote && <button type="button" className="quiet-button is-primary" disabled={!canAdd}
+                onClick={() => perform(async () => { await link(view); setFilter(""); })}>{tr("选择本地文件夹", "Choose local folder")}</button>}
+            </div>
+          </div>
+          {tab === "basic" && <form className="local-sheet local-fields" role="tabpanel" onSubmit={(event) => {
             event.preventDefault();
-            void perform(async () => {
-              renameComputer(owner, deviceName ?? "");
-              setDeviceName(undefined);
-            });
+            if (dirty && valid) saveAll();
           }}>
-            <label>{tr("本机名称", "This computer")}
-              <input value={deviceName ?? computerName(owner)} maxLength={48} required
+            {supported && !remote && <label className="local-field">
+              <span>{tr("本机名称", "This computer")}</span>
+              <input value={deviceName ?? computerName(owner)} maxLength={48}
                 onChange={(event) => setDeviceName(event.target.value)} />
-            </label>
-            <button className="quiet-button" disabled={!deviceName?.trim()}>{tr("保存", "Save")}</button>
-          </form>}
-          <div className="local-group">
-            <div className="local-picker">
+            </label>}
+            <div className="local-field">
               <span>{storage}</span>
               <Select ariaLabel={storage} value={settings.mode} disabled={busy || offline}
                 options={[
@@ -214,47 +412,29 @@ function Panel({
                 ]}
                 onChange={(mode) => save({ mode: mode as LocalSettings["mode"] })} />
             </div>
-            {showHours &&
-              <form className="local-row" onSubmit={(event) => {
-                event.preventDefault();
-                void save({ hours: Number(hours) });
-              }}>
-                <label>{tr("临时副本闲置时限（小时）", "Temporary copy idle limit in hours")}
-                  <input type="number" min="1" max="720" required value={hours ?? settings.hours}
-                    onChange={(event) => setHours(event.target.value)} />
-                </label>
-                <button className="quiet-button" disabled={hours === undefined}>{tr("保存", "Save")}</button>
-              </form>}
-            {(usesCopy(settings.mode) || projects.some((p) => usesCopy(p.mode))) && <div className="local-row">
-              <span>{auto}</span>{toggle(auto, "auto")}
-            </div>}
-            <form onSubmit={(event) => {
-              event.preventDefault();
-              void save({ exclude: (exclude ?? "").split(/[,，\n]/).map((s) => s.trim()).filter(Boolean) });
-            }}>
-              <label>{tr("排除规则", "Exclusions")}
-                <textarea rows={2} placeholder="*.log, tmp, data/private" value={exclude ?? settings.exclude.join(", ")}
-                  onChange={(event) => setExclude(event.target.value)} />
-              </label>
-              <button className="quiet-button" disabled={exclude === undefined}>{tr("保存规则", "Save rules")}</button>
-            </form>
-          </div>
-          <div className="local-group">
-            <div className="local-row">
-              <h3>{tr("关联项目", "Linked projects")}</h3>
-              {supported && !remote && <button type="button" className="quiet-button is-primary" disabled={!canAdd}
-                onClick={() => perform(async () => { await link(view); setFilter(""); })}>{tr("选择本地文件夹", "Choose local folder")}</button>}
-            </div>
-            {computers.size > 1 && <div className="local-picker">
-              <span>{tr("按电脑筛选", "Filter by computer")}</span>
-              <Select ariaLabel={tr("按电脑筛选", "Filter by computer")} value={activeFilter} onChange={setFilter}
-                options={[{ value: "", label: tr("全部电脑", "All computers") },
-                  ...Array.from(computers, ([value, label]) => ({ value, label, icon: <ComputerIcon /> }))]} />
-            </div>}
+            {showHours && <label className="local-field">
+              <span>{tr("临时副本闲置时限", "Temporary copy idle limit")}</span>
+              <span className="local-field-unit">
+                <input type="number" min="1" max="720" value={hours ?? settings.hours}
+                  onChange={(event) => setHours(event.target.value)} />
+                {tr("小时", "hours")}
+              </span>
+            </label>}
+            <label className="local-field is-top">
+              <span>{tr("排除规则", "Exclusions")}</span>
+              <textarea rows={2} placeholder="*.log, tmp, data/private" value={exclude ?? settings.exclude.join(", ")}
+                onChange={(event) => setExclude(event.target.value)} />
+            </label>
+            {/* Enter in a field saves, as the button beside the tabs does. */}
+            <button type="submit" hidden />
+          </form>}
+          {tab === "projects" && <>
+          <div className="local-list" role="tabpanel">
             {!remote && !supported && !computers.size && <p role="status">{tr("在电脑上用 Chrome 或 Edge 登录同一账号，选择本地文件夹后，即可在这里选择同步电脑。", "Sign in with the same account in Chrome or Edge on a computer and link a folder to select it here.")}</p>}
-            {!canAdd && <p role="status">{tr("有未保存的更改，请先保存后再添加或关联项目。", "Save your changes above before adding or linking a project.")}</p>}
-            {!remote && supported && projects.length === 0 && (
-              <p>{tr("还没有关联项目。选择本地文件夹或为 Windows 客户端新建项目即可开始。", "No linked projects yet. Choose a local folder or create one for Windows Agent.")}</p>
+            {!canAdd && <p role="status">{tr("「基本配置」里有未保存的更改，请先保存后再添加或关联项目。", "Save your changes under Basics before adding or linking a project.")}</p>}
+            {(remote || supported) && projects.length === 0 && (
+              <p>{remote ? tr("还没有关联项目。在下面新建远程计算项目即可开始。", "No linked projects yet. Create a remote compute project below to start.")
+                : tr("还没有关联项目。选择本地文件夹即可开始。", "No linked projects yet. Choose a local folder to start.")}</p>
             )}
             {projects.filter((p) => !activeFilter || p.devices?.some((d) => d.id === activeFilter)).map((project) => {
               const { id, name, mode } = project;
@@ -270,14 +450,18 @@ function Panel({
               const remote = source && !here;
               const phase = status?.phase;
               const conflictCount = status?.conflicts?.length ?? 0;
-              const needsInitialSync = !agent && mode !== "ondemand" && phase === "ready" && !status?.last;
+              // How many files the last check found out of step: by this page for its own folder, by the other
+              // computer for its. Zero means the two versions agree, and then the card offers nothing to do.
+              const differs = remote ? source.differs : differing(status?.diff);
+              const waiting = !agent && usesCopy(mode) && !!differs;
+              const totals = (files?: number, size?: number) => files === undefined ? "" : ` · ${countOf(files)} · ${formatSize(size ?? 0)}`;
               const dotTone = agent
                 ? device?.online ? (device.running ? "is-live" : "is-ok") : "is-warn"
                 : syncing ? "is-live"
                 : remote ? source.phase === "ready" ? "is-ok" : "is-warn"
                 : selectable && !source ? "is-muted"
-                : conflictCount > 0 || phase === "error" || phase === "permission" || needsInitialSync ? "is-warn"
-                : phase === "connected" || (phase === "ready" && status?.last) ? "is-ok"
+                : conflictCount > 0 || phase === "error" || phase === "permission" || waiting ? "is-warn"
+                : phase === "connected" || (phase === "ready" && differs === 0) ? "is-ok"
                 : "is-muted";
               const message = mode === "remote" && !agent
                 ? tr("等待配对 Windows 客户端", "Waiting for Windows Agent pairing")
@@ -292,40 +476,93 @@ function Panel({
                     : tr(`Windows 客户端离线 · ${device.folder}`, `Windows Agent offline · ${device.folder}`)
                   : tr("由 Windows 客户端管理", "Managed by Windows client")
                 : selectable && !source ? tr("已暂停同步", "Sync paused")
-                : source && (remote || source.phase === "pending") ? computerStatus(source)
+                : source && (remote || source.phase === "pending")
+                  ? source.phase === "ready" && differs !== undefined
+                    ? differs ? tr(`${differs} 个文件待同步`, `${differs} files to sync`)
+                      : tr("已同步", "In sync") + totals(source.files, source.size)
+                    : computerStatus(source)
                 : !supported || phase === "unbound" ? tr("此浏览器尚未关联", "Unlinked in this browser")
                 : phase === "permission" ? tr("需要读写权限", "Read and write access needed")
                 : phase === "other" ? tr("其他标签页正在处理", "In use in another tab")
                 : phase === "connected" ? tr("已连接，等待按需请求", "Connected for on-demand access")
                 : phase === "syncing" ? tr("同步中…", "Syncing…")
                 : phase === "error" ? localProblemText(status.error)
-                : status?.last ? tr(`上次同步 ${new Date(status.last).toLocaleTimeString(uiLocale())} · 上传 ${status.uploaded}，下载 ${status.downloaded}`,
-                  `Last sync ${new Date(status.last).toLocaleTimeString(uiLocale())} · ${status.uploaded} uploaded, ${status.downloaded} downloaded`)
-                : phase === "ready" ? (mode === "ondemand" ? tr("等待连接", "Ready to connect") : tr("尚未同步，点击「立即同步」上传本地文件", "Not synced yet. Click Sync now to upload files"))
+                : phase === "ready" && mode === "ondemand" ? tr("等待连接", "Ready to connect")
+                : differs ? tr(`${differs} 个文件待同步`, `${differs} files to sync`)
+                : differs === 0 ? tr("已同步", "In sync") + totals(status?.scan?.files, status?.scan?.bytes) +
+                  (status?.scan?.skipped ? tr(` · ${status.scan.skipped} 个超过 ${formatSize(MAX_FILE_BYTES)} 未同步`, ` · ${status.scan.skipped} over ${formatSize(MAX_FILE_BYTES)} not synced`) : "")
                 : tr("检查中…", "Checking…");
               const focused = projectId === id;
               return <div className={focused ? "local-project is-focused" : "local-project"} key={id} ref={focused ? focusedRef : undefined}>
-                <div className="local-row">
+                <div className="local-project-head">
                   <span className="local-status-inline">
                     <span className={`local-dot ${dotTone}`} aria-hidden="true" />
                     <strong>{name}</strong>
+                    <span className="local-mode-tag">{localModeLabel(mode)}</span>
                   </span>
-                  <span>{localModeLabel(mode)}</span>
-                </div>
-                {selectable && <div className="local-picker">
-                  <span>{syncLabel}</span>
-                  <Select ariaLabel={name + " · " + syncLabel} value={project.syncDevice ?? ""}
+                  {/* The select says what it is by its options and its accessible name; no caption beside it. */}
+                  {selectable && <Select ariaLabel={name + " · " + syncLabel} value={project.syncDevice ?? ""}
                     disabled={busy || offline || syncing}
                     options={[...project.devices!.map((d) => ({
                       value: d.id, icon: <ComputerIcon />,
                       label: d.name + (d.id === view.thisDevice ? tr("（本机）", " (this PC)") : ""),
                       hint: d.phase === "offline" ? tr("离线", "Offline") : tr("在线", "Online"),
                     })), { value: "", label: tr("暂停同步", "Pause sync") }]}
-                    onChange={(value) => perform(() => localApi(owner, "/projects/" + id + "/device", "POST", { device: value || null }))} />
-                </div>}
-                {selectable && syncing && source?.phase !== "pending"
-                  ? <TransferProgress state={{ phase: "scanning", total: 0, downloaded: 0, uploaded: 0, updated: 0, conflicts: 0, ...transfer }} />
-                  : <p role="status">{device?.computer && device.computer + " · "}{message}</p>}
+                    onChange={(value) => perform(() => localApi(owner, "/projects/" + id + "/device", "POST", { device: value || null }))} />}
+                  {/* What can be done with the project follows the computer it syncs with, on the card's first line. */}
+                  <div className="local-actions">
+                    {supported && !agent && mode !== "remote" && phase === "unbound" &&
+                      <button type="button" className="quiet-button" disabled={!canAdd} onClick={() => setConfirm({ action: "link", project })}>
+                        {tr("关联已有文件夹", "Link existing folder")}
+                      </button>}
+                    {!agent && status?.handle && <button type="button" className="quiet-button is-primary" onClick={() => perform(async () => {
+                      if (await status.handle!.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error();
+                      status.run?.(undefined, true);
+                    })}>{tr("重新授权并连接", "Authorize and connect")}</button>}
+                    {/* 同步 is offered only where there is something to sync, or a failed pass to try again. */}
+                    {remote && (waiting || source.phase === "error") && <button type="button" className="quiet-button is-primary"
+                      disabled={syncing || !["ready", "error"].includes(source.phase ?? "")}
+                      onClick={() => perform(() => localApi(owner, "/projects/" + id + "/sync", "POST", { device: source.id }))}>
+                      {tr("同步", "Sync")}
+                    </button>}
+                    {!agent && localControl && !syncing && (phase === "error" || (phase === "ready" && (mode === "ondemand" || waiting))) &&
+                      <button type="button" className={waiting ? "quiet-button is-primary" : "quiet-button"} onClick={() => status.run?.()}>
+                        {mode === "ondemand" ? tr("重连", "Reconnect") : tr("同步", "Sync")}
+                      </button>}
+                    {/* A copy synced by a browser needs no client. One that has a client, or cannot work without one
+                        (远程计算), keeps the way to it. */}
+                    {(agent || mode === "remote") && (
+                      <button type="button" className="quiet-button" onClick={() => focusAgent(id)}>
+                        {agent ? tr("管理客户端", "Manage Agent") : tr("配对客户端", "Pair Agent")}
+                      </button>
+                    )}
+                    <button type="button" className="quiet-button" disabled={syncing}
+                      onClick={() => setConfirm({ action: "remove", project })}>{tr("移除项目", "Remove project")}</button>
+                  </div>
+                </div>
+                {/* The bar is there while a pass runs and while the two sides differ; in step, the card is its head
+                    and its folders alone. */}
+                {!agent && usesCopy(mode)
+                  ? (syncing || waiting) && <SyncBar syncing={!!selectable && syncing && source?.phase !== "pending"}
+                      synced={false}
+                      label={status?.diff && !remote
+                        ? [status.diff.upload && tr(`待上传 ${status.diff.upload}`, `${status.diff.upload} to upload`),
+                           status.diff.download && tr(`待下载 ${status.diff.download}`, `${status.diff.download} to download`),
+                           status.diff.conflicts && tr(`冲突 ${status.diff.conflicts}`, `${status.diff.conflicts} conflicts`)].filter(Boolean).join(" · ")
+                        : tr("待同步", "Waiting to sync")}
+                      transfer={transfer}
+                      files={here || !source ? status?.scan?.files : source.files}
+                      size={here || !source ? status?.scan?.bytes : source.size}
+                      detail={[
+                        here && status?.last && !syncing && (status.uploaded || status.downloaded)
+                          ? tr(`上次传输 ${formatSize(status.bytes ?? 0)}`, `${formatSize(status.bytes ?? 0)} moved last time`) : "",
+                        (here || !source) && status?.scan?.skipped
+                          ? tr(`${status.scan.skipped} 个文件超过 ${formatSize(MAX_FILE_BYTES)}，未同步`, `${status.scan.skipped} files over ${formatSize(MAX_FILE_BYTES)} were not synced`) : "",
+                      ].filter(Boolean).join(" · ")} />
+                  : (agent || mode === "remote") && <p role="status">{device?.computer && device.computer + " · "}{message}</p>}
+                {!agent && mode !== "remote" && <SyncFolders project={project} status={status} rules={settings.exclude} aside={message}
+                  disabled={busy || offline || syncing}
+                  onChange={(next) => perform(() => localApi(owner, "/projects/" + id + "/exclude", "POST", { exclude: next }))} />}
                 {mode === "remote" && <>
                   <div className="local-row">
                     <span>{tr("与 MMC 主机双向同步", "Two-way sync with MMC")}</span>
@@ -339,41 +576,6 @@ function Panel({
                 </>}
                 {(project.mirror || (agent && usesCopy(mode) && device?.canSync)) &&
                   <AgentSyncProgress device={device} mirror={project.mirror} />}
-                <div className="local-actions">
-                  {onStartSession && (mode !== "remote" || device?.online) && (
-                    <button type="button" className="quiet-button" onClick={() => onStartSession(project)}>
-                      {tr("新建会话", "New conversation")}
-                    </button>
-                  )}
-                  {supported && !agent && mode !== "remote" && phase === "unbound" &&
-                    <button type="button" className="quiet-button" disabled={!canAdd} onClick={() => setConfirm({ action: "link", project })}>
-                      {tr("关联已有文件夹", "Link existing folder")}
-                    </button>}
-                  {!agent && status?.handle && <button type="button" className="quiet-button is-primary" onClick={() => perform(async () => {
-                    if (await status.handle!.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error();
-                    status.run?.(undefined, true);
-                  })}>{tr("重新授权并连接", "Authorize and connect")}</button>}
-                  {remote && <button type="button" className="quiet-button is-primary"
-                    disabled={syncing || !["ready", "error"].includes(source.phase ?? "")}
-                    onClick={() => perform(() => localApi(owner, "/projects/" + id + "/sync", "POST", { device: source.id }))}>
-                    {tr("立即同步", "Sync now")}
-                  </button>}
-                  {!agent && localControl && !syncing && (phase === "ready" || phase === "error") &&
-                    <button type="button" className={needsInitialSync ? "quiet-button is-primary" : "quiet-button"} onClick={() => status.run?.()}>
-                      {mode === "ondemand" ? tr("重连", "Reconnect") : tr("立即同步", "Sync now")}
-                    </button>}
-                  {mode !== "ondemand" && (
-                    <button type="button" className="quiet-button" onClick={() => focusAgent(id)}>
-                      {agent ? tr("管理客户端", "Manage Agent") : tr("配对客户端", "Pair Agent")}
-                    </button>
-                  )}
-                  {!agent && status?.disconnect && !["unbound", "other"].includes(status.phase) &&
-                    <button type="button" className="quiet-button" disabled={syncing} onClick={() => setConfirm({ action: "disconnect", project })}>
-                      {tr("断开此浏览器", "Unlink browser")}
-                    </button>}
-                  <button type="button" className="quiet-button" disabled={syncing}
-                    onClick={() => setConfirm({ action: "remove", project })}>{tr("移除项目", "Remove project")}</button>
-                </div>
                 {!agent && localControl && status?.conflicts?.map((conflict) => <div className="local-conflict" key={conflict.path}>
                   <strong>{tr("冲突", "Conflict")} · {conflict.path}</strong>
                   <div className="local-actions">
@@ -388,7 +590,9 @@ function Panel({
               </div>;
             })}
           </div>
-          {settings.mode !== "ondemand" && <form className="local-group" onSubmit={(event) => {
+          {/* Only 远程计算 is made without a folder: its files stay on the paired PC. A copy starts from a folder chosen
+              here, and a client can be paired with it afterwards under "Windows 客户端" below. */}
+          {remote && <form className="local-group" onSubmit={(event) => {
             event.preventDefault();
             void perform(async () => {
               const created = await localApi<LocalProject>(owner, "/projects", "POST", { name: agentName.trim(), mode: settings.mode });
@@ -397,15 +601,18 @@ function Panel({
               focusAgent(created.id);
             });
           }}>
-            <label>{remote ? tr("新建远程计算项目", "New remote compute project") : tr("为 Windows 客户端新建项目", "New project for Windows client")}
+            <label>{tr("新建远程计算项目", "New remote compute project")}
               <input value={agentName} maxLength={255} placeholder={tr("项目名称", "Project name")}
                 onChange={(event) => setAgentName(event.target.value)} />
             </label>
             <button className="quiet-button" disabled={!agentName.trim() || !canAdd}>{tr("创建项目", "Create project")}</button>
           </form>}
+          </>}
         </>}
       </fieldset>
-      {settings.enabled && <LocalAgentPanel view={view} projectId={agentProjectId || projectId} panelRef={agentPanelRef} />}
+      {settings.enabled && tab === "basic" && <div className="local-sheet">
+        <LocalAgentPanel view={view} projectId={agentProjectId || projectId} panelRef={agentPanelRef} />
+      </div>}
       {confirm && <ConfirmDialog
         title={confirm.project.name} danger={confirm.action !== "link"}
         confirmLabel={confirm.action === "remove" ? tr("移除项目", "Remove project")

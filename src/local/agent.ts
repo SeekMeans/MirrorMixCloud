@@ -31,6 +31,8 @@ export interface AgentStatus {
   canSync?: boolean;
   sync?: SyncProgress;
   online: boolean;
+  /** The client can open an interactive terminal for the page (newer clients only). */
+  term?: boolean;
   folder: string;
   running: boolean;
   exitCode: number | null;
@@ -51,6 +53,11 @@ export class AgentBroker {
   private readonly statuses = new Map<string, AgentStatus>();
   private readonly server = new WebSocketServer({ noServer: true, maxPayload: 12 * 1024 * 1024 });
   private readonly requests = new Map<string, { socket: WebSocket; finish(result: unknown, error?: string): void }>();
+  /**
+   * The interactive terminal of each project's paired computer: the pages showing it, whether the client has one
+   * open, and the tail of what it printed, replayed to a page that attaches later or again after a dropped link.
+   */
+  private readonly terminals = new Map<string, { pages: Set<WebSocket>; open: boolean; tail: Buffer[]; size: number; cols: number; rows: number; shell: string }>();
 
   constructor(dataDir: string) {
     this.file = path.join(dataDir, "agents.json");
@@ -157,6 +164,70 @@ export class AgentBroker {
     this.send(key({ owner, id }), { type: "stop" });
   }
 
+  /**
+   * Joins a page to the terminal on the project's paired computer, opening it there on the first one. A page sends
+   * what is typed as text, and `{"type":"resize",…}` for its size; it gets the terminal's bytes back as binary.
+   * Closed with 4404 when no client able to do this is connected.
+   */
+  terminal(owner: string, id: string, page: WebSocket, options: { cols?: number; rows?: number; shell?: string } = {}) {
+    const scope = key({ owner, id });
+    const status = this.statuses.get(scope);
+    if (!status?.online || !status.term) return page.close(4404, "agent_offline");
+    let term = this.terminals.get(scope);
+    if (!term) this.terminals.set(scope, term = { pages: new Set(), open: false, tail: [], size: 0, cols: 120, rows: 30, shell: "cmd" });
+    const state = term;
+    const whole = (value: unknown, fallback: number) => Number.isInteger(value) && (value as number) > 0 && (value as number) <= 500 ? value as number : fallback;
+    const open = () => {
+      if (state.open) return;
+      state.open = true;
+      state.tail = [];
+      state.size = 0;
+      this.send(scope, { type: "term", op: "open", cols: state.cols, rows: state.rows, shell: state.shell });
+    };
+    state.pages.add(page);
+    page.on("close", () => state.pages.delete(page));
+    page.on("error", () => page.terminate());
+    page.on("message", (data, binary) => {
+      try {
+        const text = binary ? "" : data.toString();
+        if (!text || text.length > 65_536) return;
+        if (text.startsWith('{"type":"resize"')) {
+          const size = JSON.parse(text) as { cols?: unknown; rows?: unknown };
+          state.cols = whole(size.cols, state.cols);
+          state.rows = whole(size.rows, state.rows);
+          if (state.open) this.send(scope, { type: "term", op: "resize", cols: state.cols, rows: state.rows });
+          return;
+        }
+        // The shell has exited: the next key starts a fresh one.
+        if (!state.open) return open();
+        this.send(scope, { type: "term", op: "input", data: Buffer.from(text, "utf8").toString("base64") });
+      } catch {
+        page.close(4404, "agent_offline");
+      }
+    });
+    try {
+      if (!state.open) {
+        state.cols = whole(options.cols, state.cols);
+        state.rows = whole(options.rows, state.rows);
+        state.shell = options.shell === "powershell" ? "powershell" : "cmd";
+        open();
+      } else {
+        for (const chunk of state.tail) page.send(chunk, { binary: true });
+      }
+    } catch {
+      page.close(4404, "agent_offline");
+    }
+  }
+
+  /** Ends the terminal on the paired computer, with whatever is running in it. */
+  closeTerminal(owner: string, id: string) {
+    const scope = key({ owner, id });
+    const term = this.terminals.get(scope);
+    if (!term?.open) return;
+    term.open = false;
+    try { this.send(scope, { type: "term", op: "close" }); } catch { /* gone with its connection */ }
+  }
+
   refreshSync(owner: string, id: string) {
     const scope = key({ owner, id });
     const status = this.statuses.get(scope);
@@ -223,6 +294,12 @@ export class AgentBroker {
         }
         if (this.connections.get(scope) !== ws) return;
         this.connections.delete(scope);
+        // Its terminal went with the connection; the pages are told, and attach again once it is back.
+        const term = this.terminals.get(scope);
+        if (term) {
+          this.terminals.delete(scope);
+          for (const page of term.pages) page.close(4404, "agent_offline");
+        }
         if (status) {
           if (status.running) status.error = "agent_offline";
           status.online = status.running = false;
@@ -254,7 +331,7 @@ export class AgentBroker {
             }
             this.connections.get(scope)?.close(4001, "replaced");
             this.connections.set(scope, ws);
-            status = { id, folder, computer, canSync: msg.canSync === true, online: true, running: false, output: "", error: "", exitCode: null };
+            status = { id, folder, computer, canSync: msg.canSync === true, term: msg.term === true, online: true, running: false, output: "", error: "", exitCode: null };
             this.statuses.set(scope, status);
             this.send(scope, { type: "connected" });
           } else if (this.connections.get(scope) === ws) {
@@ -266,6 +343,24 @@ export class AgentBroker {
               status.sync = { phase, total, uploaded, downloaded, conflicts, updated: Date.now(),
                 mirror: typeof msg.mirror === "string" ? msg.mirror.slice(0, 36) : undefined,
                 error: typeof msg.error === "string" ? msg.error.slice(0, 512) : undefined };
+              return;
+            }
+            if (msg.type === "term") {
+              const term = this.terminals.get(scope);
+              if (!term) return;
+              if (msg.kind === "data" && typeof msg.data === "string" && msg.data.length <= 1_000_000) {
+                const chunk = Buffer.from(msg.data, "base64");
+                term.tail.push(chunk);
+                term.size += chunk.length;
+                while (term.size > 256 * 1024 && term.tail.length > 1) term.size -= term.tail.shift()!.length;
+                for (const page of term.pages) if (page.readyState === WebSocket.OPEN) page.send(chunk, { binary: true });
+              } else if (msg.kind === "exit") {
+                term.open = false;
+                const note = typeof msg.error === "string" && msg.error ? msg.error.slice(0, 300) : `exit ${Number.isInteger(msg.code) ? msg.code : ""}`.trim();
+                const chunk = Buffer.from(`\r\n\x1b[2m[${note}]\x1b[0m\r\n`, "utf8");
+                term.tail.push(chunk);
+                for (const page of term.pages) if (page.readyState === WebSocket.OPEN) page.send(chunk, { binary: true });
+              }
               return;
             }
             if (msg.type === "result") {
@@ -310,13 +405,31 @@ export function agentDownload(): Promise<Buffer> {
 async function compile(): Promise<Buffer> {
   const dir = await mkdtemp(path.join(tmpdir(), "mirrormix-agent-"));
   try {
-    const compiler = path.join(process.env.SystemRoot ?? "C:\\Windows", "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe");
     const exe = path.join(dir, "MirrorMixAgent.exe");
+    const sources = ["./Agent.cs", "./Sync.cs", "./Term.cs"].map((file) => fileURLToPath(new URL(file, import.meta.url)));
+    // A host that is not Windows has no csc.exe of the .NET Framework: Mono's compiler makes the same Windows
+    // program there (`brew install mono`). It is held to C# 5, the language the Windows compiler takes, so that
+    // source which builds here builds there too, and it has to be told the two libraries csc adds by itself.
+    if (process.platform !== "win32") {
+      try {
+        await promisify(execFile)("mcs", [
+          "-nologo", "-langversion:5", "-target:winexe", "-codepage:utf8", "-optimize+", "-out:" + exe,
+          "-r:System.Web.Extensions.dll,System.Net.Http.dll,System.Security.dll,System.Windows.Forms.dll,System.Drawing.dll",
+          ...sources,
+        ], { cwd: dir, timeout: 60_000 });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("agent_no_compiler");
+        throw error;
+      }
+      return await readFile(exe);
+    }
+    const compiler = path.join(process.env.SystemRoot ?? "C:\\Windows", "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe");
     await promisify(execFile)(compiler, [
       "/nologo", "/target:winexe", "/codepage:65001", "/optimize+", "/out:" + exe,
       "/reference:System.Web.Extensions.dll,System.Net.Http.dll,System.Security.dll",
       fileURLToPath(new URL("./Agent.cs", import.meta.url)),
       fileURLToPath(new URL("./Sync.cs", import.meta.url)),
+      fileURLToPath(new URL("./Term.cs", import.meta.url)),
     ], { cwd: dir, windowsHide: true, timeout: 30_000 });
     return await readFile(exe);
   } finally {

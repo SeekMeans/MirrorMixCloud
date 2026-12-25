@@ -196,8 +196,8 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
 
       <Topic title="Remote access">
         <ul>
-          <li>Request an address in the MirrorMixCloud mini program first. Once approved, it shows the subdomain and connection token.</li>
-          <li>Turn on the switch in Settings → General → Remote access, fill in both, save, then visit https://subdomain.mm.seekmeans.cn.</li>
+          <li>In Settings → General → Remote access choose how to connect: Balancer lets the balancer server pick a forwarding server (its domain can be changed), Direct takes one forwarding server&apos;s domain. Neither needs a port.</li>
+          <li>Enter a name and apply. Once an administrator approves it in OneMgr it binds and connects by itself; use the address the page shows: once approved it is name.forwarding-server-domain; with Balancer it shows as name.balancer-domain until then.</li>
           <li>frpc is built into MirrorMixCloud (frpc.exe on Windows, frpc-darwin-arm64 / frpc-darwin-amd64 on macOS) and runs by itself while remote access is on; there is nothing to download or set.</li>
           <li>Remote sign-in uses this computer&apos;s Windows account and password.</li>
         </ul>

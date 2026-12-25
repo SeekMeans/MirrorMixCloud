@@ -22,6 +22,11 @@ export function setRole(role: Role, user: MemberInfo | null = null, pcOwner: Mem
   member = user;
   account = user;
   owner = pcOwner;
+  // The browser tab is named after whoever is signed in (their display name, else their user id), so several
+  // people's tabs, or one person's tabs at several desks, can be told apart. With nobody signed in it is the user
+  // this computer is named after, and failing that the product's name, as index.html has it.
+  const person = account ?? owner;
+  if (typeof document !== "undefined") document.title = (person ? person.name || person.slug : "").trim() || "MirrorMixCloud";
 }
 
 export const currentRole = (): Role => current;

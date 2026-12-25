@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import type { Catalog } from "../catalog/readCatalog";
 import type { UserRecord, UserStore } from "../users/userStore";
 import type { LocalProject, LocalSettings } from "../shared/local";
-import { usesCopy } from "../shared/local";
+import { projectRules, usesCopy } from "../shared/local";
 import type { ToolId } from "../shared/types";
 import { AgentBroker } from "./agent";
 import { LocalBridge } from "./bridge";
@@ -17,7 +17,7 @@ export function localOwner(account: UserRecord | null): string {
   return account ? `user-${account.slug}-${account.generation ?? account.createdAt}` : "host";
 }
 
-const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror))?$/;
+const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|digest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror|exclude|resync|term-close))?$/;
 const supported: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 const compatible = (tool: ToolId, project: LocalProject) =>
   usesCopy(project.mode) || tool === "claude" || tool === "codex";
@@ -38,8 +38,8 @@ export class LocalWorkspaces {
     this.bridge = new LocalBridge(this.agents, (binding) => {
       const scope = this.current(binding.owner);
       if (scope.root !== binding.root) throw new LocalError("forbidden", 403);
-      this.project(scope, binding.project.id);
-      return this.store.view(scope.owner, scope.root).settings.exclude;
+      const project = this.project(scope, binding.project.id);
+      return projectRules(this.store.view(scope.owner, scope.root).settings.exclude, project.exclude);
     }, this.store);
     this.hostRoot = path.join(dataDir, "local-workspaces");
     this.cleanupTimer = setInterval(() => this.cleanup(), 5 * 60_000);
@@ -120,6 +120,34 @@ export class LocalWorkspaces {
     return this.binding(cwd, account ? this.users.get(account.slug) : null, tool);
   }
 
+  /**
+   * A round ended in a session working in `cwd`, a project's copy or a folder inside it: what the AI wrote goes
+   * back to the person's computer now. The paired client is told, or the browser that holds the folder is asked,
+   * as its 同步 button would; nothing is moved from here. Each call is logged, so "it did not sync" can be traced.
+   */
+  turnEnded(cwd: string) {
+    try {
+      const parts = cwd.split(/[\\/]/);
+      const at = parts.findIndex((part) => /^local-[a-f0-9-]{36}$/i.test(part));
+      if (at < 0) return;
+      const binding = this.forLaunch(parts.slice(0, at + 1).join(path.sep), "claude");
+      if (!binding) return;
+      const { owner, project } = binding;
+      let outcome: string;
+      if (this.agents.list(owner).some((device) => device.id === project.id)) {
+        if (usesCopy(project.mode) || project.mirror) this.agents.refreshSync(owner, project.id);
+        outcome = "client told";
+      } else if (!usesCopy(project.mode)) {
+        return;
+      } else {
+        outcome = this.devices.request(owner, project);
+      }
+      console.log(`[local] reply ended in ${project.name}: sync ${outcome}`);
+    } catch {
+      // A copy that is gone or switched off has nothing to sync.
+    }
+  }
+
   launch(cwd: string, tool: "codex" | "claude", port: number) {
     const binding = this.forLaunch(cwd, tool);
     if (binding) return this.bridge.launch(binding, tool, port);
@@ -129,14 +157,25 @@ export class LocalWorkspaces {
     const view = this.view(this.scope(account));
     const result = { ...catalog };
     for (const tool of supported) {
-      const groups = (catalog[tool] ?? []).filter((g) => !/^local-[a-f0-9-]{36}$/i.test(path.basename(g.path)));
+      // A session is listed under the folder its tool last worked in, and a CLI that has `cd`'d into a folder of
+      // the copy (Website/src, say) records that folder. Such a session is still the project's: it is gathered
+      // into the project's group, so no second "local-…" project shows up beside it after a message.
+      const inCopy = (folder: string) => folder.split(/[\\/]/).some((part) => /^local-[a-f0-9-]{36}$/i.test(part));
+      const groups = (catalog[tool] ?? []).filter((g) => !inCopy(g.path));
       if (view.settings.enabled) {
         const localGroups = [];
         for (const project of view.projects) {
           if (!compatible(tool, project)) continue;
           const old = catalog[tool]?.find((g) => !g.label && !path.relative(g.path, project.path));
+          const below = (catalog[tool] ?? []).filter((g) => {
+            const relative = path.relative(project.path, g.path);
+            return !g.label && !!relative && !relative.startsWith("..") && !path.isAbsolute(relative);
+          });
+          const sessions = below.length
+            ? [...(old?.sessions ?? []), ...below.flatMap((g) => g.sessions)].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            : old?.sessions ?? [];
           localGroups.push({
-            ...old, sessions: old?.sessions ?? [], missing: false, path: project.path,
+            ...old, sessions, missing: false, path: project.path,
             projectName: project.name, localId: project.id, localMode: project.mode,
           });
         }
@@ -210,7 +249,9 @@ export class LocalWorkspaces {
       this.devices.action(scope, project, browserId, action, body?.device, body?.requested);
       return { ok: true };
     }
-    if (action === "manifest" || action === "file") checkWriter();
+    if (action === "manifest" || action === "digest" || action === "file") checkWriter();
+    // What the syncing computer asks between passes: one hash of MMC's listing, to hold against its own.
+    if (action === "digest" && method === "GET" && !agent) return this.store.digest(owner, root, id);
     if (action === "manifest" && method === "GET") return this.store.manifest(owner, root, id);
     if (action === "file") {
       if (method === "GET") return this.store.read(owner, root, id, url.searchParams.get("path") ?? "");
@@ -222,15 +263,27 @@ export class LocalWorkspaces {
     }
     const project = this.project(scope, id);
     if (!action && method === "GET" && agent) return {
-      exclude: this.store.view(owner, root).settings.exclude,
+      exclude: projectRules(this.store.view(owner, root).settings.exclude, project.exclude),
       ...(request.headers["x-local-client"] === "mirror" && { mirror: project.mirror }),
     };
+    // Which folders to leave out is the account's own choice, made from the page: a paired client only reads it.
+    if (action === "exclude" && method === "POST" && !agent) {
+      const body = await read(64 * 1024) as { exclude?: unknown };
+      const result = this.store.setExclude(owner, root, id, body?.exclude);
+      this.agents.refreshSync(owner, id);
+      return result;
+    }
     if (method !== "POST" || project.mode === "ondemand") throw new LocalError("local_invalid", 400);
     if (action === "mirror") {
       const body = await read(1024) as { enabled: boolean };
       const result = this.store.setMirror(owner, root, id, body?.enabled);
       this.agents.refreshSync(owner, id);
       return result;
+    }
+    // The page's word that a turn began or ended: the paired client, which no longer syncs on a timer, syncs now.
+    if (action === "resync" && !agent) {
+      this.agents.refreshSync(owner, id);
+      return { ok: true };
     }
     if (action === "pair") {
       if (this.agents.list(owner).some((device) => device.id === id)) throw new LocalError("agent_bound", 409);
@@ -242,6 +295,7 @@ export class LocalWorkspaces {
       this.agents.command(owner, id, body?.command, body?.shell);
     }
     else if (action === "stop") this.agents.stop(owner, id);
+    else if (action === "term-close") this.agents.closeTerminal(owner, id);
     else if (action === "preview") this.agents.preview(owner, id, (await read(1024) as { port: number })?.port);
     else if (action === "screenshot" && project.mode === "remote") {
       const data = await this.agents.screenshot(owner, id, (await read(1024) as { port: number })?.port);

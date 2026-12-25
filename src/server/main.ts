@@ -42,6 +42,7 @@ import { resolveClaudeDataDir } from "../catalog/claudeData";
 import { createApp, listenLocal, type PageServer } from "./app";
 import { createCommandTasks } from "../tasks/commandTasks";
 import { createServiceManager } from "../services/serviceManager";
+import { createGitManager } from "../git/gitManager";
 import { createWorkflowEngine } from "../workflow/engine";
 import { supervisorAi } from "../workflow/aiBridge";
 import { createModelStore } from "../models/modelStore";
@@ -278,6 +279,16 @@ const workstation = createWorkstationLock();
 const codexGuard = (cwd: string) => users.codexArgs(cwd, usesLegacySandbox(readCodexConfig(process.env.CODEX_HOME || path.join(home, ".codex"))));
 const supervisor = createSupervisor({
   bins,
+  // AIMISS_AUTO_TRUST=0 brings the page's own question back.
+  autoTrust: process.env.AIMISS_AUTO_TRUST !== "0",
+  // A round that ends in a 本地工作区 copy brings the copy back to the person's computer, asked for from here so
+  // that it does not depend on a page having the session open at that moment.
+  watchTurns: (cwd) => cwd.split(/[\\/]/).some((part) => /^local-[a-f0-9-]{36}$/i.test(part)),
+  onTurnEnd: (cwd) => localWorkspaces.turnEnded(cwd),
+  // In a 本地工作区 project (a folder named local-<id>, or one inside it) the terminal's own menus are taken at
+  // their default without asking (the owner's decision, 2026-12-23). AIMISS_AUTO_ANSWER=0 turns it off.
+  autoAnswer: (cwd) => process.env.AIMISS_AUTO_ANSWER !== "0" &&
+    cwd.split(/[\\/]/).some((part) => /^local-[a-f0-9-]{36}$/i.test(part)),
   messageLogDir: path.join(dataHome, "message-logs"),
   codexArgsFor: codexGuard,
   desktopOnly,
@@ -514,11 +525,18 @@ const server = createApp(supervisor, settings, {
     ai: supervisorAi(supervisor),
     model: ({ modelId, system, prompt, json, timeoutMs, signal }) =>
       modelStore.chat(modelId, [...(system ? [{ role: "system" as const, content: system }] : []), { role: "user", content: prompt }], { json, timeoutMs, signal }),
-  }), modelStore, undefined, users, usage, createServiceManager(path.join(dataHome)), localWorkspaces);
+  }), modelStore, undefined, users, usage, createServiceManager(path.join(dataHome)), localWorkspaces, createGitManager(path.join(dataHome)));
 if (dev) {
   const { createServer } = await import("vite");
   const { default: react } = await import("@vitejs/plugin-react");
   const clientDir = path.resolve("client");
+  // Through the tunnel the page is asked for as <subdomain>.<domain>; Vite refuses hosts it does not know.
+  // A user's address may be on another forwarding server than this PC's, under that one's suffix.
+  const userDomains = () => Object.values(remote.userAddresses?.() ?? {})
+    .map((address) => address.url.replace(/^https:\/\/[^./]+\./, "").replace(/\/.*$/, ""));
+  const publicHosts = () => [remoteServer.server.domain, remote.view().domain, ...userDomains()]
+    .filter(Boolean)
+    .map((domain) => `.${domain.replace(/:\d+$/, "")}`);
   const vite = await createServer({
     // The development middleware is configured here. vite.config.ts configures the build and tests.
     configFile: false,
@@ -529,18 +547,22 @@ if (dev) {
     server: {
       middlewareMode: true,
       hmr: { server },
-      // Through the tunnel the page is asked for as <subdomain>.<domain>; Vite refuses hosts it does not know.
-      allowedHosts: remoteServer.server.domain ? [`.${remoteServer.server.domain}`] : [],
+      allowedHosts: publicHosts(),
       // The page is reachable from outside through the tunnel: only the client and its packages, never the
       // project's own files such as mirrormix.config.json.
       fs: { strict: true, allow: [clientDir, path.resolve("node_modules")] },
     },
   });
-  devPages = (request, response) =>
+  devPages = (request, response) => {
+    // Under 负载 / 直连 the suffix is only known once bound, often after startup: add it as it appears. Vite reads this
+    // list on each request and caches only the hosts it allowed.
+    const allowed = vite.config.server.allowedHosts;
+    if (Array.isArray(allowed)) for (const host of publicHosts()) if (!allowed.includes(host)) allowed.push(host);
     vite.middlewares(request, response, () => {
       response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
       response.end("not found");
     });
+  };
   console.log("[dev] page served by Vite with hot reload");
 }
 // Reading every transcript for the first time takes several seconds. Doing it here means the first

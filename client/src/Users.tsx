@@ -148,7 +148,7 @@ export function UsersPanel() {
   };
 
   const slugValid = SLUG.test(slug.trim().toLowerCase()) && !slug.trim().toLowerCase().endsWith("-preview");
-  const domain = data?.domain || "mm.seekmeans.cn";
+  const domain = data?.domain || "";
 
   if (!data) {
     return (
