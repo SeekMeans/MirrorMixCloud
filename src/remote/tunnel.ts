@@ -96,7 +96,7 @@ export interface RemoteApplication {
   api?: string;
   /** Under an entry: that forwarding server's suffix, with `:port` when not 443. An approved address is under it. */
   site?: string;
-  /** Under an entry: that forwarding server's frps, when `assign` named it. */
+  /** Under an entry: that forwarding server's frps, as `assign` named it or, once approved, as its DNSMgr says. */
   server?: { server: string; serverPort: number };
 }
 
@@ -1116,12 +1116,20 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     return suffix + (shown.port ? `:${shown.port}` : "");
   };
 
+  /** The frps in a DNSMgr's `tunnel` (bind or status); undefined when it names none. */
+  const frpsOf = (value: unknown): { server: string; serverPort: number } | undefined => {
+    const server = (value as { server?: { host?: unknown; port?: unknown } } | undefined)?.server;
+    const host = text(server?.host);
+    const port = Number(server?.port);
+    return host && HOST.test(host) && Number.isInteger(port) && port > 0 && port < 65536 ? { server: host, serverPort: port } : undefined;
+  };
+
   /**
    * What DNSMgr says about this PC's address (bind or status): token, server, WeChat, and under an entry where it was
    * asked (`api`) and the address's suffix from its `url` (`site` when there is none). Starts or restarts frpc when it changed.
    */
   const absorbPc = (body: Record<string, unknown>, api?: string, site?: string) => {
-    const tunnel = body.tunnel as { user?: unknown; token?: unknown; server?: { host?: unknown; port?: unknown } } | undefined;
+    const tunnel = body.tunnel as { user?: unknown; token?: unknown } | undefined;
     const next: Stored = {
       ...stored,
       tokenDead: undefined,
@@ -1145,11 +1153,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       next.sealedToken = seal(token);
       plainToken = token;
     }
-    const host = text(tunnel?.server?.host);
-    const port = Number(tunnel?.server?.port);
-    if (tunnel) {
-      next.assigned = host && HOST.test(host) && Number.isInteger(port) && port > 0 && port < 65536 ? { server: host, serverPort: port } : undefined;
-    }
+    if (tunnel) next.assigned = frpsOf(tunnel);
     const restart =
       (["subdomain", "sealedToken", "boundDomain"] as const).some((key) => next[key] !== stored[key]) ||
       JSON.stringify(next.assigned) !== JSON.stringify(stored.assigned) ||
@@ -1189,6 +1193,11 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   };
   const recordNode = (item: StoredApplication): Node => ({ api: recordApi(item), site: item.site ?? stored.customDomain ?? "" });
 
+  /** Users' addresses whose token their frps refused: asked about again at the next refresh, approved or not. */
+  const refusedUsers = new Set<string>();
+  /** Approved, but where it is or which frps it connects to is not known yet. This PC's own learns its frps by binding. */
+  const unplaced = (item: StoredApplication) => Boolean(stored.customDomain) && (!item.site || Boolean(item.forUser && !item.server));
+
   const refresh = (): Promise<RemoteView> =>
     serial(async () => {
       const mine = epoch;
@@ -1196,14 +1205,15 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       try {
         // Applications under review: ask how they stand, with the key they were sent with. Once approved the token comes
         // back: it is kept in the record for the person to save, and binds this PC at once when it has no address yet.
-        for (const record of records().filter((item) => item.status === "pending" || (item.status === "ready" && (item.bindError || !item.sealedToken || (stored.customDomain && !item.site))))) {
+        for (const record of records().filter((item) => item.status === "pending" || (item.status === "ready" && (item.bindError || !item.sealedToken || unplaced(item) || (item.forUser && refusedUsers.has(item.slug)))))) {
           const key = opened(record.sealedKey);
           const asked = await callNode("/api/site/apply-status", key ? { slug: record.slug, key } : { slug: record.slug }, recordApi(record));
           const answer = asked.answer;
           if (dropped()) return view();
+          const doubted = Boolean(record.forUser) && refusedUsers.delete(record.slug);
           // Moved to another forwarding server at review: that one is where it lives from now on.
-          // Its suffix is that one's too, not the one assign named.
-          if (asked.api !== recordApi(record)) setRecord(record.slug, { api: asked.api, site: undefined });
+          // Its suffix and its frps are that one's too, not the ones assign named.
+          if (asked.api !== recordApi(record)) setRecord(record.slug, { api: asked.api, site: undefined, server: undefined });
           if (answer.status === 404) {
             setRecord(record.slug, { status: "rejected", message: "服务器上没有这条申请了", checkedAt: Date.now() });
             continue;
@@ -1226,14 +1236,16 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
             setRecord(record.slug, refused ? { bindError: refused } : { bindError: undefined });
           }
           const settled = records().find((item) => item.slug === record.slug) ?? record;
-          if (state === "ready" && kept && stored.customDomain && !settled.site) {
-            // Ask the server the application ended up on where the address is: binding says it too, but not every
-            // approved address is bound here. Unreachable for now: a later poll asks again.
+          if (state === "ready" && kept && stored.customDomain && (unplaced(settled) || doubted)) {
+            // Ask the server the application ended up on where the address is and which frps it connects to: binding
+            // says it too, but not every approved address is bound here (a user's never is). Refused by the frps it
+            // has: that may be the one it was moved away from. Unreachable for now: a later poll asks again.
             try {
               const told = await callNode("/api/site/status", { slug: record.slug, token: kept }, recordApi(settled));
               if (dropped()) return view();
               const site = told.answer.status === 200 ? siteOfUrl(told.answer.body.url, record.slug) : null;
-              if (site) setRecord(record.slug, { site });
+              const server = told.answer.status === 200 ? frpsOf(told.answer.body.tunnel) : undefined;
+              if (site || server) setRecord(record.slug, { ...(site ? { site } : {}), ...(server ? { server } : {}) });
             } catch {
               /* the address shows under the 负载域名 until then */
             }
@@ -1280,6 +1292,15 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     // frpc says so on every try; asking DNSMgr once every 30 s is enough.
     if (!stored.sealedToken || Date.now() - lastTokenCheck < 30_000) return;
     lastTokenCheck = Date.now();
+    void refresh().catch(() => undefined);
+  };
+
+  /** The same for a user's address: its record is asked about again, for the token and the frps it has now. */
+  const lastUserCheck = new Map<string, number>();
+  const userRejected = (slug: string) => {
+    if (disposed || Date.now() - (lastUserCheck.get(slug) ?? 0) < 30_000) return;
+    lastUserCheck.set(slug, Date.now());
+    refusedUsers.add(slug);
     void refresh().catch(() => undefined);
   };
 
@@ -1610,6 +1631,8 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   interface UserRun {
     proc: FrpcProcess | null;
     token: string;
+    /** The record's own frps it was started with, "" for this PC's. */
+    server: string;
     state: RemoteState;
     previewReady: boolean;
     message: string;
@@ -1623,6 +1646,10 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   let userRunCount = 0;
 
   const userRecord = (slug: string) => records().find((item) => item.slug === slug && item.forUser);
+  const userServer = (slug: string) => {
+    const server = userRecord(slug)?.server;
+    return server ? `${server.server}:${server.serverPort}` : "";
+  };
 
   const stopUser = (slug: string) => {
     const run = userRuns.get(slug);
@@ -1649,7 +1676,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     const mine = ++run.generation;
     const runFile = path.join(deps.dir, `frpc-run-${process.pid}-u${++userRunCount}.toml`);
     const preview = deps.previewPort ? previewSubdomain(slug) : null;
-    // Under an entry a user's address may be on another forwarding server than this PC's: the one assign named.
+    // Under an entry a user's address may be on another forwarding server than this PC's.
     const server = { ...frpsServer(), ...userRecord(slug)?.server };
     writeFileSync(runFile, frpcConfig({ enabled: true, subdomain: slug, ...server }, deps.localPort, run.token, deps.previewPort), { mode: 0o600 });
     let removed = false;
@@ -1696,6 +1723,8 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       run.state = change.state;
       run.message = change.message;
       // frpc already retries while it is alive. Starting a second copy here competes for the user's own proxy names.
+      // The token was reset, or the address is on another forwarding server now: ask, and syncUsers starts it anew.
+      if (change.state === "error" && /口令/.test(change.message)) userRejected(slug);
     });
     run.proc.onExit(() => {
       forget();
@@ -1720,10 +1749,10 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
         if (token) want.set(slug, token);
       }
     }
-    for (const [slug, run] of userRuns) if (want.get(slug) !== run.token) stopUser(slug);
+    for (const [slug, run] of userRuns) if (want.get(slug) !== run.token || userServer(slug) !== run.server) stopUser(slug);
     for (const [slug, token] of want) {
       if (userRuns.has(slug)) continue;
-      const run: UserRun = { proc: null, token, state: "starting", previewReady: false, message: "", retry: null, attempts: 0, generation: 0, forget: null };
+      const run: UserRun = { proc: null, token, server: userServer(slug), state: "starting", previewReady: false, message: "", retry: null, attempts: 0, generation: 0, forget: null };
       userRuns.set(slug, run);
       launchUser(slug, run);
     }

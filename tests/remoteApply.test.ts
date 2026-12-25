@@ -626,6 +626,89 @@ describe("a 用户管理 user's address", () => {
   });
 });
 
+describe("a 用户管理 user's address on a forwarding server of its own", () => {
+  const REFUSED = "2026-12-25 14:51:22.120 [E] [client/service.go:295] login to the server failed: invalid user or token. With loginFailExit enabled, no additional retries will be attempted";
+  const statusCalls = (one: ReturnType<typeof fakeOneMgr>, slug: string) =>
+    one.calls.filter((call) => call.route === "/api/site/status" && call.body.slug === slug);
+
+  it("connects to the frps of the server a review moved it to, not the one assign named", async () => {
+    const one = fakeOneMgr();
+    const { tunnel, configs } = setup(undefined, one.central, undefined, one.post, "lb.example.com");
+    tunnel.setUsers?.(["alice"]);
+    tunnel.update({ enabled: true, accessPassword: "secret1" });
+    one.pickNext("wm");
+    await tunnel.apply("alice", { forUser: true });
+    one.move("alice", "wm", "xjp");
+    await tunnel.refresh();
+    expect(configs).toHaveLength(1);
+    expect(configs[0]).toContain('serverAddr = "47.84.0.1"');
+    expect(configs[0]).toContain(`metadatas.token = "${one.servers.xjp.tokenOf("alice")}"`);
+    expect(tunnel.userAddresses?.().alice.url).toBe("https://alice.xjp.example.com:5443");
+    tunnel.dispose();
+  });
+
+  it("puts right a record saved with the old server once that server refuses it, asking at most once in 30 s", async () => {
+    const one = fakeOneMgr();
+    const dir = mkdtempSync(path.join(tmpdir(), "aimiss-apply-"));
+    // As left by the version that followed the move for the api and the address but not for the frps.
+    one.servers.xjp.apps.push({ slug: "alice", key: "k1", status: "ready", message: "", token: "tok-a", wechat: false, nickname: "" });
+    writeFileSync(path.join(dir, "remote.json"), JSON.stringify({ enabled: true, subdomain: "", sealedToken: "", accessHash: "x", applications: [] }));
+    writeFileSync(path.join(dir, "user-addresses.json"), JSON.stringify({ version: 1, applications: [{
+      slug: "alice", status: "ready", message: "", submittedAt: 1, sealedKey: "sealed:k1", sealedToken: "sealed:tok-a", domain: "lb.example.com",
+      api: one.apiOf("xjp"), site: "xjp.example.com:5443", server: { server: "47.93.0.1", serverPort: 5000 },
+    }] }));
+    const { tunnel, runs, configs } = setup(dir, one.central, undefined, one.post, "lb.example.com");
+    tunnel.setUsers?.(["alice"]);
+    expect(configs).toHaveLength(1);
+    expect(configs[0]).toContain('serverAddr = "47.93.0.1"');
+    runs[0].say(REFUSED);
+    runs[0].say(REFUSED);
+    await tick();
+    expect(statusCalls(one, "alice")).toHaveLength(1);
+    expect(runs[0].killed).toBe(true);
+    expect(configs).toHaveLength(2);
+    expect(configs[1]).toContain('serverAddr = "47.84.0.1"');
+    runs[1].say("[alice.mirrormix-alice] start proxy success");
+    expect(tunnel.userAddresses?.().alice.state).toBe("connected");
+    // Saved: the next start goes there at once.
+    expect(JSON.parse(readFileSync(path.join(dir, "user-addresses.json"), "utf8")).applications[0].server).toEqual({ server: "47.84.0.1", serverPort: 5000 });
+    // Refused again right after: nothing new to ask yet, and the same frpc is left to retry.
+    runs[1].say(REFUSED);
+    await tick();
+    expect(statusCalls(one, "alice")).toHaveLength(1);
+    expect(configs).toHaveLength(2);
+    tunnel.dispose();
+  });
+
+  it("fetches the new token after the administrator resets a user's", async () => {
+    const { tunnel, dns, runs, configs } = setup();
+    tunnel.setUsers?.(["alice"]);
+    tunnel.update({ enabled: true, accessPassword: "secret1" });
+    await tunnel.apply("alice", { forUser: true });
+    dns.approve("alice");
+    await tunnel.refresh();
+    dns.reset("alice");
+    runs[0].say(REFUSED);
+    await tick();
+    expect(runs[0].killed).toBe(true);
+    expect(configs.at(-1)).toContain(`metadatas.token = "${dns.tokenOf("alice")}"`);
+    tunnel.dispose();
+  });
+
+  it("直连: connects to the frps that forwarding server names, though nothing was assigned", async () => {
+    const one = fakeOneMgr(443);
+    const { tunnel, configs } = setup(undefined, one.central, undefined, one.post, "lb.example.com");
+    tunnel.setUsers?.(["alice"]);
+    tunnel.update({ enabled: true, accessPassword: "secret1", entryMode: "direct", customDomain: "xjp.example.com" });
+    await tunnel.apply("alice", { forUser: true });
+    one.servers.xjp.approve("alice");
+    await tunnel.refresh();
+    expect(configs).toHaveLength(1);
+    expect(configs[0]).toContain('serverAddr = "47.84.0.1"');
+    tunnel.dispose();
+  });
+});
+
 describe("负载 / 直连", () => {
   it("shows a 负载 application under the 负载域名 until approved, then under its forwarding server's own", async () => {
     const one = fakeOneMgr();
