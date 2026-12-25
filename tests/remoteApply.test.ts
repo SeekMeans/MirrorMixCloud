@@ -537,6 +537,28 @@ describe("a 用户管理 user's address", () => {
       vi.useRealTimers();
     }
   });
+  it("tries an address that is not connected again as soon as 刷新 is pressed", async () => {
+    const { tunnel, dns, runs } = setup();
+    try {
+      tunnel.setUsers?.(["alice"]);
+      tunnel.update({ enabled: true, accessPassword: "secret1" });
+      await tunnel.apply("alice", { forUser: true });
+      dns.approve("alice");
+      await tunnel.refresh();
+      expect(runs).toHaveLength(1);
+      // A connected one is left alone.
+      runs[0].say("[mirrormix-alice] start proxy success");
+      await tunnel.refreshUsers?.();
+      expect(runs).toHaveLength(1);
+      runs[0].say("[mirrormix-alice] start proxy error");
+      expect(tunnel.userAddresses?.().alice.state).toBe("error");
+      await tunnel.refreshUsers?.();
+      expect(runs).toHaveLength(2);
+      expect(tunnel.userAddresses?.().alice.state).toBe("starting");
+    } finally {
+      tunnel.dispose();
+    }
+  });
   it("sees the preview proxy start when frpc names it with the frp user in front, as frpc 0.61 does", async () => {
     const { tunnel, dns, runs } = setup(undefined, undefined, 4790);
     try {

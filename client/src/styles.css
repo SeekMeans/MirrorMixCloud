@@ -6309,6 +6309,7 @@ button.pref-row:active { background: var(--rail); }
 .users-root { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 .users-root code { font-family: var(--mono); color: var(--ink); overflow-wrap: anywhere; }
 .users-block-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.users-head-actions { display: flex; align-items: center; gap: 8px; }
 .users-fields .remote-slug { max-width: none; }
 .users-list li { grid-template-columns: minmax(0, 1fr) auto; }
 .users-list .remote-record-main strong { font-size: 14px; }

@@ -575,6 +575,11 @@ describe("a user at their own address", () => {
     const local = await fetch(`${base}/api/users`);
     expect(local.status).toBe(200);
     expect((await local.json()).users.map((user: { slug: string }) => user.slug)).toEqual(["alice", "bob"]);
+    // 刷新 answers with the list as it stands, and is no more a member's than the list is.
+    const refreshed = await fetch(`${base}/api/users/refresh`, { method: "POST" });
+    expect(refreshed.status).toBe(200);
+    expect((await refreshed.json()).users.map((user: { slug: string }) => user.slug)).toEqual(["alice", "bob"]);
+    expect((await fetch(`${base}/api/users/refresh`, { method: "POST", headers: at(host, cookie) })).status).toBe(403);
     const changed = await fetch(`${base}/api/users/alice`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "new-alice-pw" }) });
     expect(changed.status).toBe(200);
     expect((await fetch(`${base}/api/catalog`, { headers: at(host, cookie) })).status).toBe(401);

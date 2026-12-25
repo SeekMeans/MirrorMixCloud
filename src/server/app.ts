@@ -493,6 +493,11 @@ export function createApp(
           if (!match) return sendJson(response, 404, { error: "not_found" });
           const [, root, slug, apply] = match;
           if (!root && !slug && request.method === "GET") return sendJson(response, 200, usersView());
+          // 刷新. It is no user's route: a user is only ever PUT, DELETEd or applied for.
+          if (slug === "refresh" && !apply && request.method === "POST") {
+            await remote?.refreshUsers?.();
+            return sendJson(response, 200, usersView());
+          }
           if (root && request.method === "PUT") {
             const body = await readJson<{ root?: unknown }>(request, 8_192);
             const previous = users.view().root;

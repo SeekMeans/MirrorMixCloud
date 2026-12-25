@@ -56,9 +56,12 @@ describe("添加用户", () => {
     expect(fields).toContain("focusField");
   });
 
-  it("is opened from the heading of the user list", () => {
+  it("is opened from the heading of the user list, beside 刷新", () => {
     const head = source.indexOf('className="users-block-head"');
     expect(head).toBeGreaterThan(-1);
-    expect(source.slice(head, head + 600)).toContain("onClick={openAdd}");
+    const buttons = source.slice(head, source.indexOf("data.users.length === 0", head));
+    expect(buttons).toContain("onClick={openAdd}");
+    expect(buttons).toContain("onClick={refresh}");
+    expect(buttons).toContain('tr("刷新", "Refresh")');
   });
 });

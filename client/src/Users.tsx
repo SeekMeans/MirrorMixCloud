@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { apiRequest } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Spinner } from "./icons";
+import { RefreshIcon, Spinner } from "./icons";
 import { tr } from "./i18n";
 import { byServer } from "./platform";
 
@@ -139,6 +139,9 @@ export function UsersPanel() {
     if (ok) setAdding(false);
   };
 
+  // The server asks the address server again; if that fails the list is still read again, with the reason shown.
+  const refresh = () => void run("refresh", () => apiRequest<UsersPayload>("/api/users/refresh", json("POST"))).then((ok) => (ok ? undefined : load()));
+
   const openAdd = () => {
     setSlug("");
     setName("");
@@ -213,15 +216,21 @@ export function UsersPanel() {
       <section className="users-block">
         <div className="users-block-head">
           <h3>{tr(`用户（${data.users.length}）`, `Users (${data.users.length})`)}</h3>
-          <button
-            type="button"
-            className="quiet-button is-primary"
-            disabled={!data.root}
-            title={data.root ? "" : tr("先设置根目录。", "Set the root folder first.")}
-            onClick={openAdd}
-          >
-            {tr("添加用户", "Add user")}
-          </button>
+          <div className="users-head-actions">
+            <button type="button" className="quiet-button" disabled={busy === "refresh"} title={tr("重新查询地址的审核和连接状态", "Check the addresses' review and connection state again")} onClick={refresh}>
+              {busy === "refresh" ? <Spinner /> : <RefreshIcon />}
+              {tr("刷新", "Refresh")}
+            </button>
+            <button
+              type="button"
+              className="quiet-button is-primary"
+              disabled={!data.root}
+              title={data.root ? "" : tr("先设置根目录。", "Set the root folder first.")}
+              onClick={openAdd}
+            >
+              {tr("添加用户", "Add user")}
+            </button>
+          </div>
         </div>
         {data.users.length === 0 ? (
           <p className="remote-hint">{tr("还没有用户。", "No users yet.")}</p>

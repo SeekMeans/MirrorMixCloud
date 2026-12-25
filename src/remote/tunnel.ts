@@ -605,6 +605,8 @@ export interface Tunnel {
   unbind(): Promise<RemoteView>;
   /** The users whose approved addresses are connected too, each by an frpc of its own, while remote access is on. */
   setUsers?(slugs: string[]): void;
+  /** 用户管理's 刷新: asks how the users' addresses stand now, and tries the ones not connected again at once. */
+  refreshUsers?(): Promise<void>;
   /** Each user's address, by slug. */
   userAddresses?(): Record<string, UserAddress>;
   /** 用户管理: the WeChat account bound to one user's own address, as DNSMgr says now. */
@@ -1763,6 +1765,19 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     syncUsers();
   };
 
+  const refreshUsers = async (): Promise<void> => {
+    const failed = [...userRuns].filter(([, run]) => run.state === "error").map(([slug]) => slug);
+    // Its token was reset or it was moved to another forwarding server, perhaps: ask about it as a refused one.
+    for (const slug of failed) refusedUsers.add(slug);
+    try {
+      await refresh();
+    } finally {
+      // Whatever the server said, the person asked for another try now rather than after the wait.
+      for (const slug of failed) if (userRuns.get(slug)?.state === "error") stopUser(slug);
+      syncUsers();
+    }
+  };
+
   const userAddresses = (): Record<string, UserAddress> => {
     const result: Record<string, UserAddress> = {};
     for (const slug of new Set([...userSlugs, ...records().filter((item) => item.forUser).map((item) => item.slug)])) {
@@ -1801,6 +1816,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     userWechatUnbind,
     userBindCode,
     setUsers,
+    refreshUsers,
     userAddresses,
     origin: () => (stored.enabled ? urlOf(stored) || null : null),
     previewOrigin: (slug, targetLabel) => {
