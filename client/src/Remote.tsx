@@ -729,8 +729,8 @@ export function RemotePanel() {
                   </button>
                 </div>
                 {bindingInfo.error && <p className="remote-message is-warning">{bindingInfo.error}</p>}
-                {/* 微信绑定只有共用的地址服务器有；指定域名的 api.域名（执行机版）没有 */}
-                {!view.customDomain && <div className="remote-wechat">
+                {/* 地址所在的服务器装了微信绑定才有：指定域名时是那台执行机（OneMgr 配好小程序密钥后装） */}
+                {bindingInfo.wechatAvailable && <div className="remote-wechat">
                   <button type="button" className="remote-wechat-button" onClick={() => setWechatOpen(true)} title={tr("绑定微信", "Bind WeChat")}>
                     <WeChatIcon size={18} />
                     <span>{tr("绑定微信", "Bind WeChat")}</span>
@@ -1010,7 +1010,7 @@ export function BindDialog({
               <div className="remote-bind-fallback">
                 <span>{code.imageError || tr("没有生成小程序码。", "No mini program code.")}</span>
                 <small>{tr("开发时可以在微信开发者工具里用编译条件打开 pages/home/home，启动参数填：", "For development, open pages/home/home in WeChat DevTools with this launch query:")}</small>
-                <code>scene={code.ticket}</code>
+                <code>scene={code.scene ?? code.ticket}</code>
               </div>
             ) : null}
             {expired && !done && (

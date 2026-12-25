@@ -11,7 +11,7 @@ import { createApp, listenLocal } from "../src/server/app";
  * DNSMgr's /api/site/* endpoints, in memory. Apply with a subdomain and a key the PC makes up; once approved the token
  * goes to whoever shows that key. Binding takes the subdomain and token and never changes the token.
  */
-function fakeDnsMgr(supportsWechatUnlink = true, site = { suffix: "mm.example.com", frps: "hk.example.com", frpsPort: 7000 }) {
+function fakeDnsMgr(supportsWechatUnlink = true, site: { suffix: string; frps: string; frpsPort: number; wechat?: boolean } = { suffix: "mm.example.com", frps: "hk.example.com", frpsPort: 7000 }) {
   type App = { slug: string; key: string; status: string; message: string; token: string; wechat: boolean; nickname: string; avatarUrl?: string; boundAt?: number };
   const apps: App[] = [];
   const connected = new Set<string>();
@@ -30,6 +30,8 @@ function fakeDnsMgr(supportsWechatUnlink = true, site = { suffix: "mm.example.co
     nickname: app.nickname,
     avatar_url: app.avatarUrl ?? "",
     bound_at: app.boundAt ?? null,
+    // OneMgr says whether the forwarding server has its WeChat plugin; the shared service says nothing.
+    ...(site.wechat === undefined ? {} : { wechat: site.wechat }),
   });
   const post = async (url: string, raw: unknown): Promise<ApiResponse> => {
     const { host, pathname: route } = new URL(url);
@@ -107,8 +109,8 @@ function fakeOneMgr(port = 5443) {
   const central = fakeDnsMgr();
   const at = port === 443 ? "" : `:${port}`;
   const servers = {
-    xjp: fakeDnsMgr(true, { suffix: `xjp.example.com${at}`, frps: "47.84.0.1", frpsPort: 5000 }),
-    wm: fakeDnsMgr(true, { suffix: `wm.example.com${at}`, frps: "47.93.0.1", frpsPort: 5000 }),
+    xjp: fakeDnsMgr(true, { suffix: `xjp.example.com${at}`, frps: "47.84.0.1", frpsPort: 5000, wechat: true }),
+    wm: fakeDnsMgr(true, { suffix: `wm.example.com${at}`, frps: "47.93.0.1", frpsPort: 5000, wechat: false }),
   };
   type Name = keyof typeof servers;
   const apiOf = (name: Name) => `https://api.${name}.example.com${at}`;
@@ -715,6 +717,40 @@ describe("a 用户管理 user's address on a forwarding server of its own", () =
     expect(runs[0].killed).toBe(true);
     expect(configs.at(-1)).toContain(`metadatas.token = "${dns.tokenOf("alice")}"`);
     tunnel.dispose();
+  });
+
+  it("asks the user's own forwarding server about WeChat, and offers it only where that server can bind", async () => {
+    const one = fakeOneMgr();
+    const { tunnel } = setup(undefined, one.central, undefined, one.post, "lb.example.com");
+    tunnel.setUsers?.(["alice", "bob"]);
+    tunnel.update({ enabled: true, accessPassword: "secret1" });
+    one.pickNext("xjp");
+    await tunnel.apply("alice", { forUser: true });
+    one.servers.xjp.approve("alice");
+    one.pickNext("wm");
+    await tunnel.apply("bob", { forUser: true });
+    one.servers.wm.approve("bob");
+    await tunnel.refresh();
+    expect((await tunnel.userBindCode!("alice")).ticket).toBe("Abcdefgh23456789");
+    expect(one.calls.at(-1)).toMatchObject({ host: "api.xjp.example.com:5443", route: "/api/site/bind-code" });
+    expect(await tunnel.userWechat!("alice")).toEqual({ bound: false, nickname: "" });
+    expect(await tunnel.userWechat!("bob")).toEqual({ bound: false, nickname: "", available: false });
+    expect(one.calls.at(-1)).toMatchObject({ host: "api.wm.example.com:5443", route: "/api/site/status" });
+    tunnel.dispose();
+  });
+
+  it("offers this PC's own 绑定微信 under an entry only when its forwarding server can bind", async () => {
+    for (const [server, offered] of [["xjp", true], ["wm", false]] as const) {
+      const one = fakeOneMgr();
+      const { tunnel } = setup(undefined, one.central, undefined, one.post, "lb.example.com");
+      tunnel.update({ enabled: true, accessPassword: "secret1" });
+      one.pickNext(server);
+      await tunnel.apply("office");
+      one.servers[server].approve("office");
+      await tunnel.refresh();
+      expect(tunnel.view().binding).toMatchObject({ bound: true, wechatAvailable: offered });
+      tunnel.dispose();
+    }
   });
 
   it("直连: connects to the frps that forwarding server names, though nothing was assigned", async () => {

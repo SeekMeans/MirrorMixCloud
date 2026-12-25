@@ -84,6 +84,8 @@ function useMyWechat() {
     summary,
     overlay,
     loading: !state && !error,
+    /** The server this user's address is on cannot bind WeChat: nothing is offered. */
+    hidden: state?.available === false,
     bind: () => setDialog("bind"),
     unbind: () => {
       setUnlinkError("");
@@ -118,6 +120,7 @@ function WechatProfile({ binding }: { binding: WechatBinding }) {
 /** 绑定微信 as a row of the mobile settings page. */
 export function MyWechatRow() {
   const wechat = useMyWechat();
+  if (wechat.hidden) return null;
   return (
     <>
       {wechat.binding ? (
@@ -141,6 +144,10 @@ export function MyWechatRow() {
 /** The desktop WeChat settings section. */
 export function MyWechatSetting() {
   const wechat = useMyWechat();
+  // Reached from the settings list, so say why there is nothing to do rather than show an empty page.
+  if (wechat.hidden) {
+    return <p className="remote-hint">{tr("你的地址所在的服务器还不能绑定微信，请联系管理员。", "The server your address is on cannot link WeChat yet. Contact your administrator.")}</p>;
+  }
   return (
     <div className="setting is-inline-control">
       <div className="setting-label">

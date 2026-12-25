@@ -125,6 +125,11 @@ export interface RemoteBinding {
   slug: string;
   /** A WeChat account has scanned this PC's code; it opens this PC straight from the mini program. */
   wechat: boolean;
+  /**
+   * The server this PC's address is on can bind a WeChat account, so the page offers it. Under an entry only when the
+   * forwarding server says so (OneMgr puts its WeChat plugin there once the mini program's keys are set).
+   */
+  wechatAvailable: boolean;
   nickname: string;
   /** When the WeChat account was bound (s since 1970). Changes when another account binds instead. */
   boundAt?: number;
@@ -141,6 +146,8 @@ export interface RemoteBinding {
 export interface BindCode {
   image: string;
   ticket: string;
+  /** What the code carries: the ticket, with the forwarding server's domain when the mini program has to ask that one. */
+  scene?: string;
   expiresIn: number;
   imageError?: string;
 }
@@ -193,7 +200,7 @@ interface Stored extends RemoteConfig {
   /** The access password as "scrypt:<salt>:<hash>"; the password itself is never kept. */
   accessHash?: string;
   /** The WeChat account bound to the address, as DNSMgr last said. */
-  wechat?: { bound: boolean; nickname: string; boundAt?: number };
+  wechat?: { bound: boolean; nickname: string; boundAt?: number; available?: boolean };
   /** DNSMgr said the saved token no longer works (reset, bound by another PC, or the address taken back). */
   tokenDead?: string;
   /** Applications sent from this PC. */
@@ -905,6 +912,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
         bound,
         slug: stored.subdomain,
         wechat: Boolean(bound && wechat?.bound),
+        wechatAvailable: Boolean(bound && (!stored.customDomain || wechat?.available)),
         nickname: bound ? wechat?.nickname ?? "" : "",
         ...(bound && wechat?.boundAt ? { boundAt: wechat.boundAt } : {}),
         ...(tokenDead || apiError ? { error: tokenDead || apiError } : {}),
@@ -1141,6 +1149,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
         bound: body.bound === true,
         nickname: text(body.nickname),
         ...(typeof body.bound_at === "number" ? { boundAt: body.bound_at } : {}),
+        ...(body.wechat === true ? { available: true } : {}),
       },
     };
     const slug = text(tunnel?.user) || text(body.slug);
@@ -1433,6 +1442,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       return {
         image: text(answer.body.image),
         ticket: answer.body.ticket,
+        ...(text(answer.body.scene) ? { scene: text(answer.body.scene) } : {}),
         expiresIn: Number(answer.body.expires_in) || 600,
         ...(text(answer.body.image_error) ? { imageError: text(answer.body.image_error) } : {}),
       };
@@ -1446,12 +1456,20 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     return token;
   };
 
+  /** A user's address may be on another forwarding server than this PC's own: its DNSMgr is the one to ask. */
+  const userApi = (slug: string) => {
+    const record = userRecord(slug);
+    return record ? recordApi(record) : apiNow();
+  };
+
   const userWechat = (slug: string): Promise<WechatBinding> =>
     serial(async () => {
-      const answer = await call("/api/site/status", { slug, token: userToken(slug) });
+      const { answer } = await callNode("/api/site/status", { slug, token: userToken(slug) }, userApi(slug));
       if (answer.status === 401) throw new RemoteError("token", text(answer.body.message) || "你的地址的连接口令已经失效，请联系管理员。");
       if (answer.status !== 200) throw new RemoteError(text(answer.body.error) || "status_failed", text(answer.body.message));
-      if (answer.body.bound !== true) return { bound: false, nickname: "" };
+      if (answer.body.bound !== true) {
+        return { bound: false, nickname: "", ...(answer.body.wechat === false ? { available: false } : {}) };
+      }
       const avatar = text(answer.body.avatar_url) || text(answer.body.avatar);
       const url = avatar && URL.canParse(avatar, apiNow()) ? new URL(avatar, apiNow()) : null;
       return {
@@ -1466,13 +1484,13 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     serial(async () => {
       const token = userToken(slug);
       try {
-        const answer = await call("/api/site/unbind-wechat", { slug, token });
+        const { answer, api } = await callNode("/api/site/unbind-wechat", { slug, token }, userApi(slug));
         if (answer.status === 404 || answer.status === 405) throw new RemoteError("wechat_unbind_unavailable");
         if (answer.status === 401) throw new RemoteError("token", text(answer.body.message));
         if (answer.status !== 204 && (answer.status !== 200 || answer.body.error)) {
           throw new RemoteError(text(answer.body.error) || "wechat_unbind_failed", text(answer.body.message));
         }
-        const status = await call("/api/site/status", { slug, token });
+        const status = await call("/api/site/status", { slug, token }, api);
         if (status.status !== 200 || status.body.bound !== false) throw new RemoteError("wechat_unbind_failed");
       } catch (error) {
         if (error instanceof RemoteError && error.code === "api_outdated") throw new RemoteError("wechat_unbind_unavailable");
@@ -1483,7 +1501,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   // The same code this PC's own address gets, asked for with the user's address and token instead.
   const userBindCode = (slug: string): Promise<BindCode> =>
     serial(async () => {
-      const answer = await call("/api/site/bind-code", { slug, token: userToken(slug) });
+      const { answer } = await callNode("/api/site/bind-code", { slug, token: userToken(slug) }, userApi(slug));
       if (answer.status === 401) throw new RemoteError("token", text(answer.body.message) || "你的地址的连接口令已经失效，请联系管理员。");
       if (answer.status !== 200 || typeof answer.body.ticket !== "string") {
         throw new RemoteError(text(answer.body.error) || "bind_failed", text(answer.body.message));
@@ -1491,6 +1509,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
       return {
         image: text(answer.body.image),
         ticket: answer.body.ticket,
+        ...(text(answer.body.scene) ? { scene: text(answer.body.scene) } : {}),
         expiresIn: Number(answer.body.expires_in) || 600,
         ...(text(answer.body.image_error) ? { imageError: text(answer.body.image_error) } : {}),
       };

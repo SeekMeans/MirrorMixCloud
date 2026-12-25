@@ -275,6 +275,8 @@ export interface RemoteBinding {
   bound: boolean;
   slug: string;
   wechat: boolean;
+  /** The server the address is on can bind a WeChat account, so the page offers it. */
+  wechatAvailable?: boolean;
   nickname: string;
   boundAt?: number;
   /** DNSMgr could not be reached, refused, or said the token no longer works. */
@@ -305,6 +307,8 @@ export interface RemoteApplication {
 export interface RemoteBindCode {
   image: string;
   ticket: string;
+  /** What the mini program code carries, for trying it in WeChat DevTools. */
+  scene?: string;
   expiresIn: number;
   imageError?: string;
 }

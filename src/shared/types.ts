@@ -211,4 +211,6 @@ export interface WechatBinding {
   nickname: string;
   avatarUrl?: string;
   boundAt?: number;
+  /** False when the server the address is on cannot bind WeChat: the page offers nothing then. */
+  available?: boolean;
 }
