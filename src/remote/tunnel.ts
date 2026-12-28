@@ -235,12 +235,21 @@ export interface ApiResponse {
   body: Record<string, unknown>;
 }
 
-async function postJson(url: string, body: unknown): Promise<ApiResponse> {
+/**
+ * Routes that can be asked twice with the same outcome, so a request that got no answer is sent again before anything
+ * is reported. A home connection loses one connection in fifty or so (the SYN goes unanswered while the server is
+ * fine), and one of those used to show 连不上 until the next poll two minutes later. 申请 and 解绑 are left out.
+ */
+const REPEATABLE = /\/api\/site\/(?:status|apply-status|bind|bind-code|assign|locate)$/;
+/** How long the first try of those waits. A healthy answer takes well under this, even from a server abroad. */
+const FIRST_TRY_MS = 6_000;
+
+async function postJson(url: string, body: unknown, timeoutMs = 10_000): Promise<ApiResponse> {
   const response = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   let parsed: unknown = {};
   try {
@@ -303,8 +312,8 @@ export interface TunnelDeps {
   unseal?: (sealed: string) => string;
   /** Waits before starting frpc again after it stopped. */
   retryMs?: (attempt: number) => number;
-  /** Talks to DNSMgr. Defaults to fetch. */
-  post?: (url: string, body: unknown) => Promise<ApiResponse>;
+  /** Talks to DNSMgr. Defaults to fetch. Throws when nothing answered within `timeoutMs`. */
+  post?: (url: string, body: unknown, timeoutMs?: number) => Promise<ApiResponse>;
   /** How long to wait before asking DNSMgr again: "pending" while an application is under review, "ready" while bound. 0 or less: not on its own. */
   pollMs?: (status: ApplicationStatus) => number;
 }
@@ -657,7 +666,17 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   const seal = deps.seal ?? dpapiSeal;
   const unseal = deps.unseal ?? dpapiUnseal;
   const retryMs = deps.retryMs ?? ((attempt: number) => Math.min(30_000, 2_000 * 2 ** attempt));
-  const post = deps.post ?? postJson;
+  const send = deps.post ?? postJson;
+  const post = async (url: string, body: unknown): Promise<ApiResponse> => {
+    if (REPEATABLE.test(url)) {
+      try {
+        return await send(url, body, FIRST_TRY_MS);
+      } catch {
+        // Lost on the way, most likely: the second try opens a new connection.
+      }
+    }
+    return send(url, body);
+  };
   // An application under review: every 15 s, so it binds soon after approval. Bound: every 2 min, to notice a token
   // that was reset, a WeChat account that was bound, or an address that was taken back.
   const pollMs = deps.pollMs ?? ((state: ApplicationStatus) => (state === "pending" ? 15_000 : state === "ready" ? 120_000 : 0));
@@ -930,6 +949,8 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
   // ---- Applying for an address and binding this PC to it, with DNSMgr ----
 
   let apiError = "";
+  /** The 连不上 notice last given, to tell it from what DNSMgr itself answered. */
+  let unreachable = "";
   let poll: NodeJS.Timeout | null = null;
   /** Bumped when remote access is restored to defaults, so a request already in flight cannot write the old address back. */
   let epoch = 0;
@@ -980,7 +1001,9 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     if (poll) clearTimeout(poll);
     poll = null;
     if (disposed) return;
-    const wait = records().some((record) => record.status === "pending") ? pollMs("pending") : bound() ? pollMs("ready") : 0;
+    const usual = records().some((record) => record.status === "pending") ? pollMs("pending") : bound() ? pollMs("ready") : 0;
+    // The page says 稍后会再试: soon, rather than after the quiet two minutes of an address that works.
+    const wait = unreachable && apiError === unreachable ? Math.min(usual, pollMs("pending")) : usual;
     if (wait > 0) poll = setTimeout(() => void refresh().catch(() => undefined), wait);
   };
 
@@ -989,9 +1012,12 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     try {
       answer = await post(`${api}${route}`, body);
     } catch {
-      apiError = `连不上 ${api}，稍后会再试。`;
+      apiError = unreachable = `连不上 ${api}，稍后会再试。`;
+      schedulePoll();
       throw new RemoteError("api_unreachable", apiError);
     }
+    // It answers again, whatever it says: 绑定微信 may succeed long before the next poll would take the notice away.
+    if (apiError === `连不上 ${api}，稍后会再试。`) apiError = "";
     // nginx sent the request to DNSMgr's admin page, which wants a sign-in: the server's nginx config predates these endpoints.
     if (answer.status === 401 && answer.body.error === "login_required") {
       apiError = `地址服务器还没开放外网访问的接口（${api} 上的 nginx 配置是旧的），请服务器管理员按 DNSMgr 的说明更新 nginx 配置。`;

@@ -738,7 +738,7 @@ export function RemotePanel() {
                   <span className="remote-wechat-state">
                     {bindingInfo.wechat
                       ? tr(`已绑定微信${bindingInfo.nickname ? `：${bindingInfo.nickname}` : ""}`, `Bound to WeChat${bindingInfo.nickname ? `: ${bindingInfo.nickname}` : ""}`)
-                      : tr("还没绑定微信。绑定后，用微信打开 MirrorMixCloud 小程序就直接进这台电脑。", "Not bound yet. Once bound, the MirrorMixCloud mini program opens this computer.")}
+                      : tr("还没绑定微信。绑定后，在 MirrorMixCloud 小程序首页点一下就进这台电脑。", "Not bound yet. Once bound, tap this computer on the MirrorMixCloud mini program's home page to open it.")}
                   </span>
                 </div>}
               </>
@@ -994,7 +994,7 @@ export function BindDialog({
             <CloseIcon />
           </button>
         </header>
-        <p>{hint ?? tr("绑定后，用这个微信打开 MirrorMixCloud 小程序就直接进入这台电脑。管理员也会看到你的微信头像和昵称。", "Once bound, opening the MirrorMixCloud mini program with this WeChat goes straight to this computer. The administrator sees the avatar and nickname.")}</p>
+        <p>{hint ?? tr("用微信扫，或在 MirrorMixCloud 小程序的「我的」里点「扫一扫」。绑定后这台电脑会出现在小程序首页，一个微信可以绑多台。管理员也会看到你的微信头像和昵称。", "Scan with WeChat, or with 扫一扫 under 我的 in the MirrorMixCloud mini program. This computer then appears on the mini program's home page; one WeChat can bind several. The administrator sees the avatar and nickname.")}</p>
         {(done || loading || code) && (
           <div className={`remote-bind-code${expired ? " is-expired" : ""}`}>
             {done ? (

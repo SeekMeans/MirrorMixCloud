@@ -59,8 +59,8 @@ function useMyWechat() {
       loadCode={api.myWechatCode}
       check={read}
       hint={tr(
-        "绑定后，用这个微信打开 MirrorMixCloud 小程序就直接进入你的账号，不用再输入密码。",
-        "Once bound, opening the MirrorMixCloud mini program with this WeChat goes straight to your account, without the password.",
+        "绑定后，你的账号会出现在这个微信的 MirrorMixCloud 小程序首页，点一下进入，不用再输入密码。",
+        "Once bound, your account is on the home page of the MirrorMixCloud mini program in this WeChat. Tap it to enter, without the password.",
       )}
       onClose={close}
     />
@@ -152,7 +152,7 @@ export function MyWechatSetting() {
     <div className="setting is-inline-control">
       <div className="setting-label">
         {wechat.binding ? <WechatProfile binding={wechat.binding} /> : (
-          <p>{wechat.error || tr(`绑定后，用微信打开 MirrorMixCloud 小程序就直接进入你的账号。现在：${wechat.summary}`, `Once bound, the MirrorMixCloud mini program opens your account. Now: ${wechat.summary}`)}</p>
+          <p>{wechat.error || tr(`绑定后，在 MirrorMixCloud 小程序首页点一下就进入你的账号。现在：${wechat.summary}`, `Once bound, tap your account on the MirrorMixCloud mini program's home page to open it. Now: ${wechat.summary}`)}</p>
         )}
       </div>
       <div className="setting-control">
