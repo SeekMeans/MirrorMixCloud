@@ -8,6 +8,7 @@ import { usesCopy } from "../../src/shared/local";
 import { localApi } from "./localSync";
 import { LocalSyncHost, computerStatus, localProblemText } from "./LocalWorkspaces";
 import { AgentSyncProgress } from "./LocalAgentPanel";
+import { LocalMark } from "./LocalMark";
 import { useLocalState } from "./LocalSyncHost";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { OpenFolderDialog } from "./OpenFolderDialog";
@@ -746,47 +747,6 @@ export function App({ onLogout }: { onLogout?: () => void }) {
   }, [needsFirstSync, localId]);
   // The sync after a reply is asked for by the server, which sees every round end (`LocalWorkspaces.turnEnded`):
   // from here it depended on this page showing the session at that moment, and was missed whenever it was not.
-  const localBadge = useMemo(() => {
-    if (!localProject) return null;
-    if (localProject.localMode === "remote") {
-      if (!localAgentBound) return { tone: "is-warn", label: tr("远程计算 · 待配对", "Remote · Pair Agent") };
-      if (!localAgent?.online || localState.offline) return { tone: "is-warn", label: tr("远程计算 · 离线", "Remote · Offline") };
-      if (localAgent.running) return { tone: "is-live", label: tr("远程计算 · 执行中", "Remote · Running") };
-      return { tone: "is-ok", label: tr("远程计算 · 在线", "Remote · Online") };
-    }
-    if (localProject.localMode === "ondemand") {
-      if (localProgress?.phase === "connected") return { tone: "is-ok", label: tr("按需 · 已连接", "On demand · Connected") };
-      if (localProgress?.phase === "permission") return { tone: "is-warn", label: tr("按需 · 需授权", "On demand · Authorize") };
-      if (localProgress?.phase === "unbound") return { tone: "is-warn", label: tr("按需 · 未关联", "On demand · Unlinked") };
-      if (localProgress?.phase === "other") return { tone: "is-muted", label: tr("按需 · 其他标签页", "On demand · Other tab") };
-      if (localProgress?.phase === "error" || localState.offline) return { tone: "is-warn", label: tr("按需 · 已断开", "On demand · Offline") };
-      return { tone: "is-muted", label: tr("按需访问", "On demand") };
-    }
-    if (localAgentBound) {
-      if (localAgent?.online && localAgent.running) return { tone: "is-live", label: tr("本机 · 运行中", "PC · Running") };
-      if (localAgent?.online && localAgent.error) return { tone: "is-warn", label: tr("本机 · 有异常", "PC · Attention") };
-      if (localAgent?.online) return { tone: "is-ok", label: tr("本机 · 已连接", "PC · Online") };
-      if (localAgent && !localAgent.online) return { tone: "is-warn", label: tr("本机 · 离线", "PC · Offline") };
-      return { tone: "is-muted", label: tr("本机客户端", "PC Agent") };
-    }
-    if (paused) return { tone: "is-muted", label: tr("同步已暂停", "Sync paused") };
-    if (remoteComputer) {
-      const phase = remoteComputer.phase;
-      if (phase === "syncing" || phase === "pending") return { tone: "is-live", label: tr("远程 · 同步中", "Remote · Syncing") };
-      if (phase === "ready") return { tone: "is-ok", label: tr("远程 · 在线", "Remote · Online") };
-      return { tone: "is-warn", label: phase === "offline" ? tr("远程 · 离线", "Remote · Offline") : tr("远程 · 需处理", "Remote · Check sync") };
-    }
-    const conflicts = localProgress?.conflicts?.length ?? 0;
-    if (localProgress?.phase === "syncing") return { tone: "is-live", label: tr("本地 · 同步中", "Local · Syncing") };
-    if (conflicts > 0) return { tone: "is-warn", label: tr(`本地 · ${conflicts} 个冲突`, `Local · ${conflicts} conflicts`) };
-    if (localProgress?.phase === "error") return { tone: "is-warn", label: tr("本地 · 同步失败", "Local · Sync failed") };
-    if (localProgress?.phase === "permission") return { tone: "is-warn", label: tr("本地 · 需授权", "Local · Authorize") };
-    // Not synced since this page loaded: the pass that follows starts by itself, so it already reads as under way.
-    if (localProgress?.phase === "ready" && !localProgress.last) return { tone: "is-live", label: tr("本地 · 同步中", "Local · Syncing") };
-    if (localProgress?.phase === "ready" && localProgress.last) return { tone: "is-ok", label: tr("本地 · 已同步", "Local · Synced") };
-    return { tone: "is-muted", label: tr("本地副本", "Local copy") };
-  }, [localProject, localProgress, localAgentBound, localAgent, localState.offline, remoteComputer, paused]);
-
   const openLocalSettings = useCallback(() => {
     setSettingsStart("local");
     if (mobile) setScreen("settings");
@@ -1161,19 +1121,13 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                   </button>
                 )}
               </div>
-              <div className={localProject && localBadge ? "session-name has-local" : "session-name"}>
+              <div className={localProject ? "session-name has-local" : "session-name"}>
                 <h1 title={title}>{oneLine(title)}</h1>
-                {localProject && localBadge && (
-                  <button
-                    type="button"
-                    className="quiet-button local-shortcut"
-                    title={tr("管理同步和配对电脑", "Manage sync and paired PC")}
-                    onClick={openLocalSettings}
-                  >
-                    <span className={`local-dot ${localBadge.tone}`} aria-hidden="true" />
-                    {localBadge.label}
-                  </button>
-                )}
+                {localProject && <LocalMark
+                  mode={localProject.localMode} offline={localState.offline} agentBound={localAgentBound} agent={localAgent}
+                  mirror={Boolean(copy?.mirror)} paused={paused} computer={remoteComputer} progress={localProgress}
+                  onOpen={openLocalSettings}
+                />}
               </div>
               {(() => {
                 const isPinned = Boolean(prefs?.pinned?.includes(`${target.tool}:${target.id}`));

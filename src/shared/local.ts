@@ -24,6 +24,14 @@ export interface LocalProject {
    * project's top-level folders with a switch each; the account's own rules (`LocalSettings.exclude`) apply on top.
    */
   exclude?: string[];
+  /** Files synced although they are over MAX_FILE_BYTES, by exact path: the ones 强制同步 was pressed for. */
+  forced?: string[];
+}
+
+/** A file over MAX_FILE_BYTES that a listing came across, for the page to name with its size. */
+export interface LargeFile {
+  path: string;
+  size: number;
 }
 
 export interface FileTransfer {
@@ -60,15 +68,32 @@ export interface LocalView {
 }
 
 /**
- * The most one file may hold to be synced: a file travels whole, base64 in one request, and requests are capped at
- * 12 MiB (here and at the reverse proxy). There is no cap on how many files a project has or on their total size;
- * a big project only takes longer.
+ * The most one file may hold to be synced without being asked for. There is no cap on how many files a project has
+ * or on their total size; a big project only takes longer.
  */
-export const MAX_FILE_BYTES = 8 * 1024 * 1024;
+export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
 /**
- * What a listing gives in place of a hash for a file over MAX_FILE_BYTES. Such a file is left alone on both sides
- * and counted as skipped. It must still be listed: a path missing from a listing means the file was deleted.
+ * The most a file somebody chose to sync anyway (`LocalProject.forced`) may hold. Browsers hash and write a file from
+ * memory, so there has to be an end to it.
+ */
+export const MAX_FORCED_BYTES = 512 * 1024 * 1024;
+
+/**
+ * A file larger than this travels in pieces of this size: base64 in one request, and requests are capped at 12 MiB
+ * (here and at the reverse proxy).
+ */
+export const CHUNK_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The limit of pages and Windows clients from before files travelled in pieces, which do not send `X-Local-Chunks`.
+ * They end the whole pass on a file they cannot take, so what is over their limit is listed to them as LARGE.
+ */
+export const LEGACY_FILE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * What a listing gives in place of a hash for a file over MAX_FILE_BYTES that nobody forced. Such a file is left alone on
+ * both sides and counted as skipped. It must still be listed: a path missing from a listing means the file was deleted.
  */
 export const LARGE = "large";
 

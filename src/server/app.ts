@@ -440,7 +440,7 @@ export function createApp(
       if (local && url.pathname === "/api/local/mcp") {
         if (!fromThisPc(request) || request.headers.origin) throw new ApiError(403, "forbidden");
         if (request.method !== "POST") return sendJson(response, 405, { error: "method_not_allowed" });
-        const result = await local.bridge.rpc(request.headers.authorization, await readJson(request, 12 * 1024 * 1024));
+        const result = await local.bridge.rpc(request.headers.authorization, await readJson(request, 16 * 1024 * 1024));
         if (!result) return response.writeHead(202).end();
         return sendJson(response, 200, result);
       }
@@ -1574,7 +1574,7 @@ export function createApp(
   });
 
   const sockets = new WebSocketServer({ noServer: true });
-  const browserSockets = new WebSocketServer({ noServer: true, maxPayload: 12 * 1024 * 1024 });
+  const browserSockets = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   const openCommand = (url: URL, request: http.IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => {
     const tool = asTool(url.searchParams.get("tool"));
     const id = url.searchParams.get("id");

@@ -366,6 +366,7 @@ internal sealed class Session {
       log((remote ? "Remote compute / 远程计算 " : "Connected / 已连接 ") + project);
       using (sync = new ProjectSync(item.Origin, welcome["id"], item.Token, item.Folder, item.FolderId, item.State, token)) {
         sync.Progress = Progress;
+        sync.LargeFound = found => Send(new { type = "large", files = found });
         var syncingTask = Task.Run(() => BackgroundSync());
         Task files = Task.FromResult(0);
         Task running = null, preview = null, screenshot = null;

@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { antigravitySessionFile, decodeWorkspaceUri, listAntigravityMeta, parseAnnotationPbtxt } from "../src/catalog/antigravity";
+import { antigravitySessionFile, decodeWorkspaceUri, listAntigravityMeta, parseAnnotationPbtxt, readAntigravitySession } from "../src/catalog/antigravity";
 import { indexSessions, readCatalog, readSession } from "../src/catalog/readCatalog";
 import { slashCommands } from "../src/catalog/slashCommands";
 import { countToday } from "../src/catalog/todayStats";
@@ -572,5 +572,21 @@ console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", respo
     expect(quota?.title).toContain("Gemini Models");
     expect(quota?.title).toContain("Claude and GPT models");
     expect(quota?.title).toContain("95%");
+  });
+});
+
+describe("Antigravity transcripts read again", () => {
+  it("are parsed once while the file stays the same, and again once it grows", () => {
+    const root = path.join(mkdtempSync(path.join(tmpdir(), "agy-again-")), "antigravity-cli");
+    const logs = path.join(root, "brain", "c-1", ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    const file = path.join(logs, "transcript.jsonl");
+    writeFileSync(file, line({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2026-12-28T01:00:00Z", content: "第一句" }));
+    const first = readAntigravitySession(file, undefined, "E:\\work");
+    expect(first?.messages.some((message) => message.role === "user" && message.text === "第一句")).toBe(true);
+    expect(readAntigravitySession(file, undefined, "E:\\work")).toBe(first);
+    appendFileSync(file, line({ step_index: 1, source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2026-12-28T01:01:00Z", content: "第二句" }));
+    const grown = readAntigravitySession(file, undefined, "E:\\work");
+    expect(grown?.messages.filter((message) => message.role === "user").map((message) => message.text)).toEqual(["第一句", "第二句"]);
   });
 });

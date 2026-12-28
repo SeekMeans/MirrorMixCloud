@@ -139,6 +139,8 @@ export const RefreshIcon = () => (
     <path d="M13 2.8v2.6h-2.6" />
   </Icon>
 );
+export const AlertIcon = () => <Icon><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.4M8 10.9v.1" /></Icon>;
+export const PauseIcon = () => <Icon><path d="M5.8 4v8M10.2 4v8" /></Icon>;
 export const FolderIcon = () => (
   <Icon>
     <path d="M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.4 1.6H13c.7 0 1.2.5 1.2 1.2v6.2c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z" />

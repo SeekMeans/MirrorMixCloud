@@ -463,6 +463,13 @@ const FOLLOW_NEW_MS = 6 * 3_600_000;
 const ECHO_GRACE_MS = 15_000;
 /** What MirrorMixCloud says to a Claude session whose round its own restart cut off. Shown on the page as sent. */
 export const AUTO_CONTINUE_TEXT = "（MirrorMixCloud 自动继续）上一轮被服务重启打断了，请接着把没做完的做完。";
+/** How long Enter is pressed again on a message left in Codex's box, and how long its words may take to be drawn. */
+const CODEX_ENTER_MS = 12_000;
+const CODEX_DRAW_MS = 600;
+/** A Codex process this young may still be starting. */
+const CODEX_FRESH_MS = 20_000;
+/** How long the context sizes looked up for Codex sessions are reused before every session is scanned again. */
+const CODEX_CONTEXTS_MS = 5_000;
 /** A resumed session is asked to carry on only this soon after it was started again. */
 const CUT_OFF_WINDOW_MS = 10 * 60_000;
 /** The resume's own closing reply may carry a time a little before the process start was noted. */
@@ -472,8 +479,44 @@ const CODEX_STARTUP_RECEIPT_MS = 45_000;
 /** How long output may settle before the screen is checked for Claude Code's login menu. */
 const LOGIN_CHECK_MS = 400;
 
+/**
+ * What a sent message is recognised by in the tool's own record. All spacing is left out, not just tidied: Codex on
+ * Windows has dropped the line breaks of a pasted message, so "附件：⏎[图片] C:\a.png" came back as
+ * "附件：[图片] C:\a.png". A new session is only found by its first message, so one missing space left the page
+ * blank although Codex had answered.
+ */
 function sameWords(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
+  return text.replace(/\s+/g, "");
+}
+
+/** Ctrl+J, pressed and released, as Windows' console takes a key from a terminal (win32-input-mode). */
+const CONSOLE_CTRL_J = "\u001b[74;36;10;1;8;1_\u001b[74;36;10;0;8;1_";
+
+/**
+ * A message as Codex's terminal takes it: a bracketed paste, without the Enter that sends it. On Windows Codex drops
+ * the line breaks inside a paste (\n and \r alike), which ran the lines of a message together and glued several
+ * attachments into one path. Its own key for a new line, Ctrl+J, is kept, so there each line is pasted on its own.
+ */
+export function codexPaste(text: string, platform: NodeJS.Platform = process.platform): string {
+  const paste = (part: string) => `\u001b[200~${part}\u001b[201~`;
+  if (platform !== "win32") return paste(text);
+  return text.split(/\r\n|\r|\n/).map((line) => (line ? paste(line) : "")).join(CONSOLE_CTRL_J);
+}
+
+/**
+ * Where a message typed into Codex is on its screen: still in the input box (the last "›" row), already sent (an
+ * earlier "›" row), or not to be seen. A Codex that has just started can take the Enter after a paste as part of the
+ * paste: the words then sit in the box and no reply ever starts.
+ */
+export function codexMessageAt(lines: string[], text: string): "box" | "sent" | "unseen" {
+  const first = sameWords(text.split(/\r?\n/).find((line) => line.trim()) ?? "");
+  // A long first line wraps, so the row holds only its beginning.
+  const holds = lines
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("›"))
+    .map((line) => sameWords(line.slice(1)))
+    .map((shown) => Boolean(shown) && first.startsWith(shown));
+  return holds.at(-1) ? "box" : holds.includes(true) ? "sent" : "unseen";
 }
 
 export interface Supervisor {
@@ -839,13 +882,48 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     };
   };
 
+  /**
+   * The context size of a Codex session whose own record does not say (a new one, until its first reply is under way).
+   * Finding it takes a scan of every tool's sessions, and an open page asks five times a second: with two or three
+   * new sessions open the scans took all of the server's time, and a 7 MB attachment then needed over 20 seconds.
+   * So every page shares one scan, done again only after a few seconds.
+   */
+  let codexContexts = { at: 0, byId: new Map<string, number | undefined>() };
+  const codexContextOf = (id: string): number | undefined => {
+    if (Date.now() - codexContexts.at >= CODEX_CONTEXTS_MS) {
+      const byId = new Map(indexSessions(options.roots).codex.map((session) => [session.id, session.contextTokens]));
+      codexContexts = { at: Date.now(), byId };
+    }
+    return codexContexts.byId.get(id);
+  };
+
+  /**
+   * Presses Enter again while the message is still in Codex's box. Once a second at most: presses a busy Codex has yet
+   * to read add up, and one too many could answer a question that comes after the message.
+   */
+  const pressUntilSent = async (runtime: Runtime, terminal: PtyLike, text: string) => {
+    const started = Date.now();
+    let pressedAt = started;
+    // A Codex that is still starting may not have drawn the words yet; a long-running one draws them at once.
+    const drawnBy = started - (runtime.ptyStartedAt ?? 0) < CODEX_FRESH_MS ? started + CODEX_DRAW_MS : started;
+    while (runtime.pty === terminal && Date.now() - started < CODEX_ENTER_MS) {
+      const at = codexMessageAt(runtime.mirror.lines(), text);
+      if (at === "sent" || (at === "unseen" && Date.now() >= drawnBy)) return;
+      if (at === "box" && Date.now() - pressedAt >= 1_000) {
+        terminal.write("\r");
+        pressedAt = Date.now();
+      }
+      await pause(100);
+    }
+  };
+
   const modelOf = (tool: ToolId, id: string, stored: { model?: string; effort?: string; contextTokens?: number } | undefined) => {
     const cursorMeta = tool === "cursor" ? cursorChatMeta(options.roots.cursorStateDb, id) : null;
     const model = stored?.model || cursorMeta?.model || "";
     const contextTokens =
       stored?.contextTokens ??
       cursorMeta?.contextTokens ??
-      (tool === "codex" ? indexSessions(options.roots).codex.find((session) => session.id === id)?.contextTokens : undefined);
+      (tool === "codex" ? codexContextOf(id) : undefined);
     return {
       ...(model ? { model, ...(stored?.effort ? { effort: stored.effort } : {}) } : {}),
       ...(contextTokens !== undefined ? { contextTokens } : {}),
@@ -2097,7 +2175,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         const terminal = runtime.pty;
         runtime.codexPtySending = true;
         try {
-          terminal.write(`\u001b[200~${text}\u001b[201~`);
+          terminal.write(codexPaste(text));
           // Codex treats a fast text+Enter burst as pasted input. End the bracketed paste first,
           // then submit a separate key event once its input loop has consumed the text.
           await pause(200);
@@ -2109,6 +2187,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           if (/This conversation is read-only or unavailable[;,.]?\s+no\s+operation\s+was\s+sent/i.test(runtime.mirror.lines().join(" "))) {
             throw new ApiError(409, "codex_read_only");
           }
+          await pressUntilSent(runtime, terminal, text);
         } finally {
           runtime.codexPtySending = false;
         }
@@ -2273,10 +2352,12 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     if (runtime.tool === "codex") {
       // Codex takes the text as a bracketed paste, then Enter on its own once it has read the paste.
       const terminal = runtime.pty;
-      terminal.write(`\u001b[200~${text}\u001b[201~`);
+      terminal.write(codexPaste(text));
       await pause(200);
       if (runtime.pty !== terminal || asksForCodexUpdate(runtime.mirror.lines())) throw new ApiError(502, failure);
       terminal.write("\r");
+      await pause(200);
+      await pressUntilSent(runtime, terminal, text);
     } else {
       const terminal = runtime.pty;
       await typeIntoClaude(terminal, text, () => runtime.pty === terminal);
