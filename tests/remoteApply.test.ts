@@ -165,6 +165,7 @@ function setup(
   previewPort?: number,
   post: (url: string, raw: unknown) => Promise<ApiResponse> = dns.post,
   lbDomain?: string,
+  pollMs: (status: string) => number = () => 0,
 ) {
   const frpc = path.join(dir, "frpc.exe");
   writeFileSync(frpc, "");
@@ -185,7 +186,7 @@ function setup(
     unseal: (sealed) => sealed.replace(/^sealed:/, ""),
     retryMs: () => 60_000,
     post,
-    pollMs: () => 0,
+    pollMs,
   });
   return { dir, tunnel, dns, runs: fake.runs, configs };
 }
@@ -399,6 +400,50 @@ describe("binding this computer", () => {
     dns.setDown(true);
     await expect(tunnel.refresh()).rejects.toMatchObject({ code: "api_unreachable" });
     expect(tunnel.view().binding.error).toBe("连不上 https://dns.test，稍后会再试。");
+    // It answers again: the notice goes with the first thing that succeeds, not at the next poll.
+    dns.setDown(false);
+    await tunnel.bindCode();
+    expect(tunnel.view().binding.error).toBeUndefined();
+    tunnel.dispose();
+  });
+
+  it("sends a request again when it got no answer, without reporting it, but never 申请", async () => {
+    const dns = fakeDnsMgr();
+    let lose = 0;
+    const sent: string[] = [];
+    const { tunnel } = setup(undefined, dns, undefined, async (url, raw) => {
+      sent.push(new URL(url).pathname);
+      if (lose-- > 0) throw new Error("timeout");
+      return dns.post(url, raw);
+    });
+    lose = 1;
+    await expect(tunnel.apply("office")).rejects.toMatchObject({ code: "api_unreachable" });
+    expect(sent).toEqual(["/api/site/apply"]);
+    lose = 0;
+    await tunnel.apply("office");
+    dns.approve("office");
+    await tunnel.refresh();
+    sent.length = 0;
+    lose = 1;
+    await tunnel.refresh();
+    expect(sent).toEqual(["/api/site/status", "/api/site/status"]);
+    expect(tunnel.view().binding).toMatchObject({ bound: true });
+    expect(tunnel.view().binding.error).toBeUndefined();
+    tunnel.dispose();
+  });
+
+  it("asks again soon after 连不上, not at the next quiet poll", async () => {
+    const dns = fakeDnsMgr();
+    const { tunnel } = setup(undefined, dns, undefined, dns.post, undefined, (status) => (status === "pending" ? 20 : 60_000));
+    await tunnel.apply("office");
+    dns.approve("office");
+    await tunnel.refresh();
+    dns.setDown(true);
+    await expect(tunnel.refresh()).rejects.toMatchObject({ code: "api_unreachable" });
+    dns.setDown(false);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(tunnel.view().binding).toMatchObject({ bound: true });
+    expect(tunnel.view().binding.error).toBeUndefined();
     tunnel.dispose();
   });
 });
