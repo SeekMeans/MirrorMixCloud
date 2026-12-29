@@ -129,7 +129,7 @@ export const PLUGINS: PluginInfo[] = [
   {
     id: "git",
     get name() {
-      return tr("Git 管理", "Git manager");
+      return tr("仓库管理", "Repo manager");
     },
     get lead() {
       return tr(
