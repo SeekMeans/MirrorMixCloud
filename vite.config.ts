@@ -1,8 +1,9 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import { bootProgress } from "./scripts/bootProgress";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), bootProgress()],
   root: "client",
   build: {
     outDir: "../dist",
