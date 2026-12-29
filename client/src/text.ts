@@ -141,6 +141,8 @@ const ERRORS: Record<string, [string, string]> = {
     "Cursor 窗口是最小化的，读不到里面的对话，命令行也没能接手回复。把 Cursor 窗口还原（不用放到最前面），再发送一次。",
     "The Cursor window is minimized, so its chat cannot be read, and the command line could not take over. Restore the window (it need not be in front), then send again.",
   ],
+  tool_not_allowed: ["你的角色不能使用这个 AI 工具，需要的话请联系管理员。", "Your role does not include this AI tool. Ask the admin if you need it."],
+  model_not_allowed: ["你的角色不能使用这个模型，请换一个。", "Your role does not include this model. Pick another."],
   tool_offline: ["这台电脑上没找到这个工具的命令行。按帮助里的说明装好并登录后再试。", "This tool's command line was not found on this computer. Install and sign in to it as Help describes, then try again."],
   missing_workspace: ["工作区目录已经不在了，这条会话只能查看。", "The workspace folder is gone, so this conversation is view only."],
   no_question: ["它已经不在问这个问题了，可能已经在工具里答过。", "It is no longer asking this; it may have been answered in the tool."],

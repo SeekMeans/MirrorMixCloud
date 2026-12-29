@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { apiRequest } from "./api";
+import { CLAUDE_ROLE_MODELS, MODEL_TOOLS, ROLE_TOOLS, type Role, type RoleTools } from "../../src/shared/roles";
+import { api, apiRequest, type ToolId } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RefreshIcon, Spinner } from "./icons";
 import { tr } from "./i18n";
+import { modelName } from "./modelName";
 import { byServer } from "./platform";
+import { Select } from "./Select";
+import { toolName } from "./text";
 
 /** One user as the server lists them. */
 export interface UserRow {
@@ -13,6 +17,8 @@ export interface UserRow {
   disabled: boolean;
   /** Reaches everything from their own address and sees the usage. */
   admin: boolean;
+  /** The id of the role that says which AI tools and models they may use; empty for none. */
+  role: string;
   folder: string;
   folderExists: boolean;
 }
@@ -29,6 +35,8 @@ export interface UserAddress {
 export interface UsersPayload {
   root: string;
   users: UserRow[];
+  /** Absent from a server older than roles. */
+  roles?: Role[];
   domain: string;
   addresses: Record<string, UserAddress>;
 }
@@ -55,6 +63,14 @@ function errorText(failure: Failure | undefined): string {
       return tr(`密码至少 ${PASSWORD_MIN} 位。`, `The password needs at least ${PASSWORD_MIN} characters.`);
     case "bad_settings_file":
       return tr("用户文件夹里的 .claude/settings.json 不是有效的 JSON，没有改动它。修好或删掉后再试。", "The user folder's .claude/settings.json is not valid JSON and was left alone. Fix or remove it, then try again.");
+    case "bad_role":
+      return tr("给角色起个名字。", "Give the role a name.");
+    case "role_exists":
+      return tr("已经有同名的角色了。", "A role with this name already exists.");
+    case "role_in_use":
+      return tr("还有用户绑定着这个角色，先给他们换一个角色。", "Users still have this role. Give them another one first.");
+    case "unknown_role":
+      return tr("这个角色已经不在了，刷新后再试。", "That role is gone. Refresh and try again.");
     case "local_only":
       return tr("这台 MirrorMixCloud 只允许在本机打开用户管理。", "This MirrorMixCloud only opens user management on the computer itself.");
     case "api_unreachable":
@@ -72,6 +88,131 @@ function addressText(address: UserAddress | undefined): { label: string; tone: "
   if (address.state === "starting") return { label: tr("正在连接", "Connecting"), tone: "is-pending" };
   if (address.state === "error") return { label: tr("没有连上", "Not connected"), tone: "is-pending" };
   return { label: tr("已通过，外网访问未开启", "Approved; remote access is off"), tone: "" };
+}
+
+/** What a role allows, in a line: each tool, and its models where the role names any. */
+export function roleSummary(tools: RoleTools): string {
+  const parts = ROLE_TOOLS.filter((tool) => tools[tool]).map((tool) => {
+    const models = tools[tool] ?? [];
+    return toolName[tool] + (models.length ? tr(`（${models.map(modelName).join("、")}）`, ` (${models.map(modelName).join(", ")})`) : "");
+  });
+  return parts.length ? parts.join(tr("；", "; ")) : tr("没有可用的 AI 工具", "No AI tools");
+}
+
+/**
+ * The tools of a role being edited: a switch for each, and under Claude Code and Codex the models to keep its users
+ * to. None ticked means every model. The other tools choose their model in their own app, so they have no list.
+ */
+export function RoleToolsEditor({ tools, codexModels = [], onChange }: {
+  tools: RoleTools;
+  /** What the installed Codex offers, to tick; ids can be typed in as well. */
+  codexModels?: string[];
+  onChange: (tools: RoleTools) => void;
+}) {
+  const [typed, setTyped] = useState<Partial<Record<ToolId, string>>>({});
+  const setModels = (tool: ToolId, models: string[]) => onChange({ ...tools, [tool]: models });
+  return (
+    <ul className="role-tools">
+      {ROLE_TOOLS.map((tool) => {
+        const models = tools[tool];
+        const on = models !== undefined;
+        const offered = tool === "claude" ? CLAUDE_ROLE_MODELS : tool === "codex" ? codexModels : [];
+        const choices = [...new Set([...offered, ...(models ?? [])])];
+        const draft = (typed[tool] ?? "").trim();
+        const add = () => {
+          if (!draft || /\s/.test(draft) || draft.startsWith("-")) return;
+          if (!models?.includes(draft)) setModels(tool, [...(models ?? []), draft]);
+          setTyped({ ...typed, [tool]: "" });
+        };
+        return (
+          <li key={tool}>
+            <div className="role-tool-head">
+              <strong>{toolName[tool]}</strong>
+              <button
+                type="button"
+                className="switch"
+                role="switch"
+                aria-checked={on}
+                aria-label={toolName[tool]}
+                onClick={() => {
+                  const next = { ...tools };
+                  if (on) delete next[tool];
+                  else next[tool] = [];
+                  onChange(next);
+                }}
+              >
+                <span />
+              </button>
+            </div>
+            {on && !MODEL_TOOLS.includes(tool) && (
+              <p className="remote-hint">{tr("模型在这个工具自己的设置里选，这里只决定能不能用。", "Its model is chosen in the tool's own settings; this only decides whether it can be used.")}</p>
+            )}
+            {on && MODEL_TOOLS.includes(tool) && (
+              <div className="role-models">
+                <p className="remote-hint">
+                  {models!.length
+                    ? tool === "codex"
+                      ? tr("只能用选中的模型；会话固定在第一个选中的模型上。", "Only the chosen models; sessions run on the first one chosen.")
+                      : tr("只能用选中的模型。", "Only the chosen models can be used.")
+                    : tr("全部模型都可以用。点选下面的模型可以只允许其中几个。", "Every model can be used. Pick models below to allow only those.")}
+                </p>
+                <div className="role-chips">
+                  {choices.map((id) => {
+                    const picked = models!.includes(id);
+                    return (
+                      <button key={id} type="button" className={picked ? "role-chip is-on" : "role-chip"} aria-pressed={picked} title={id}
+                        onClick={() => setModels(tool, picked ? models!.filter((item) => item !== id) : [...models!, id])}>
+                        {modelName(id)}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="role-model-add">
+                  <input
+                    value={typed[tool] ?? ""}
+                    placeholder={tool === "codex" ? tr("其他模型 ID，如 gpt-6.2-sol", "Another model ID, e.g. gpt-6.2-sol") : tr("其他模型 ID，如 claude-opus-5-5", "Another model ID, e.g. claude-opus-5-5")}
+                    aria-label={toolName[tool] + " · " + tr("模型 ID", "Model ID")}
+                    spellCheck={false}
+                    onChange={(event) => setTyped({ ...typed, [tool]: event.target.value })}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                      // Enter adds the id; it must not confirm the dialog around it.
+                      event.preventDefault();
+                      event.stopPropagation();
+                      add();
+                    }}
+                  />
+                  <button type="button" className="quiet-button" disabled={!draft || /\s/.test(draft) || draft.startsWith("-")} onClick={add}>
+                    {tr("添加", "Add")}
+                  </button>
+                </div>
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** One role in the list: its name, what it allows, and how many users have it. */
+export function RoleRow({ role, users, onEdit, onRemove }: { role: Role; users: number; onEdit: () => void; onRemove: () => void }) {
+  return (
+    <li>
+      <div className="remote-record-main">
+        <strong>{role.name}</strong>
+        <span className="remote-badge">{tr(`${users} 个用户`, `${users} users`)}</span>
+      </div>
+      <div className="users-actions">
+        <button type="button" className="link-button" onClick={onEdit}>{tr("编辑", "Edit")}</button>
+        <button type="button" className="link-button is-warning" disabled={users > 0}
+          title={users > 0 ? tr("还有用户绑定着这个角色。", "Users still have this role.") : ""} onClick={onRemove}>
+          {tr("删除", "Remove")}
+        </button>
+      </div>
+      <div className="remote-record-token"><span>{roleSummary(role.tools)}</span></div>
+    </li>
+  );
 }
 
 /**
@@ -92,6 +233,12 @@ export function UsersPanel() {
   const [resetFor, setResetFor] = useState<string | null>(null);
   const [resetPassword, setResetPassword] = useState("");
   const [removing, setRemoving] = useState<UserRow | null>(null);
+  /** The role a new user starts with. */
+  const [role, setRole] = useState("");
+  /** The role in the dialog: a new one, or an existing one by its id. */
+  const [roleEdit, setRoleEdit] = useState<{ id?: string; name: string; tools: RoleTools } | null>(null);
+  const [removingRole, setRemovingRole] = useState<Role | null>(null);
+  const [codexModels, setCodexModels] = useState<string[]>([]);
 
   const take = useCallback((next: UsersPayload) => {
     setData(next);
@@ -135,9 +282,24 @@ export function UsersPanel() {
   };
 
   const addUser = async () => {
-    const ok = await run("add", () => apiRequest<UsersPayload>("/api/users", json("POST", { slug: slug.trim().toLowerCase(), name, password })));
+    const ok = await run("add", () => apiRequest<UsersPayload>("/api/users", json("POST", { slug: slug.trim().toLowerCase(), name, password, ...(role ? { role } : {}) })));
     if (ok) setAdding(false);
   };
+
+  const openRole = (existing?: Role) => {
+    setError("");
+    setRoleEdit(existing ? { id: existing.id, name: existing.name, tools: existing.tools } : { name: "", tools: { claude: [], codex: [] } });
+    // What the installed Codex offers, to tick. A server that cannot say leaves the ids to be typed in.
+    if (!codexModels.length) void api.codexModels().then((result) => setCodexModels(result.models.map((item) => item.id)), () => undefined);
+  };
+  const saveRole = async () => {
+    if (!roleEdit) return;
+    const { id, name: roleName, tools } = roleEdit;
+    const ok = await run("role", () => apiRequest<UsersPayload>(id ? `/api/users/roles/${id}` : "/api/users/roles", json(id ? "PUT" : "POST", { name: roleName, tools })));
+    if (ok) setRoleEdit(null);
+  };
+  const roles = data?.roles ?? [];
+  const roleOptions = [{ value: "", label: tr("不限制", "No limit"), hint: tr("可以用全部 AI 工具和模型", "Every AI tool and model") }, ...roles.map((item) => ({ value: item.id, label: item.name, hint: roleSummary(item.tools) }))];
 
   // The server asks the address server again; if that fails the list is still read again, with the reason shown.
   const refresh = () => void run("refresh", () => apiRequest<UsersPayload>("/api/users/refresh", json("POST"))).then((ok) => (ok ? undefined : load()));
@@ -146,6 +308,7 @@ export function UsersPanel() {
     setSlug("");
     setName("");
     setPassword("");
+    setRole("");
     setError("");
     setAdding(true);
   };
@@ -215,6 +378,23 @@ export function UsersPanel() {
 
       <section className="users-block">
         <div className="users-block-head">
+          <h3>{tr(`角色（${roles.length}）`, `Roles (${roles.length})`)}</h3>
+          <button type="button" className="quiet-button" onClick={() => openRole()}>{tr("添加角色", "Add role")}</button>
+        </div>
+        {roles.length === 0 ? (
+          <p className="remote-hint">{tr("还没有角色。角色决定用户能用哪些 AI 工具和模型；没有绑定角色的用户不受限制。", "No roles yet. A role decides which AI tools and models its users can use; a user with no role is not limited.")}</p>
+        ) : (
+          <ul className="remote-records users-list">
+            {roles.map((item) => (
+              <RoleRow key={item.id} role={item} users={data.users.filter((user) => user.role === item.id).length}
+                onEdit={() => openRole(item)} onRemove={() => setRemovingRole(item)} />
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="users-block">
+        <div className="users-block-head">
           <h3>{tr(`用户（${data.users.length}）`, `Users (${data.users.length})`)}</h3>
           <div className="users-head-actions">
             <button type="button" className="quiet-button" disabled={busy === "refresh"} title={tr("重新查询地址的审核和连接状态", "Check the addresses' review and connection state again")} onClick={refresh}>
@@ -277,6 +457,14 @@ export function UsersPanel() {
                     <span>{tr("文件夹：", "Folder: ")}<code>{user.folder}</code>{!user.folderExists && tr("（不存在）", " (missing)")}</span>
                     {address && address.application !== "none" && <span>{tr("地址：", "Address: ")}<code>{address.url}</code></span>}
                   </div>
+                  {roles.length > 0 && (
+                    <div className="users-role">
+                      <span>{tr("角色", "Role")}</span>
+                      <Select ariaLabel={user.name + " · " + tr("角色", "Role")} value={user.role} options={roleOptions} disabled={busy === `role:${user.slug}`}
+                        onChange={(value) => void run(`role:${user.slug}`, () => apiRequest<UsersPayload>(`/api/users/${user.slug}`, json("PUT", { role: value || null })))} />
+                      {user.admin && user.role && <span className="remote-hint">{tr("管理员不受角色限制", "Admins are not limited by their role")}</span>}
+                    </div>
+                  )}
                   {address && (address.message || address.stateMessage) && <p className="remote-message">{address.message || address.stateMessage}</p>}
                   {resetFor === user.slug && (
                     <form
@@ -335,6 +523,12 @@ export function UsersPanel() {
               {tr("密码", "Password")}
               <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" />
             </label>
+            {roles.length > 0 && (
+              <div className="remote-slug">
+                {tr("角色", "Role")}
+                <Select ariaLabel={tr("角色", "Role")} value={role} options={roleOptions} onChange={setRole} />
+              </div>
+            )}
           </div>
           {slug.trim() && (
             <p className="remote-hint">
@@ -349,6 +543,43 @@ export function UsersPanel() {
             </p>
           )}
         </ConfirmDialog>
+      )}
+
+      {roleEdit && (
+        <ConfirmDialog
+          title={roleEdit.id ? tr("编辑角色", "Edit role") : tr("添加角色", "Add a role")}
+          confirmLabel={tr("保存", "Save")}
+          busyLabel={tr("正在保存", "Saving")}
+          focusField
+          busy={busy === "role"}
+          error={error}
+          confirmDisabled={!roleEdit.name.trim()}
+          onCancel={() => setRoleEdit(null)}
+          onConfirm={() => void saveRole()}
+        >
+          <div className="users-fields is-stacked">
+            <label className="remote-slug">
+              {tr("角色名称", "Role name")}
+              <input value={roleEdit.name} maxLength={64} placeholder={tr("例如：开发、实习生", "For example: Developers, Interns")} autoComplete="off"
+                onChange={(event) => setRoleEdit({ ...roleEdit, name: event.target.value })} />
+            </label>
+          </div>
+          <RoleToolsEditor tools={roleEdit.tools} codexModels={codexModels} onChange={(tools) => setRoleEdit({ ...roleEdit, tools })} />
+          <p className="remote-hint">{tr("保存后马上生效；已经在运行的会话要重新接入后，模型限制才会用上。", "Takes effect once saved; a session already running picks up a model limit when it is reconnected.")}</p>
+        </ConfirmDialog>
+      )}
+
+      {removingRole && (
+        <ConfirmDialog
+          title={tr(`删除角色“${removingRole.name}”？`, `Remove the role "${removingRole.name}"?`)}
+          confirmLabel={tr("删除", "Remove")}
+          busyLabel={tr("正在删除", "Removing")}
+          danger
+          busy={busy === "role-remove"}
+          error={error}
+          onCancel={() => setRemovingRole(null)}
+          onConfirm={() => void run("role-remove", () => apiRequest<UsersPayload>(`/api/users/roles/${removingRole.id}`, json("DELETE"))).then((ok) => ok && setRemovingRole(null))}
+        />
       )}
 
       {removing && (

@@ -28,6 +28,7 @@ import { createPreviewPickStore, PreviewPickError, type PreviewPickStore } from 
 import { ATTACHMENTS_FOLDER, saveUpload, UploadError } from "./uploads";
 import { WorkflowError, type WorkflowEngine } from "../workflow/engine";
 import { ModelError, type ModelStore } from "../models/modelStore";
+import { modelAllowed, ROLE_TOOLS } from "../shared/roles";
 import { readScript, SCRIPT_KINDS, scriptPrompt, type ScriptKind } from "../models/scriptWriter";
 import { UserError, type UserRecord, type UserStore } from "../users/userStore";
 import type { UsageStore } from "../users/usageStore";
@@ -346,9 +347,25 @@ export function createApp(
     const token = readCookie(request.headers.cookie, SESSION_COOKIE);
     return Boolean(token && sessions.user(token) === loginName(request));
   };
+  /** What a user's role lets them use; null when nothing is held back (the owner, an admin, a user with no role). */
+  const accessOf = (member: UserRecord | null) => (member && users ? users.access(member.slug) : null);
+  /** A user works only with the AI tools their role names. */
+  const refuseTool = (member: UserRecord | null, tool: ToolId) => {
+    const access = accessOf(member);
+    if (access && !access.tools[tool]) throw new ApiError(403, "tool_not_allowed");
+  };
+  /**
+   * `/model <name>` is how the page switches a Claude session's model, and it travels as a message: one that asks
+   * for a model outside the user's role is not passed on.
+   */
+  const refuseModel = (member: UserRecord | null, tool: ToolId, text: unknown) => {
+    const asked = tool === "claude" && typeof text === "string" ? /^\s*\/model\s+(\S+)/.exec(text)?.[1] : undefined;
+    if (asked && !modelAllowed(accessOf(member)?.tools.claude, asked)) throw new ApiError(403, "model_not_allowed");
+  };
   /** A user may only reach sessions whose project is in their own folder; anything else is not there for them. */
   const scopeSession = (member: UserRecord | null, tool: ToolId, id: string) => {
     if (!member && !local) return;
+    refuseTool(member, tool);
     let cwd = "";
     try {
       cwd = supervisor.getSession(tool, id).workspacePath;
@@ -490,6 +507,15 @@ export function createApp(
         const active = () => users.view().users.filter((user) => !user.disabled).map((user) => user.slug);
         try {
           const match = url.pathname.match(/^\/api\/users(?:\/(root)|\/([a-z0-9-]{1,63})(\/apply)?)?$/);
+          // 角色: POST /api/users/roles adds one; PUT and DELETE /api/users/roles/<id> change and remove it.
+          const role = url.pathname.match(/^\/api\/users\/roles(?:\/([a-f0-9-]{36}))?$/);
+          if (role && (role[1] ? request.method === "PUT" || request.method === "DELETE" : request.method === "POST")) {
+            if (request.method === "DELETE") users.removeRole(role[1]);
+            else users.saveRole(await readJson<{ name?: unknown; tools?: unknown }>(request, 64 * 1024), role[1]);
+            // Sessions already open are looked at again, so a tool just taken away stops being shown at once.
+            checkLinks();
+            return sendJson(response, 200, usersView());
+          }
           if (!match) return sendJson(response, 404, { error: "not_found" });
           const [, root, slug, apply] = match;
           if (!root && !slug && request.method === "GET") return sendJson(response, 200, usersView());
@@ -509,12 +535,12 @@ export function createApp(
             return sendJson(response, 200, usersView());
           }
           if (!root && !slug && request.method === "POST") {
-            users.add(await readJson<{ slug?: unknown; name?: unknown; password?: unknown }>(request, 8_192));
+            users.add(await readJson<{ slug?: unknown; name?: unknown; password?: unknown; role?: unknown }>(request, 8_192));
             remote?.setUsers?.(active());
             return sendJson(response, 200, usersView());
           }
           if (slug && !apply && request.method === "PUT") {
-            const body = await readJson<{ name?: unknown; password?: unknown; disabled?: unknown; admin?: unknown }>(request, 8_192);
+            const body = await readJson<{ name?: unknown; password?: unknown; disabled?: unknown; admin?: unknown; role?: unknown }>(request, 8_192);
             users.update(slug, body);
             // A new password, a stop or a change of admin signs the user out everywhere, so the new rights apply at once.
             if (body.password !== undefined || body.disabled === true || body.admin !== undefined) {
@@ -1157,7 +1183,14 @@ export function createApp(
         if (request.method === "GET" || request.method === "PUT") {
           const own = settings.read();
           // A member sees their own pins, never the owner's.
-          const shown = member ? { ...own, pinned: settings.memberPins(pinKey(member)) } : own;
+          const access = accessOf(member);
+          const shown = member
+            ? {
+              ...own, pinned: settings.memberPins(pinKey(member)),
+              // Only the tools of the user's role, and what it allows of each, so the page offers nothing else.
+              ...(access ? { tools: own.tools.filter((tool) => access.tools[tool]), access } : {}),
+            }
+            : own;
           return sendJson(response, 200, { ...shown, status: settings.status(), host: os.hostname(), platform: process.platform, capabilities: supervisor.capabilities() });
         }
       }
@@ -1166,6 +1199,8 @@ export function createApp(
           const folder = users.folder(member.slug);
           if (!folder) return sendJson(response, 409, { error: "no_root" });
           const catalog = memberCatalog(supervisor.catalog(), folder, (target) => users.inside(member.slug, target));
+          const access = accessOf(member);
+          if (access) for (const tool of ROLE_TOOLS) if (!access.tools[tool]) catalog[tool] = [];
           return sendJson(response, 200, local?.catalog(catalog, member) ?? catalog);
         }
         const catalog = users ? ownedCatalog(supervisor.catalog(), userOwners()) : supervisor.catalog();
@@ -1261,6 +1296,7 @@ export function createApp(
         const body = await readJson<{ tool: string; workspacePath?: string; name?: string; folder?: string; openFolder?: boolean }>(request);
         const tool = asTool(body.tool);
         if (!tool) return sendJson(response, 400, { error: "bad_request" });
+        refuseTool(member, tool);
         requireUsable(tool);
         const name = cleanSessionName(body.name);
         if (member && users) {
@@ -1541,6 +1577,7 @@ export function createApp(
         if (!tool) return sendJson(response, 400, { error: "bad_request" });
         requireUsable(tool);
         scopeSession(member, tool, body.id);
+        refuseModel(member, tool, body.text);
         await supervisor.send(tool, body.id, body.text, body.replaceDraft === true ? { replaceDraft: true } : undefined);
         return sendJson(response, 200, { ok: true });
       }
@@ -1550,6 +1587,7 @@ export function createApp(
         if (!tool) return sendJson(response, 400, { error: "bad_request" });
         requireUsable(tool);
         scopeSession(member, tool, body.id);
+        refuseModel(member, tool, body.text);
         await supervisor.sendNow(tool, body.id, body.text);
         return sendJson(response, 200, { ok: true });
       }

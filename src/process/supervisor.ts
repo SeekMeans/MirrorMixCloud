@@ -348,6 +348,8 @@ export interface SupervisorOptions {
   queueCodex?: (id: string, cwd: string, text: string) => Promise<void>;
   /** Extra Codex options for a session in `cwd`: 用户管理 fences a user's folder in with Codex's sandbox. */
   codexArgsFor?: (cwd: string) => string[];
+  /** The models a Claude Code started in `cwd` is kept to (a role of 用户管理); [] or absent for no limit. */
+  claudeModelsFor?: (cwd: string) => string[];
 }
 
 const MAX_TEXT = 100_000;
@@ -1140,7 +1142,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     let pty: PtyLike;
     try {
       const extra = tool === "codex" ? options.codexArgsFor?.(cwd) ?? [] : [];
-      pty = options.spawn({ ...launchSpec(tool, cwd, options.bins, sessionId, [...codexOptions, ...extra], newSessionId, initialPrompt), cols: 100, rows: 28 });
+      pty = options.spawn({ ...launchSpec(tool, cwd, options.bins, sessionId, [...codexOptions, ...extra], newSessionId, initialPrompt, tool === "claude" ? options.claudeModelsFor?.(cwd) ?? [] : []), cols: 100, rows: 28 });
     } catch {
       throw new ApiError(500, "failed");
     }

@@ -6316,6 +6316,27 @@ button.pref-row:active { background: var(--rail); }
 .users-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; }
 .users-list .remote-record-token code { font-family: var(--mono); color: var(--ink); overflow-wrap: anywhere; }
 .users-reset { grid-column: 1 / -1; align-items: flex-end; }
+/* A user's role, on a line of its own under the folder: a caption and the dropdown, no wider than it needs. */
+.users-role { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--muted); font-size: 12.5px; }
+.users-role .mm-select { flex: 0 1 240px; min-width: 150px; }
+/* A role's tools: one row each with its switch, and under it the models to keep to. */
+.role-tools { display: grid; margin: 12px 0 10px; padding: 0; list-style: none; border: 1px solid var(--line-soft); border-radius: 10px; }
+.role-tools > li { display: grid; gap: 8px; padding: 10px 12px; min-width: 0; }
+.role-tools > li + li { border-top: 1px solid var(--line-soft); }
+.role-tool-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.role-tool-head strong { font-size: 14px; font-weight: 600; }
+.role-tools .remote-hint { margin: 0; }
+.role-models { display: grid; gap: 8px; }
+.role-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.role-chips:empty { display: none; }
+.role-chip { height: 28px; padding: 0 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
+.role-chip:hover { border-color: var(--faint); color: var(--ink); }
+.role-chip.is-on { border-color: var(--signal); background: var(--signal-soft); color: var(--signal); font-weight: 600; }
+.role-chip:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+.role-model-add { display: flex; gap: 8px; }
+.role-model-add input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 13px; }
+.role-model-add input:focus { outline: 2px solid var(--signal); outline-offset: 0; border-color: transparent; }
+@media (max-width: 640px) { .role-chip { height: 34px; } .role-model-add input { height: 40px; font-size: 16px; } }
 .users .remote-hint code { font-family: var(--mono); color: var(--ink); }
 
 /* 用量统计: one colour per user, the same in both charts and in the legend. */

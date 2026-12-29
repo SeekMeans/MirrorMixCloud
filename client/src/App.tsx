@@ -1428,6 +1428,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                       command={modelCommand}
                       model={meta.model}
                       effort={meta.effort}
+                      allowed={prefs?.access?.tools[meta.tool]}
                       canSwitch={Boolean(meta.modelSwitch && meta.sendEnabled)}
                       busy={turnOpen(state)}
                       onSwitch={send}

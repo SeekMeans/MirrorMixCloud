@@ -291,6 +291,7 @@ const supervisor = createSupervisor({
     cwd.split(/[\\/]/).some((part) => /^local-[a-f0-9-]{36}$/i.test(part)),
   messageLogDir: path.join(dataHome, "message-logs"),
   codexArgsFor: codexGuard,
+  claudeModelsFor: (cwd) => users.claudeModels(cwd),
   desktopOnly,
   roots,
   listProcesses,
