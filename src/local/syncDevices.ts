@@ -29,7 +29,22 @@ const timeout = 75_000; // Background tabs can wake only once a minute.
 
 export class SyncDevices {
   private live = new Map<string, Presence>();
+  /** When each of an account's browsers last reported at all, whatever projects it holds: 执行机's 在线. */
+  private seen = new Map<string, number>();
   constructor(private store: LocalStore) {}
+
+  touch(owner: string, device: string) {
+    this.seen.set(owner + "/" + device, Date.now());
+  }
+
+  online(owner: string, device: string) {
+    return Date.now() - (this.seen.get(owner + "/" + device) ?? 0) <= timeout;
+  }
+
+  forget(owner: string, device: string) {
+    this.seen.delete(owner + "/" + device);
+    for (const key of this.live.keys()) if (key.startsWith(owner + "/") && key.endsWith("/" + device)) this.live.delete(key);
+  }
 
   clear(owner: string, project = "") {
     for (const [key, status] of this.live) {

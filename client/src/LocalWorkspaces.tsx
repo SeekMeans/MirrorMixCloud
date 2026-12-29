@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import type { FileTransfer, LargeFile, LocalProject, LocalSettings, LocalView, SyncDevice } from "../../src/shared/local";
+import type { FileTransfer, LargeFile, LocalMachine, LocalProject, LocalSettings, LocalView, SyncDevice } from "../../src/shared/local";
 import { alwaysExcluded, excluded, MAX_FILE_BYTES, MAX_FORCED_BYTES, usesCopy } from "../../src/shared/local";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AgentSyncProgress, LocalAgentPanel } from "./LocalAgentPanel";
 import { Select } from "./Select";
-import { ClockIcon, ComputerIcon, FolderIcon } from "./icons";
+import { ClockIcon, ComputerIcon, FolderIcon, TrashIcon } from "./icons";
 import { differing, syncForced, useLocalState, type LocalProgress } from "./LocalSyncHost";
 import { browserSupported, computerName, forgetBinding, getBinding, pickFolder, projectLock, renameComputer, setBinding } from "./localBindings";
 import { localApi, type Resolution } from "./localSync";
@@ -37,6 +37,7 @@ export function localProblemText(code?: string) {
     case "user_disabled": return tr("当前账号已被停用。", "This account is disabled.");
     case "forbidden": return tr("当前会话无权访问该本地工作区，请刷新后重试。", "Access denied for this local workspace. Refresh and try again.");
     case "duplicate": return tr("这个文件夹与已关联的目录重叠。", "This folder overlaps an existing connection.");
+    case "local_machine": return tr("请先在「基本配置」的执行机列表里添加本机。", "Add this computer under Basics → Computers first.");
     case "offline": return tr("连接已断开，正在重试。", "Disconnected. Reconnecting…");
     case "local_invalid": return tr("请检查名称、保留时间和排除规则。", "Check the name, retention time and exclusions.");
     default: return tr("操作失败，请检查网络、文件夹权限和浏览器存储。", "Check your connection, folder access and browser storage.");
@@ -272,6 +273,8 @@ export function localModeLabel(mode: LocalSettings["mode"]) {
 
 async function link(view: LocalView, existing?: LocalProject) {
   const handle = await pickFolder();
+  // Only a computer on the 执行机 list links folders (the owner's decision, 2026-12-29); the page offers this to no other.
+  if (!view.machines?.some((machine) => machine.id === view.thisDevice)) throw new Error("local_machine");
   for (const project of view.projects) {
     const previous = await getBinding(view.owner, project.id);
     if (!previous) continue;
@@ -295,6 +298,88 @@ async function link(view: LocalView, existing?: LocalProject) {
   return project;
 }
 
+const modeOptions = () => [
+  { value: "persistent", label: localModeLabel("persistent"), icon: <FolderIcon /> },
+  { value: "temporary", label: localModeLabel("temporary"), icon: <ClockIcon /> },
+  { value: "ondemand", label: localModeLabel("ondemand"), icon: <ComputerIcon /> },
+  { value: "remote", label: localModeLabel("remote"), hint: tr("需 Windows 客户端", "Requires Windows Agent"), icon: <ComputerIcon /> },
+];
+
+/**
+ * The account's computers (执行机): each with its name, the mode its new projects get, and whether its page is open
+ * now. This browser's own row is marked and can be edited; when it is not on the list yet, the last row adds it.
+ */
+export function Machines({ view, supported, disabled, onSave, onRemove }: {
+  view: LocalView;
+  /** Whether this browser can hold a folder at all (desktop Chrome or Edge). */
+  supported: boolean;
+  disabled: boolean;
+  onSave: (name: string, mode: LocalSettings["mode"]) => void;
+  onRemove: (machine: LocalMachine) => void;
+}) {
+  const machines = view.machines ?? [];
+  const mine = machines.find((machine) => machine.id === view.thisDevice);
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState("");
+  const [mode, setMode] = useState<LocalSettings["mode"]>(view.settings.mode);
+  const open = () => {
+    setName(mine?.name ?? computerName(view.owner));
+    setMode(mine?.mode ?? view.settings.mode);
+    setEditing(true);
+  };
+  const form = <form className="local-machine is-editing" onSubmit={(event) => {
+    event.preventDefault();
+    if (!name.trim()) return;
+    onSave(name.trim(), mode);
+    setEditing(false);
+  }}>
+    <input aria-label={tr("本机名称", "This computer's name")} value={name} maxLength={48} autoFocus
+      onChange={(event) => setName(event.target.value)} />
+    <Select ariaLabel={tr("工作模式", "Mode")} value={mode} disabled={disabled} options={modeOptions()}
+      onChange={(next) => setMode(next as LocalSettings["mode"])} />
+    <span className="local-machine-actions">
+      <button type="submit" className="quiet-button is-primary" disabled={disabled || !name.trim()}>
+        {mine ? tr("保存", "Save") : tr("添加本机", "Add this computer")}</button>
+      <button type="button" className="quiet-button" onClick={() => setEditing(false)}>{tr("取消", "Cancel")}</button>
+    </span>
+  </form>;
+  return <section className="local-sheet local-machines" aria-label={tr("执行机", "Computers")}>
+    <header className="local-machines-head">
+      <h4>{tr("执行机", "Computers")}</h4>
+      <span>{tr("项目文件所在的电脑。新项目按所在电脑的工作模式创建。", "The computers that hold project files. A new project gets the mode of the computer it is created on.")}</span>
+    </header>
+    {machines.length === 0 && !editing && <p className="local-machines-empty">{tr("还没有执行机。", "No computers yet.")}</p>}
+    <ul>
+      {machines.map((machine) => machine === mine && editing ? <li key={machine.id}>{form}</li> : <li key={machine.id} className="local-machine">
+        <span className="local-machine-name">
+          <ComputerIcon />
+          <strong>{machine.name}</strong>
+          {machine === mine && <span className="local-machine-self">{tr("本机", "This computer")}</span>}
+        </span>
+        <span className="local-machine-mode">{localModeLabel(machine.mode)}</span>
+        <span className={machine.online ? "local-machine-state is-online" : "local-machine-state"}>
+          <span className={machine.online ? "local-dot is-ok" : "local-dot is-muted"} aria-hidden="true" />
+          {machine.online ? tr("在线", "Online") : tr("离线", "Offline")}
+        </span>
+        <span className="local-machine-actions">
+          {machine === mine && <button type="button" className="quiet-button" disabled={disabled} onClick={open}>{tr("编辑", "Edit")}</button>}
+          <button type="button" className="quiet-button local-machine-remove" disabled={disabled}
+            aria-label={tr(`移除 ${machine.name}`, `Remove ${machine.name}`)} onClick={() => onRemove(machine)}>{tr("移除", "Remove")}</button>
+        </span>
+      </li>)}
+      {!mine && supported && view.thisDevice && (editing ? <li>{form}</li> : <li className="local-machine is-add">
+        <span className="local-machine-name">
+          <ComputerIcon />
+          <span>{tr("本机不在列表中", "This computer is not on the list")}</span>
+        </span>
+        <span className="local-machine-actions">
+          <button type="button" className="quiet-button is-primary" disabled={disabled} onClick={open}>{tr("添加本机", "Add this computer")}</button>
+        </span>
+      </li>)}
+    </ul>
+  </section>;
+}
+
 type Confirmation = { project: LocalProject; action: "remove" } |
   { project: LocalProject; action: "disconnect" } |
   { project: LocalProject; action: "link" } |
@@ -315,7 +400,7 @@ export function Panel({
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState<Confirmation>();
   const [agentName, setAgentName] = useState("");
-  const [deviceName, setDeviceName] = useState<string>();
+  const [removing, setRemoving] = useState<LocalMachine>();
   const [filter, setFilter] = useState("");
   const [exclude, setExclude] = useState<string>();
   const [hours, setHours] = useState<string>();
@@ -325,6 +410,8 @@ export function Panel({
   const agentPanelRef = useRef<HTMLElement | null>(null);
   const focusedRef = useRef<HTMLDivElement | null>(null);
   const supported = browserSupported();
+  // Whether this browser is one of the account's computers: only then may it choose or link a local folder.
+  const listed = !!view.thisDevice && !!view.machines?.some((machine) => machine.id === view.thisDevice);
   const computers = new Map(projects.flatMap((p) => (p.devices ?? []).map((d) => [d.id, d.name] as const)));
   const activeFilter = computers.size > 1 && computers.has(filter) ? filter : "";
   const syncLabel = tr("同步电脑", "Sync computer");
@@ -360,20 +447,10 @@ export function Panel({
     if (patch.exclude) setExclude(undefined);
     if (patch.hours) setHours(undefined);
   });
-  const toggle = (label: string, key: "enabled") => (
-    <button type="button" className="switch" role="switch" aria-label={label} aria-checked={settings[key]}
-      onClick={() => save({ [key]: !settings[key] })}><span /></button>
-  );
-  const enable = tr("启用本地工作区", "Enable local workspaces");
   // The basics are edited in place and saved together, by the one button beside the tabs.
-  const dirty = deviceName !== undefined || hours !== undefined || exclude !== undefined;
-  const valid = (deviceName === undefined || Boolean(deviceName.trim())) &&
-    (hours === undefined || (Number.isInteger(Number(hours)) && Number(hours) >= 1 && Number(hours) <= 720));
+  const dirty = hours !== undefined || exclude !== undefined;
+  const valid = (hours === undefined || (Number.isInteger(Number(hours)) && Number(hours) >= 1 && Number(hours) <= 720));
   const saveAll = () => void perform(async () => {
-    if (deviceName !== undefined) {
-      renameComputer(owner, deviceName);
-      setDeviceName(undefined);
-    }
     const patch: Partial<LocalSettings> = {
       ...(hours !== undefined ? { hours: Number(hours) } : {}),
       ...(exclude !== undefined ? { exclude: exclude.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean) } : {}),
@@ -434,14 +511,8 @@ export function Panel({
       {offline && <p className="banner is-warning" role="status">{localProblemText("offline")}</p>}
       {error && <p className="banner is-warning" role="alert">{error}</p>}
       <fieldset disabled={busy || offline}>
-        <header className="local-head">
-          <div className="local-head-title">
-            <h3>{tr("本地工作区", "Local workspaces")}</h3>
-            <span className={settings.enabled ? "local-state is-on" : "local-state"}>{settings.enabled ? tr("已启用", "On") : tr("未启用", "Off")}</span>
-          </div>
-          {toggle(enable, "enabled")}
-        </header>
-        {!settings.enabled && <p className="local-off">{tr("启用后，可以把自己电脑上的项目文件夹交给这里的 AI 处理。", "Turn this on to let the AI here work on project folders from your own computer.")}</p>}
+        {/* The page above already says 本地工作区, and carries the switch that turns it on (`LocalPower`). */}
+        {!settings.enabled && <p className="local-off">{tr("打开标题旁的开关后，可以把自己电脑上的项目文件夹交给这里的 AI 处理。", "Turn on the switch beside the title to let the AI here work on project folders from your own computer.")}</p>}
         {settings.enabled && <>
           <div className="local-toolbar">
             <div className="local-tabs" role="tablist" aria-label={tr("本地工作区", "Local workspaces")}>
@@ -458,30 +529,32 @@ export function Panel({
               {tab === "projects" && computers.size > 1 && <Select ariaLabel={tr("按电脑筛选", "Filter by computer")} value={activeFilter} onChange={setFilter}
                 options={[{ value: "", label: tr("全部电脑", "All computers") },
                   ...Array.from(computers, ([value, label]) => ({ value, label, icon: <ComputerIcon /> }))]} />}
-              {tab === "projects" && supported && !remote && <button type="button" className="quiet-button is-primary" disabled={!canAdd}
-                onClick={() => perform(async () => { await link(view); setFilter(""); })}>{tr("选择本地文件夹", "Choose local folder")}</button>}
+              {/* Reads the list again and has this browser compare each folder it holds with MMC's copy, as opening
+                  the page does: for when a card says something that is no longer so. */}
+              {tab === "projects" && <button type="button" className="quiet-button local-refresh" disabled={busy || !!offline}
+                title={tr("刷新：重新读取列表并检查各项目是否同步", "Refresh: read the list again and check each project")}
+                onClick={() => perform(async () => {
+                  for (const project of projects) {
+                    const status = progress[project.id];
+                    if (project.syncDevice === view.thisDevice && (status?.phase === "ready" || status?.phase === "error")) status.run?.();
+                  }
+                })}>{tr("刷新", "Refresh")}</button>}
+              {tab === "projects" && supported && listed && !remote && <button type="button" className="quiet-button is-primary" disabled={!canAdd}
+                onClick={() => perform(async () => { await link(view); setFilter(""); })}
+                title={tr("添加项目：选择一个本地文件夹", "Add a project: choose a local folder")}>{tr("添加", "Add")}</button>}
             </div>
           </div>
+          {tab === "basic" && <Machines view={view} supported={supported} disabled={busy || !!offline}
+            onSave={(name, mode) => void perform(async () => {
+              // The name also travels with every report this browser makes, so it is kept here too.
+              renameComputer(owner, name);
+              await localApi(owner, "/machines", "POST", { name, mode });
+            })}
+            onRemove={setRemoving} />}
           {tab === "basic" && <form className="local-sheet local-fields" role="tabpanel" onSubmit={(event) => {
             event.preventDefault();
             if (dirty && valid) saveAll();
           }}>
-            {supported && !remote && <label className="local-field">
-              <span>{tr("本机名称", "This computer")}</span>
-              <input value={deviceName ?? computerName(owner)} maxLength={48}
-                onChange={(event) => setDeviceName(event.target.value)} />
-            </label>}
-            <div className="local-field">
-              <span>{storage}</span>
-              <Select ariaLabel={storage} value={settings.mode} disabled={busy || offline}
-                options={[
-                  { value: "persistent", label: localModeLabel("persistent"), icon: <FolderIcon /> },
-                  { value: "temporary", label: localModeLabel("temporary"), icon: <ClockIcon /> },
-                  { value: "ondemand", label: localModeLabel("ondemand"), icon: <ComputerIcon /> },
-                  { value: "remote", label: localModeLabel("remote"), hint: tr("需 Windows 客户端", "Requires Windows Agent"), icon: <ComputerIcon /> },
-                ]}
-                onChange={(mode) => save({ mode: mode as LocalSettings["mode"] })} />
-            </div>
             {showHours && <label className="local-field">
               <span>{tr("临时副本闲置时限", "Temporary copy idle limit")}</span>
               <span className="local-field-unit">
@@ -504,7 +577,8 @@ export function Panel({
             {!canAdd && <p role="status">{tr("「基本配置」里有未保存的更改，请先保存后再添加或关联项目。", "Save your changes under Basics before adding or linking a project.")}</p>}
             {(remote || supported) && projects.length === 0 && (
               <p>{remote ? tr("还没有关联项目。在下面新建远程计算项目即可开始。", "No linked projects yet. Create a remote compute project below to start.")
-                : tr("还没有关联项目。选择本地文件夹即可开始。", "No linked projects yet. Choose a local folder to start.")}</p>
+                : listed ? tr("还没有关联项目。点「添加」选择本地文件夹即可开始。", "No linked projects yet. Click Add and choose a local folder to start.")
+                : tr("还没有关联项目。先在「基本配置」的执行机列表里添加本机，才能添加项目。", "No linked projects yet. Add this computer under Basics → Computers first, then add a project.")}</p>
             )}
             {projects.filter((p) => !activeFilter || p.devices?.some((d) => d.id === activeFilter)).map((project) => {
               const { id, name, mode } = project;
@@ -561,16 +635,28 @@ export function Panel({
                 : differs ? tr(`${differs} 个文件待同步`, `${differs} files to sync`)
                 : differs === 0 ? tr("已同步", "In sync")
                 : tr("检查中…", "Checking…");
+              // The computer the project is on: the one that syncs it, else one linked to it, else where it was made.
+              const machineName = (source ?? project.devices?.find((d) => d.id === view.thisDevice) ?? project.devices?.[0])?.name
+                ?? view.machines?.find((machine) => machine.id === project.machine)?.name;
               const focused = projectId === id;
               return <div className={focused ? "local-project is-focused" : "local-project"} key={id} ref={focused ? focusedRef : undefined}>
                 <div className="local-project-head">
                   <span className="local-status-inline">
                     <span className={`local-dot ${dotTone}`} aria-hidden="true" />
+                    {/* Whose computer the project is on comes first: the list reads as computer, then project. */}
+                    {machineName && <span className="local-project-machine">{machineName}</span>}
                     <strong>{name}</strong>
-                    <span className="local-mode-tag">{localModeLabel(mode)}</span>
+                    <span className={mode === "persistent" ? "local-mode-tag is-persistent" : "local-mode-tag"}>{localModeLabel(mode)}</span>
                   </span>
                   {/* The select says what it is by its options and its accessible name; no caption beside it. */}
-                  {selectable && <Select ariaLabel={name + " · " + syncLabel} value={project.syncDevice ?? ""}
+                  {/* One computer holds the folder: sync is simply on or off (off is 暂停同步). Only a project that
+                      several computers were linked to keeps the list to pick one from. */}
+                  {selectable && project.devices!.length === 1 && <button type="button" className="switch" role="switch"
+                    aria-label={name + " · " + tr("同步", "Sync")} title={project.syncDevice ? tr("同步已开启，点击暂停", "Sync is on. Click to pause") : tr("同步已暂停，点击开启", "Sync is paused. Click to turn on")}
+                    aria-checked={!!project.syncDevice} disabled={busy || offline || syncing}
+                    onClick={() => perform(() => localApi(owner, "/projects/" + id + "/device", "POST",
+                      { device: project.syncDevice ? null : project.devices![0].id }))}><span /></button>}
+                  {selectable && project.devices!.length > 1 && <Select ariaLabel={name + " · " + syncLabel} value={project.syncDevice ?? ""}
                     disabled={busy || offline || syncing}
                     options={[...project.devices!.map((d) => ({
                       value: d.id, icon: <ComputerIcon />,
@@ -580,10 +666,6 @@ export function Panel({
                     onChange={(value) => perform(() => localApi(owner, "/projects/" + id + "/device", "POST", { device: value || null }))} />}
                   {/* What can be done with the project follows the computer it syncs with, on the card's first line. */}
                   <div className="local-actions">
-                    {supported && !agent && mode !== "remote" && phase === "unbound" &&
-                      <button type="button" className="quiet-button" disabled={!canAdd} onClick={() => setConfirm({ action: "link", project })}>
-                        {tr("关联已有文件夹", "Link existing folder")}
-                      </button>}
                     {!agent && status?.handle && <button type="button" className="quiet-button is-primary" onClick={() => perform(async () => {
                       if (await status.handle!.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error();
                       status.run?.(undefined, true);
@@ -605,8 +687,9 @@ export function Panel({
                         {agent ? tr("管理客户端", "Manage Agent") : tr("配对客户端", "Pair Agent")}
                       </button>
                     )}
-                    <button type="button" className="quiet-button" disabled={syncing}
-                      onClick={() => setConfirm({ action: "remove", project })}>{tr("移除项目", "Remove project")}</button>
+                    <button type="button" className="icon-button local-project-remove" disabled={syncing}
+                      aria-label={tr(`移除项目 ${name}`, `Remove project ${name}`)} title={tr("移除项目", "Remove project")}
+                      onClick={() => setConfirm({ action: "remove", project })}><TrashIcon /></button>
                   </div>
                 </div>
                 {/* The bar is there while a pass runs and while the two sides differ; in step, the card is its head
@@ -692,6 +775,30 @@ export function Panel({
       {settings.enabled && tab === "basic" && <div className="local-sheet">
         <LocalAgentPanel view={view} projectId={agentProjectId || projectId} panelRef={agentPanelRef} />
       </div>}
+      {removing && (() => {
+        const names = (ids: string[]) => ids.map((id) => projects.find((p) => p.id === id)?.name ?? id).join("、");
+        return <ConfirmDialog title={tr(`移除执行机「${removing.name}」`, `Remove “${removing.name}”`)} danger
+          confirmLabel={removing.removes.length ? tr("移除执行机和项目", "Remove computer and projects") : tr("移除执行机", "Remove computer")}
+          onCancel={() => setRemoving(undefined)}
+          onConfirm={() => {
+            const machine = removing;
+            setRemoving(undefined);
+            void perform(async () => {
+              await localApi(owner, "/machines/" + machine.id, "DELETE");
+              // Removing this very browser also forgets the folders it had linked; the files in them stay.
+              if (machine.id === view.thisDevice && supported) {
+                for (const id of [...machine.removes, ...machine.unlinks]) await forgetBinding(owner, id).catch(() => {});
+              }
+            });
+          }}>
+          {removing.removes.length > 0
+            ? <p>{tr(`会连同它的 ${removing.removes.length} 个项目一起移除，并删除这些项目在 MMC 上的副本和未同步的更改：${names(removing.removes)}。电脑上的文件不受影响。`,
+                `Its ${removing.removes.length} project(s) are removed with it, and their copies on MMC deleted, unsynced changes included: ${names(removing.removes)}. Files on the computer stay.`)}</p>
+            : <p>{tr("这台电脑没有只属于它的项目。", "No project belongs to this computer alone.")}</p>}
+          {removing.unlinks.length > 0 && <p>{tr(`这些项目还关联着别的电脑，只解除这台电脑的关联：${names(removing.unlinks)}。`,
+            `These projects are linked to other computers too; only this computer is unlinked from them: ${names(removing.unlinks)}.`)}</p>}
+        </ConfirmDialog>;
+      })()}
       {confirm && <ConfirmDialog
         title={confirm.project.name} danger={confirm.action !== "link"}
         confirmLabel={confirm.action === "remove" ? tr("移除项目", "Remove project")
@@ -719,6 +826,28 @@ export function Panel({
       </ConfirmDialog>}
     </div>
   );
+}
+
+/**
+ * The switch that turns 本地工作区 on or off, for the settings page to put right after its title: on or off is
+ * what the switch itself shows, so no word stands beside it.
+ */
+export function LocalPower() {
+  const { view, offline } = useLocalState();
+  const [busy, setBusy] = useState(false);
+  if (!view) return null;
+  const { owner, settings } = view;
+  return <button type="button" className="switch local-power" role="switch" disabled={busy || !!offline}
+    aria-label={tr("启用本地工作区", "Enable local workspaces")} aria-checked={settings.enabled}
+    title={settings.enabled ? tr("已启用，点击关闭", "On. Click to turn off") : tr("未启用，点击启用", "Off. Click to turn on")}
+    onClick={() => {
+      setBusy(true);
+      // A failure leaves the switch where it was, which is the answer; the panel below reports why when it can.
+      void localApi(owner, "", "PUT", { enabled: !settings.enabled }).catch(() => {}).finally(() => {
+        setBusy(false);
+        changed();
+      });
+    }}><span /></button>;
 }
 
 export function LocalWorkspaces({

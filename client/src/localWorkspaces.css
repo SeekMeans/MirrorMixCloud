@@ -174,6 +174,15 @@
   font-size: 12px;
   white-space: nowrap;
 }
+/* 长期副本 is the mode that stays: told apart from the passing ones by the signal colour. */
+.local-mode-tag.is-persistent { background: var(--signal-soft); color: var(--signal); }
+/* The computer's name leads the project's, lighter, with a slash between the two. */
+.local-project-machine { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 13px; }
+.local-project-machine::after { content: "/"; margin-left: 8px; color: var(--faint); }
+.local-project-head .switch { flex: none; }
+/* Red at rest too: it removes the project and its copy on MMC, and should not pass for an ordinary control. */
+.local-project-remove { flex: none; width: 30px; height: 30px; color: var(--local-danger); }
+.local-project-remove:hover:not(:disabled) { color: var(--local-danger); background: color-mix(in srgb, var(--local-danger) 12%, transparent); }
 .local-project .local-row > span { color: var(--muted); font-size: 13px; }
 .local-conflict {
   display: grid;
@@ -301,11 +310,9 @@
  * the tab line are set apart by space, and lines appear only between the rows of a sheet.
  */
 .local-workspaces fieldset { padding: 4px 0 0; gap: 14px; }
-.local-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
-.local-head-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.local-workspaces .local-head h3 { font-size: 16px; font-weight: 650; }
-.local-state { font-size: 12.5px; color: var(--muted); }
-.local-state.is-on { color: var(--signal); }
+/* The title of the settings page with the switch that turns the feature on, side by side. */
+.settings-title-row { display: flex; align-items: center; gap: 12px; }
+.settings-title-row .local-power { flex: none; }
 
 .local-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px 12px; flex-wrap: wrap; }
 /* A segmented control, not underlined tabs: there are only two, and an underline would sit on the sheet's border. */
@@ -359,3 +366,41 @@
   .local-project-head .mm-select { flex: 1 1 100%; }
   .local-project-head .local-actions { flex-wrap: wrap; margin-left: 0; }
 }
+
+/* 执行机: one line per computer — name, mode, state, actions — on the same sheet as the fields below it. */
+.local-machines { margin-bottom: 12px; }
+.local-machines-head { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; padding: 12px 16px 10px; }
+.local-machines-head h4 { margin: 0; font-size: 13.5px; font-weight: 650; }
+.local-machines-head span { color: var(--muted); font-size: 12.5px; }
+.local-machines-empty { margin: 0; padding: 0 16px 12px; color: var(--muted); font-size: 13px; }
+.local-machines ul { list-style: none; margin: 0; padding: 0; }
+.local-machines li { border-top: 1px solid var(--line-soft); }
+.local-machine {
+  display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 84px 132px; align-items: center;
+  gap: 12px; padding: 9px 16px; min-height: 50px; font-size: 13.5px;
+}
+.local-machine-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.local-machine-name svg { flex: none; width: 16px; height: 16px; color: var(--muted); }
+.local-machine-name strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.local-machine-self { flex: none; padding: 1px 7px; border-radius: 999px; background: var(--signal-soft); color: var(--signal); font-size: 12px; }
+.local-machine-mode { color: var(--muted); }
+.local-machine-state { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); white-space: nowrap; }
+.local-machine-state.is-online { color: var(--ink); }
+.local-machine-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.local-machine-remove:hover:not(:disabled) { color: var(--local-danger); }
+.local-machine.is-add { grid-template-columns: minmax(0, 1fr) auto; color: var(--muted); }
+.local-machine.is-editing { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.2fr) auto; }
+.local-workspaces .local-machine.is-editing input { margin-top: 0; min-width: 0; }
+@media (max-width: 640px) {
+  .local-machine { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
+  .local-machine-name { grid-column: 1 / -1; }
+  .local-machine-actions { grid-column: 1 / -1; justify-content: flex-start; }
+  .local-machine.is-add .local-machine-actions { grid-column: auto; }
+  .local-machine.is-editing { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The red of removing something. The transcript's own red (--cc-err) is defined only inside a conversation, so the
+   settings pages carry theirs here: the confirm button's on a light page, a lighter one where the page is dark. */
+.local-workspaces { --local-danger: #c4472f; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .local-workspaces { --local-danger: #f07a6e; } }
+:root[data-theme="dark"] .local-workspaces { --local-danger: #f07a6e; }

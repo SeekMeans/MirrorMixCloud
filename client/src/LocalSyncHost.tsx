@@ -297,9 +297,11 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             }
             return diff;
           };
-          const keep = (status?: LocalProgress) => ({
+          // What an earlier pass found is carried forward, except conflicts a fresh comparison no longer finds:
+          // settled by hand on one side, they would otherwise stay on the card until the page was reloaded.
+          const keep = (status?: LocalProgress, diff?: Difference) => ({
             ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded, bytes: status.bytes } : {}),
-            ...(status?.conflicts ? { conflicts: status.conflicts } : {}),
+            ...(status?.conflicts && (!diff || diff.conflicts > 0) ? { conflicts: status.conflicts } : {}),
           });
           if (selected && background && !requested && Date.now() >= nextCheck) {
             const started = Date.now();
@@ -313,7 +315,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
               const next = { phase: "ready" as const, folders, scan: files.scan, diff };
               if (status?.run !== run || JSON.stringify([status.phase, status.folders, status.scan, status.diff, status.hostLarge]) !==
                   JSON.stringify([next.phase, next.folders, next.scan, next.diff, hostLarge])) {
-                report({ ...next, ...keep(status) });
+                report({ ...next, ...keep(status, diff) });
               }
               return;
             }
@@ -324,7 +326,9 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
               report({
                 phase: "ready", folders,
                 ...(status?.last ? { last: status.last, uploaded: status.uploaded, downloaded: status.downloaded, bytes: status.bytes } : {}),
-                ...(status?.conflicts ? { conflicts: status.conflicts } : {}),
+                // With sync off (paused, or another computer's to do) this folder has nothing pending: the
+                // conflicts and differences of the last pass are not reported any longer.
+                ...(selected ? (status?.conflicts ? { conflicts: status.conflicts } : {}) : { diff: undefined }),
               });
             } else if (folders && JSON.stringify(status.folders) !== JSON.stringify(folders)) {
               update({ progress: { ...snapshot.progress, [id]: { ...status, folders } } });
@@ -338,7 +342,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             const diff = await compare();
             if (!differing(diff)) {
               await finished();
-              return report({ phase: "ready", folders, scan: files.scan, diff, ...keep(prior) });
+              return report({ phase: "ready", folders, scan: files.scan, diff, ...keep(prior, diff) });
             }
           }
           wanted = true;

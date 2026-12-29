@@ -21,11 +21,24 @@ interface Copy extends Omit<LocalProject, "path"> {
   listing?: string;
 }
 
+/** A computer of the account as it is kept: who it is, what it is called, and the mode of the projects made on it. */
+export interface Machine {
+  id: string;
+  name: string;
+  mode: LocalSettings["mode"];
+}
+
 interface Account {
   owner: string;
   settings: LocalSettings;
   copies: Copy[];
+  /** The computers added by hand in 基本配置; one that only linked a folder is known from its projects instead. */
+  machines?: Machine[];
+  /** Computers that were removed: their reports are ignored until they are added again or link a folder again. */
+  removed?: string[];
 }
+
+const modes = ["persistent", "temporary", "ondemand", "remote"];
 
 function fail(error: unknown): never {
   if (error instanceof LocalError) throw error;
@@ -64,6 +77,7 @@ function project(copy: Copy): LocalProject {
     ...(copy.mirror !== undefined && { mirror: copy.mirror }),
     ...(copy.exclude?.length && { exclude: copy.exclude }),
     ...(copy.ignore?.length && { ignore: copy.ignore }),
+    ...(copy.machine && { machine: copy.machine }),
     ...(copy.forced?.length && { forced: copy.forced }),
     ...(copy.devices && { devices: copy.devices, syncDevice: copy.syncDevice }) };
 }
@@ -255,7 +269,61 @@ export class LocalStore {
     });
   }
 
-  create(owner: string, root: string, name: string): LocalProject {
+  machines(owner: string): { machines: Machine[]; removed: string[] } {
+    return io(() => {
+      const { account } = this.account(owner);
+      return { machines: account.machines ?? [], removed: account.removed ?? [] };
+    });
+  }
+
+  /** Adds a computer or changes its name and mode. Adding one that was removed takes it back in. */
+  setMachine(owner: string, id: string, name: unknown, mode: unknown) {
+    io(() => {
+      const { accounts, account } = this.account(owner);
+      if (!account.settings.enabled) throw new LocalError("local_disabled", 403);
+      if (typeof name !== "string" || !name.trim() || name.length > 48 || /[\x00-\x1f]/.test(name) ||
+          typeof mode !== "string" || !modes.includes(mode)) throw new LocalError("local_invalid");
+      const machine: Machine = { id, name: name.trim(), mode: mode as LocalSettings["mode"] };
+      const rest = (account.machines ?? []).filter((item) => item.id !== id);
+      if (rest.length >= 50) throw new LocalError("local_invalid");
+      account.machines = [...rest, machine];
+      account.removed = account.removed?.filter((item) => item !== id);
+      // The name a computer is listed under is the same wherever it shows.
+      for (const copy of account.copies) for (const device of copy.devices ?? []) if (device.id === id) device.name = machine.name;
+      this.save(accounts);
+    });
+  }
+
+  /**
+   * Takes a computer off the account. A project only it is linked to (or that was made on it and lists no
+   * computer) cannot be reached any more: those ids are returned for the caller to remove whole. A project other
+   * computers hold too only loses this one, and pauses if this one was syncing it.
+   */
+  dropMachine(owner: string, root: string, id: string): string[] {
+    return io(() => {
+      const { accounts, account } = this.account(owner);
+      const gone: string[] = [];
+      for (const copy of account.copies) {
+        if (!root || path.relative(copy.root, root)) continue;
+        const listed = copy.devices?.some((device) => device.id === id);
+        if (!listed && copy.machine !== id) continue;
+        const others = (copy.devices ?? []).filter((device) => device.id !== id);
+        if (!others.length) {
+          gone.push(copy.id);
+          continue;
+        }
+        copy.devices = others;
+        if (copy.syncDevice === id) copy.syncDevice = null;
+        if (copy.machine === id) delete copy.machine;
+      }
+      account.machines = account.machines?.filter((item) => item.id !== id);
+      account.removed = [...(account.removed ?? []).filter((item) => item !== id), id].slice(-200);
+      this.save(accounts);
+      return gone;
+    });
+  }
+
+  create(owner: string, root: string, name: string, mode?: LocalSettings["mode"], machine?: string): LocalProject {
     return io(() => {
       const { accounts, account } = this.account(owner);
       if (!account.settings.enabled) throw new LocalError("local_disabled", 403);
@@ -265,7 +333,8 @@ export class LocalStore {
       const canonical = realpathSync.native(root);
       if (path.relative(root, canonical) || lstatSync(root).isSymbolicLink()) badPath();
       const copy: Copy = {
-        id: randomUUID(), name: name.trim(), root: canonical, mode: account.settings.mode, touched: Date.now(), identity: "",
+        id: randomUUID(), name: name.trim(), root: canonical, mode: mode ?? account.settings.mode, touched: Date.now(), identity: "",
+        ...(machine && { machine }),
       };
       const folder = location(copy);
       mkdirSync(folder);

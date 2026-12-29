@@ -3,7 +3,7 @@ import { tr, uiLocale, useLanguage, type UiLanguage } from "./i18n";
 import { ALL_TOOLS, type Catalog, type ToolId, type ToolPrefs, type ToolQuota } from "./api";
 import { WorkflowSettings } from "./WorkflowSettings";
 import type { LocalProject } from "../../src/shared/local";
-import { LocalWorkspaces } from "./LocalWorkspaces";
+import { LocalPower, LocalWorkspaces } from "./LocalWorkspaces";
 import {
   BackIcon,
   ChevronIcon,
@@ -479,7 +479,9 @@ export function SettingsDialog({
               <BackIcon />
             </button>
             <div>
-              <h2 id="settings-title">{info.title}</h2>
+              {sub === "local"
+                ? <div className="settings-title-row"><h2 id="settings-title">{info.title}</h2><LocalPower /></div>
+                : <h2 id="settings-title">{info.title}</h2>}
               {/* The market's cards say what each plugin does; a line above them adds nothing. */}
               {sub !== "market" && info.lead && <p>{info.lead}</p>}
             </div>
@@ -708,7 +710,10 @@ export function SettingsDialog({
         <div className="settings-main">
           <header className="settings-head">
             <div>
-              <h2 id="settings-title">{HEADINGS()[activeSection].title}</h2>
+              {/* 本地工作区 is turned on and off right at its title. */}
+              {activeSection === "local"
+                ? <div className="settings-title-row"><h2 id="settings-title">{HEADINGS()[activeSection].title}</h2><LocalPower /></div>
+                : <h2 id="settings-title">{HEADINGS()[activeSection].title}</h2>}
               {HEADINGS()[activeSection].lead && <p>{HEADINGS()[activeSection].lead}</p>}
             </div>
             <button

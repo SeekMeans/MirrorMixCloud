@@ -2,7 +2,7 @@ import path from "node:path";
 import type { IncomingMessage } from "node:http";
 import type { Catalog } from "../catalog/readCatalog";
 import type { UserRecord, UserStore } from "../users/userStore";
-import type { LargeFile, LocalProject, LocalSettings } from "../shared/local";
+import type { LargeFile, LocalMachine, LocalProject, LocalSettings } from "../shared/local";
 import { projectRules, usesCopy } from "../shared/local";
 import type { ToolId } from "../shared/types";
 import { AgentBroker } from "./agent";
@@ -91,10 +91,31 @@ export class LocalWorkspaces {
     this.agents.close();
   }
 
-  view({ owner, root }: Scope) {
+  /**
+   * `browser` is the computer asking. The list of computers is the ones added by hand plus any that has linked a
+   * folder; and the mode this browser sees as the account's is its own computer's, which is what a project it
+   * creates gets.
+   */
+  view({ owner, root }: Scope, browser?: string) {
     const view = this.store.view(owner, root);
     const agentProjects = this.agents.list(owner).map((device) => device.id);
-    return { ...view, agentProjects };
+    const { machines: kept, removed } = this.store.machines(owner);
+    const known = new Map(kept.map((machine) => [machine.id, machine]));
+    for (const project of view.projects) {
+      for (const device of project.devices ?? []) {
+        if (!known.has(device.id) && !removed.includes(device.id)) known.set(device.id, { id: device.id, name: device.name, mode: view.settings.mode });
+      }
+    }
+    const machines: LocalMachine[] = [...known.values()].map((machine) => {
+      const mine = view.projects.filter((p) => p.machine === machine.id || p.devices?.some((d) => d.id === machine.id));
+      const shared = (p: LocalProject) => p.devices?.some((d) => d.id !== machine.id) ?? false;
+      return {
+        ...machine, online: this.devices.online(owner, machine.id),
+        removes: mine.filter((p) => !shared(p)).map((p) => p.id), unlinks: mine.filter(shared).map((p) => p.id),
+      };
+    });
+    const own = browser ? known.get(browser) : undefined;
+    return { ...view, settings: own ? { ...view.settings, mode: own.mode } : view.settings, agentProjects, machines };
   }
 
   project(scope: Scope, id: string): LocalProject {
@@ -207,19 +228,43 @@ export class LocalWorkspaces {
         const next = this.store.settings(owner, root, await read(32_768) as Partial<LocalSettings>);
         if (!next.settings.enabled) this.revokeOwner(owner);
       }
-      if (method === "GET" || method === "PUT") return this.devices.describe(this.view(scope));
+      if (method === "GET" || method === "PUT") return this.devices.describe(this.view(scope, browserId));
+    }
+    // 执行机: this browser adds itself or changes its own name and mode; any signed-in page may remove one.
+    if (url.pathname === "/api/local/machines" && method === "POST") {
+      if (!browserId) throw new LocalError("forbidden", 403);
+      const body = await read(2048) as { name?: unknown; mode?: unknown };
+      this.store.setMachine(owner, browserId, body?.name, body?.mode);
+      this.devices.touch(owner, browserId);
+      return { ...this.devices.describe(this.view(scope, browserId)), thisDevice: browserId };
+    }
+    const machine = /^\/api\/local\/machines\/([a-f0-9]{64})$/.exec(url.pathname);
+    if (machine && method === "DELETE") {
+      // Its own projects go with it, as 移除项目 would remove each: the copy on MMC, pairings and bridges.
+      for (const id of this.store.dropMachine(owner, root, machine[1])) {
+        this.store.remove(owner, root, id);
+        this.devices.clear(owner, id);
+        this.bridge.revoke(owner, id);
+        this.agents.revoke(owner, id);
+      }
+      this.devices.forget(owner, machine[1]);
+      return { ...this.devices.describe(this.view(scope, browserId)), thisDevice: browserId };
     }
     if (url.pathname === "/api/local/devices" && method === "POST") {
       const body = await read(128 * 1024);
       const view = this.view(scope);
-      if (view.settings.enabled) this.devices.report(scope, view, browserId, body);
-      return { ...this.devices.describe(this.view(scope)), thisDevice: browserId };
+      // A removed computer whose page is still open keeps reporting the folders it holds: not taken back in by that.
+      const removed = !!browserId && this.store.machines(owner).removed.includes(browserId);
+      if (browserId && !removed) this.devices.touch(owner, browserId);
+      if (view.settings.enabled && !removed) this.devices.report(scope, view, browserId, body);
+      return { ...this.devices.describe(this.view(scope, browserId)), thisDevice: browserId };
     }
     if (url.pathname === "/api/local/projects" && method === "POST") {
       const body = await read(2048) as { name: string; mode?: string };
       // A different open device can change the default mode while this form is still visible.
-      if (body?.mode !== undefined && body.mode !== this.store.view(owner, root).settings.mode) throw new LocalError("local_mode_changed", 409);
-      return this.store.create(owner, root, body?.name);
+      const mode = this.view(scope, browserId).settings.mode;
+      if (body?.mode !== undefined && body.mode !== mode) throw new LocalError("local_mode_changed", 409);
+      return this.store.create(owner, root, body?.name, mode, browserId);
     }
     if (url.pathname === "/api/local/agents" && method === "GET") return this.agents.list(owner);
     if (!route) throw new LocalError("not_found", 404);

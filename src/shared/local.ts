@@ -30,6 +30,8 @@ export interface LocalProject {
    * files; the page says how many there are. Absent for a project a Windows client syncs.
    */
   ignore?: string[];
+  /** The computer the project was created on: what ties an on-demand or remote project, which lists no devices, to it. */
+  machine?: string;
   /** Files synced although they are over MAX_FILE_BYTES, by exact path: the ones 强制同步 was pressed for. */
   forced?: string[];
 }
@@ -65,10 +67,29 @@ export interface SyncDevice {
   differs?: number;
 }
 
+/**
+ * One of the account's computers (执行机): a browser that was added by hand or has linked a folder. 基本配置 lists
+ * them with name, mode and whether the page is open there now.
+ */
+export interface LocalMachine {
+  id: string;
+  name: string;
+  /** The mode a project created on this computer gets. */
+  mode: LocalSettings["mode"];
+  /** Its page reported within the last 75 seconds. */
+  online: boolean;
+  /** Projects that go with it when it is removed: the ones no other computer is linked to. The dialog names them. */
+  removes: string[];
+  /** Projects other computers are linked to as well: removing it only unlinks it from these. */
+  unlinks: string[];
+}
+
 export interface LocalView {
   owner: string;
+  /** For a browser that is one of the account's computers, `mode` is that computer's own. */
   settings: LocalSettings;
   projects: LocalProject[];
+  machines?: LocalMachine[];
   agentProjects?: string[];
   thisDevice?: string;
 }
