@@ -21,8 +21,128 @@
         }
       } catch (error) {}
     </script>
+    <style>
+      /* 加载画面：样式写在这里，不等样式文件。和小程序入口页（OneMgr 的 WXSITE_ENTER_PAGE）是同一个样子 */
+      #boot { position: fixed; inset: 0; z-index: 9999; display: grid; place-content: center; justify-items: center; gap: 20px; background: #f1f2f4; color: #5b6472; font: 14px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+      #boot .track { position: relative; width: 168px; height: 3px; overflow: hidden; border-radius: 3px; background: rgba(120, 130, 145, 0.25); }
+      #boot .fill { position: absolute; inset: 0; border-radius: 3px; background: #0b8a83; transform-origin: 0 50%; }
+      #boot .fill.is-waiting { width: 40%; animation: boot-run 1.2s ease-in-out infinite; }
+      #boot p { margin: 0; font-variant-numeric: tabular-nums; }
+      #boot button { height: 36px; padding: 0 18px; border: 0; border-radius: 8px; background: #0b6e6a; color: #fff; font: inherit; cursor: pointer; }
+      #boot [hidden] { display: none; }
+      @keyframes boot-run { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+      :root[data-theme="dark"] #boot { background: #13171e; color: #a3acba; }
+      @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) #boot { background: #13171e; color: #a3acba; } }
+      @media (prefers-reduced-motion: reduce) { #boot .fill.is-waiting { width: 100%; animation: none; opacity: 0.5; } }
+    </style>
   </head>
   <body>
+    <div id="boot" role="status">
+      <svg width="56" height="56" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#0b6e6a"/><g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" transform="translate(4 4)"><path d="M3 6h5.5c3 0 4 2 5 6s2 6 5 6H21" stroke="#f4fbfa"/><path d="M3 18h5.5c1.6 0 2.6-.6 3.4-1.8M15.1 7.8C15.9 6.6 16.9 6 18.5 6H21" stroke="#b7e4df"/></g></svg>
+      <div class="track"><i class="fill is-waiting"></i></div>
+      <p>正在加载</p>
+      <button type="button" hidden onclick="location.reload()">重新加载</button>
+    </div>
+    <script>
+      // 打包后这里是脚本和样式的清单（scripts/bootProgress.ts 填进来）：边下载边显示进度，下完再启动页面。
+      // 开发模式是空的，脚本由 Vite 一个个给：按个数算进度，总数由 bootCount 填进来，没数出来是 0。
+      (function () {
+        var files = /*BOOT_FILES*/ [];
+        var count = /*BOOT_COUNT*/ 0;
+        var boot = document.getElementById("boot");
+        var fill = boot.querySelector(".fill");
+        var note = boot.querySelector("p");
+        var english = !/^zh/i.test(navigator.language || "zh");
+        var say = function (zh, en) { note.textContent = english ? en : zh; };
+        say("正在加载", "Loading");
+        if (english) boot.querySelector("button").textContent = "Reload";
+
+        var failed = function () {
+          if (!boot.isConnected) return;
+          boot.querySelector(".track").hidden = true;
+          boot.querySelector("button").hidden = false;
+          say("页面没有加载完，可能是网络不稳", "The page did not finish loading. The network may be unstable");
+        };
+
+        if (!files.length) {
+          var seen = 0;
+          // Vite 自己的几个脚本和图标不在总数里
+          var own = /\/@vite\/|\/@react-refresh|\/vite\/dist\/client\/|\/favicon|\/api\//;
+          var timer = setInterval(function () {
+            if (!boot.isConnected) return clearInterval(timer);
+            var done = performance.getEntriesByType("resource").filter(function (entry) { return !own.test(entry.name); }).length;
+            if (done <= seen) return;
+            seen = done;
+            if (!count) return say("正在加载，已下载 " + done + " 个文件", "Loading, " + done + " files so far");
+            fill.classList.remove("is-waiting");
+            fill.style.transform = "scaleX(" + Math.min(done / count, 1) + ")";
+            if (done < count) say("正在加载 " + done + " / " + count + " 个文件", "Loading " + done + " of " + count + " files");
+            else say("正在进入", "Opening");
+          }, 200);
+          return;
+        }
+
+        var total = files.reduce(function (sum, file) { return sum + file.size; }, 0);
+        var started = Date.now();
+        var show = function () {
+          var got = files.reduce(function (sum, file) { return sum + Math.min(file.got || 0, file.size); }, 0);
+          var percent = Math.floor((got / total) * 100);
+          if (!percent) return;
+          fill.classList.remove("is-waiting");
+          fill.style.transform = "scaleX(" + percent / 100 + ")";
+          if (percent < 100) say("正在加载 " + percent + "%", "Loading " + percent + "%");
+          else say("正在进入", "Opening");
+        };
+
+        // 断在半路的重新下一次；再不行就报出来
+        var download = function (file, again) {
+          file.got = 0;
+          return fetch(file.url).then(function (response) {
+            if (!response.ok) throw new Error(String(response.status));
+            if (!response.body) return response.blob();
+            var reader = response.body.getReader();
+            var parts = [];
+            var next = function () {
+              return reader.read().then(function (piece) {
+                if (piece.done) return new Blob(parts);
+                parts.push(piece.value);
+                file.got += piece.value.length;
+                show();
+                return next();
+              });
+            };
+            return next();
+          }).catch(function (error) {
+            if (again) throw error;
+            return download(file, true);
+          });
+        };
+
+        Promise.all(files.map(function (file) {
+          return download(file).then(function (blob) {
+            file.got = file.size;
+            show();
+            return file.kind === "css" ? blob.text() : blob;
+          });
+        })).then(function (bodies) {
+          // 下得慢的直接用手里这份，不指望浏览器留了缓存再下一遍；下得快的按网址再取，浏览器能用上编译缓存
+          var slow = Date.now() - started > 1500;
+          files.forEach(function (file, index) {
+            var tag;
+            if (file.kind === "css") {
+              tag = document.createElement("style");
+              tag.textContent = bodies[index];
+            } else {
+              tag = document.createElement("script");
+              tag.type = "module";
+              tag.src = slow ? URL.createObjectURL(new Blob([bodies[index]], { type: "text/javascript" })) : file.url;
+              tag.onerror = failed;
+            }
+            document.head.appendChild(tag);
+          });
+        }).catch(failed);
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -983,7 +983,7 @@ export function BindDialog({
   }, [onClose]);
 
   const left = Math.max(0, Math.ceil((expiresAt - now) / 1000));
-  const expired = Boolean(code) && left === 0;
+  const expired = Boolean(code?.image) && left === 0;
 
   return (
     <div className="modal-backdrop remote-bind-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
@@ -1009,8 +1009,10 @@ export function BindDialog({
             ) : code ? (
               <div className="remote-bind-fallback">
                 <span>{code.imageError || tr("没有生成小程序码。", "No mini program code.")}</span>
-                <small>{tr("开发时可以在微信开发者工具里用编译条件打开 pages/home/home，启动参数填：", "For development, open pages/home/home in WeChat DevTools with this launch query:")}</small>
-                <code>scene={code.scene ?? code.ticket}</code>
+                <button type="button" className="quiet-button" disabled={loading} onClick={() => void fetchCode()}>
+                  {loading && <Spinner />}
+                  {tr("再试一次", "Try again")}
+                </button>
               </div>
             ) : null}
             {expired && !done && (
@@ -1030,7 +1032,7 @@ export function BindDialog({
             </button>
           </div>
         )}
-        {!done && code && !expired && (
+        {!done && code?.image && !expired && (
           <p className="remote-bind-foot">
             <span>{tr(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} 后过期`, `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`)}</span>
             <button type="button" className="link-button" disabled={loading} onClick={() => void fetchCode()}>

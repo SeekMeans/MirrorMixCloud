@@ -123,6 +123,11 @@ export function AuthGate() {
     };
   }, []);
 
+  // The loading screen of client/index.html covers the page until it is known what to show.
+  useEffect(() => {
+    if (phase !== "checking") document.getElementById("boot")?.remove();
+  }, [phase]);
+
   if (phase === "checking") {
     return (
       <main className="login-page">

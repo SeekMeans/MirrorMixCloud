@@ -530,6 +530,7 @@ const server = createApp(supervisor, settings, {
 if (dev) {
   const { createServer } = await import("vite");
   const { default: react } = await import("@vitejs/plugin-react");
+  const { bootCount } = await import("../../scripts/bootProgress");
   const clientDir = path.resolve("client");
   // Through the tunnel the page is asked for as <subdomain>.<domain>; Vite refuses hosts it does not know.
   // A user's address may be on another forwarding server than this PC's, under that one's suffix.
@@ -542,7 +543,7 @@ if (dev) {
     // The development middleware is configured here. vite.config.ts configures the build and tests.
     configFile: false,
     root: clientDir,
-    plugins: [react()],
+    plugins: [react(), bootCount()],
     appType: "spa",
     clearScreen: false,
     server: {

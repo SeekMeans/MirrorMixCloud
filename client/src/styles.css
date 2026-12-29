@@ -2849,8 +2849,9 @@ body.is-resizing-x iframe { pointer-events: none; }
 .remote-bind-code.is-expired img { opacity: 0.15; }
 .remote-bind-code.is-expired .quiet-button { position: absolute; }
 .remote-bind-done { display: grid; justify-items: center; gap: 10px; color: var(--signal); font-size: 15px; }
-.remote-bind-fallback { display: grid; gap: 8px; max-width: 280px; color: #5b6472; font-size: 13px; line-height: 1.55; text-align: center; }
-.remote-bind-fallback code { font-family: var(--mono); color: #14181f; user-select: all; overflow-wrap: anywhere; }
+.remote-bind-fallback { display: grid; justify-items: center; gap: 14px; max-width: 280px; color: #5b6472; font-size: 13px; line-height: 1.55; text-align: center; }
+/* The box stays white in the dark theme, so the button keeps its own text color. */
+.remote-bind-fallback .quiet-button { color: var(--ink); }
 .remote-bind-foot { display: flex; justify-content: space-between; align-items: center; margin: 0; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 @media (max-width: 760px) {
   .remote-apply input, .remote-apply .quiet-button { height: 44px; font-size: 16px; }
