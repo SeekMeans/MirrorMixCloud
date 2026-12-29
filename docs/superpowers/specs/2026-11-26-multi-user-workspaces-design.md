@@ -82,3 +82,17 @@ Codex 的两套限制方式不能混用：权限配置（`default_permissions` +
 - 删除用户不会向 DNSMgr 注销已申请的地址。
 - 管理员自己文件夹里的 Claude/Codex 规则仍然生效（在自己文件夹里开的会话照样碰不到别人的文件夹）；管理员通过页面打开别人的会话不受影响。
 - 用量只在 MirrorMixCloud 运行时统计；关机超过 7 天、且期间对话记录被删的日子统计不到。
+
+## 角色（2026-12-28）
+
+用户管理里的「角色」决定用户能用哪些 AI 工具和模型。角色和用户存在同一个 `users.json`（`roles[]`：`id`、`name`、`tools`），类型在 `src/shared/roles.ts`。
+
+- `tools` 里列出的工具才能用；每个工具对应一个模型 ID 列表，空列表表示该工具的全部模型。只有 Claude Code 和 Codex 能限制模型，其他工具的模型在它们自己的应用里选，MirrorMixCloud 管不到，角色只决定能不能用。
+- 用户通过 `role`（角色 id）绑定一个角色，添加用户时可以选，之后可以在用户列表里改。没有绑定角色的用户不受限制（和有角色功能之前一样）；管理员不受角色限制。还有用户绑定的角色不能删除。
+- 服务端（`src/server/app.ts`）：`/api/settings` 只给出角色允许的工具，并附上 `access`；会话列表里不允许的工具为空；打开、新建、发送等所有带会话的请求对不允许的工具返回 403 `tool_not_allowed`；发给 Claude 的 `/model <名字>` 不在角色内时返回 403 `model_not_allowed`。
+- 启动命令行时按会话所在文件夹属于哪个用户来限制，和 Codex 的沙箱参数一样，谁打开都生效：
+  - Claude Code：`--settings {"availableModels":[…]}`，让它自己的 `/model`（包括在终端里输入）也只认这些模型；新会话在默认模型不被允许时改用角色里的第一个模型。
+  - Codex：`-c model="<角色里的第一个模型>"`。MirrorMixCloud 目前只能在启动时指定 Codex 的模型，所以限制了模型的角色，其用户的 Codex 会话固定用第一个。
+- 列表里写家族名（`sonnet`）表示该家族的所有模型，写完整 ID 只表示它自己（`modelAllowed`）。
+- 接口：`POST /api/users/roles`、`PUT`/`DELETE /api/users/roles/<id>`；`POST /api/users` 和 `PUT /api/users/<slug>` 接受 `role`。
+- 已知限制：正在运行的会话要重新接入后，新的模型限制才会带给命令行；Claude Code 的 `availableModels` 是否拦得住终端里的 `/model`，没有实际跑过验证；Codex 终端里的 `/model` 拦不住。

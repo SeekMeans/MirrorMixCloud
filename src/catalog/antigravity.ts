@@ -276,6 +276,9 @@ export function antigravityPathParts(filePath: string): { root: string; id: stri
   return { root: path.dirname(brainDir), id: path.basename(sessionDir) };
 }
 
+/** The last parse of each transcript, with what it was made from: every scan of the session list asks for all of them. */
+const parsedTranscripts = new Map<string, { stamp: string; parsed: ParsedSession | null }>();
+
 /** Reads and parses one Antigravity transcript file, enriching it with SQLite summary + annotation metadata when present. */
 export function readAntigravitySession(filePath: string, roots?: string[], fallbackCwd = ""): ParsedSession | null {
   if (!existsSync(filePath)) return null;
@@ -284,14 +287,18 @@ export function readAntigravitySession(filePath: string, roots?: string[], fallb
   const searchRoots = parts ? [parts.root, ...(roots ?? []).filter((item) => path.resolve(item) !== path.resolve(parts.root))] : (roots ?? []);
   const meta = antigravityMetaById(searchRoots, id);
   const stat = statSync(filePath);
-  const content = readFileSync(filePath, "utf8");
-  const cwd = meta?.cwd || fallbackCwd;
-  return parseAntigravityJsonl(content, {
+  const about = {
     id,
-    cwd,
+    cwd: meta?.cwd || fallbackCwd,
     title: meta?.title || undefined,
     updatedAt: meta?.updatedAt || stat.mtime.toISOString(),
     running: meta ? meta.running : undefined,
     appOnly: meta?.appOnly ?? (parts ? path.basename(parts.root).toLowerCase() === "antigravity" : false),
-  });
+  };
+  const stamp = JSON.stringify([stat.mtimeMs, stat.size, about]);
+  const held = parsedTranscripts.get(filePath);
+  if (held?.stamp === stamp) return held.parsed;
+  const parsed = parseAntigravityJsonl(readFileSync(filePath, "utf8"), about);
+  parsedTranscripts.set(filePath, { stamp, parsed });
+  return parsed;
 }

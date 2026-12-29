@@ -1,7 +1,7 @@
-import { excluded, LARGE, manifestText, MAX_FILE_BYTES, validPath } from "../../src/shared/local";
+import { CHUNK_BYTES, excluded, ignoreRules, LARGE, manifestText, MAX_FILE_BYTES, MAX_FORCED_BYTES, validPath } from "../../src/shared/local";
 import { apiRequest } from "./api";
 import { browserKey } from "./localBindings";
-import type { FileTransfer } from "../../src/shared/local";
+import type { FileTransfer, LargeFile } from "../../src/shared/local";
 
 type Hash = string | null;
 export type Manifest = Record<string, string>;
@@ -20,6 +20,8 @@ export interface ScanInfo {
   bytes: number;
   /** Files over the size limit, named in the listing but left alone. */
   skipped: number;
+  /** Every file over MAX_FILE_BYTES with its size, the forced ones too. Left out when there is none. */
+  large?: LargeFile[];
   /** Per top-level folder; the files directly in the project's root are under "". */
   folders: Record<string, { files: number; bytes: number }>;
 }
@@ -35,23 +37,58 @@ export interface FileSide {
   list(): Promise<Manifest>;
   read(path: string): Promise<{ data: string; hash: string }>;
   write(path: string, base: Hash, data: string | null): Promise<{ hash: Hash }>;
+  /**
+   * The same two for a sync pass, which moves files too large for one base64 string or one request: `moved` is told
+   * how many bytes of a file sent in pieces have gone through. A side without them is read and written whole.
+   */
+  load?(path: string, moved?: (bytes: number) => void): Promise<{ bytes: ArrayBuffer; hash: string }>;
+  save?(path: string, base: Hash, bytes: ArrayBuffer | null, hash: Hash, moved?: (bytes: number) => void): Promise<{ hash: Hash }>;
 }
 
 export function localApi<T>(owner: string, path: string, method = "GET", data?: unknown, signal?: AbortSignal) {
   const key = browserKey(owner);
   return apiRequest<T>("/api/local" + path, {
     method, body: JSON.stringify(data), signal, cache: "no-store",
-    headers: { "X-Local-Owner": owner, ...(key && { "X-Local-Device": key }) },
+    headers: { "X-Local-Owner": owner, "X-Local-Chunks": "1", ...(key && { "X-Local-Device": key }) },
   });
 }
 
 export function cloudFiles(owner: string, id: string, signal: AbortSignal): FileSide {
   const prefix = "/projects/" + encodeURIComponent(id);
-  return {
+  const side: FileSide = {
     list: () => localApi(owner, prefix + "/manifest", "GET", undefined, signal),
     read: (path) => localApi(owner, prefix + "/file?path=" + encodeURIComponent(path), "GET", undefined, signal),
     write: (path, base, data) => localApi(owner, prefix + "/file", "PUT", { path, base, data }, signal),
+    async load(path, moved) {
+      let whole: Uint8Array<ArrayBuffer> | undefined;
+      let offset = 0;
+      do {
+        const part = await localApi<{ data: string; size: number; hash?: string }>(
+          owner, prefix + "/file?path=" + encodeURIComponent(path) + "&offset=" + offset, "GET", undefined, signal);
+        const bytes = decode(part.data);
+        if (part.hash) return { bytes, hash: part.hash };
+        if (!(part.size <= MAX_FORCED_BYTES)) throw new Error("local_too_large");
+        whole ??= new Uint8Array(part.size);
+        // Changed between two pieces: left for the next pass, like any file that is not what the listing said.
+        if (part.size !== whole.length || !bytes.byteLength || offset + bytes.byteLength > whole.length) throw new Error("local_conflict");
+        whole.set(new Uint8Array(bytes), offset);
+        offset += bytes.byteLength;
+        moved?.(offset);
+      } while (offset < whole.length);
+      return { bytes: whole.buffer, hash: await digest(whole.buffer) };
+    },
+    async save(path, base, bytes, hash, moved) {
+      if (!bytes || bytes.byteLength <= CHUNK_BYTES) return side.write(path, base, bytes && encode(bytes));
+      const upload = crypto.randomUUID();
+      for (let offset = 0; offset < bytes.byteLength; offset += CHUNK_BYTES) {
+        const data = encode(bytes.slice(offset, offset + CHUNK_BYTES));
+        await localApi(owner, prefix + "/file", "PUT", { path, upload, offset, data }, signal);
+        moved?.(Math.min(offset + CHUNK_BYTES, bytes.byteLength));
+      }
+      return localApi(owner, prefix + "/file", "PUT", { path, base, upload, hash }, signal);
+    },
   };
+  return side;
 }
 
 function checkPath(path: string, exclude: string[]) {
@@ -63,9 +100,9 @@ async function digest(bytes: ArrayBuffer) {
   return Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, "0")).join("");
 }
 
-async function bytesOf(handle: FileSystemFileHandle) {
+async function bytesOf(handle: FileSystemFileHandle, limit: number) {
   const file = await handle.getFile();
-  if (file.size > MAX_FILE_BYTES) throw new Error("local_too_large");
+  if (file.size > limit) throw new Error("local_too_large");
   return file.arrayBuffer();
 }
 
@@ -93,8 +130,48 @@ export interface FolderHandle extends FileSystemDirectoryHandle {
   values(): AsyncIterable<FileSystemFileHandle | FolderHandle>;
 }
 
-/** Listing must fail as a whole on permission, I/O or size errors. A missing entry means deletion. */
-export function browserFiles(root: FolderHandle, exclude: string[], signal: AbortSignal, cache?: HashCache): FileSide {
+/** More rules than this are not kept: a project's own `.gitignore` files stay far below it. */
+const MAX_IGNORE_RULES = 2000;
+
+/**
+ * The rules of every `.gitignore` in the folder, the root's first and each deeper one after the ones above it, which
+ * is the order git reads them in. A folder that is already left out is not looked into, as git does not either.
+ * Only folders are opened, so this costs one pass over the directory names and reads no other file.
+ */
+export async function gitRules(root: FolderHandle, exclude: string[], signal: AbortSignal): Promise<string[]> {
+  const rules: string[] = [];
+  async function walk(folder: FolderHandle, prefix: string) {
+    signal.throwIfAborted();
+    let text = "";
+    try {
+      const file = await (await folder.getFileHandle(".gitignore")).getFile();
+      // A file this large is not a list of rules somebody wrote.
+      if (file.size <= 256 * 1024) text = await file.text();
+    } catch (error) {
+      // Absent, or a folder by that name: no rules here. Anything else (permission, I/O) must stop the pass.
+      if (!(error instanceof DOMException && (error.name === "NotFoundError" || error.name === "TypeMismatchError"))) throw error;
+    }
+    if (text) rules.push(...ignoreRules(prefix.slice(0, -1), text));
+    if (rules.length > MAX_IGNORE_RULES) rules.length = MAX_IGNORE_RULES;
+    const live = [...exclude, ...rules];
+    for await (const entry of folder.values()) {
+      if (entry.kind !== "directory") continue;
+      const path = prefix + entry.name;
+      if (!validPath(path) || excluded(path, live, true)) continue;
+      await walk(entry, path + "/");
+    }
+  }
+  await walk(root, "");
+  return rules;
+}
+
+/**
+ * Listing must fail as a whole on permission, I/O or size errors. A missing entry means deletion. `forced` names the
+ * files synced although they are over the size limit.
+ */
+export function browserFiles(root: FolderHandle, exclude: string[], signal: AbortSignal, cache?: HashCache, forced: string[] = []): FileSide {
+  const limit = (path: string) => forced.includes(path) ? MAX_FORCED_BYTES : MAX_FILE_BYTES;
+
   async function parent(path: string, create = false) {
     checkPath(path, exclude);
     const parts = path.split("/");
@@ -107,16 +184,16 @@ export function browserFiles(root: FolderHandle, exclude: string[], signal: Abor
     return { dir, name };
   }
 
-  async function current(dir: FileSystemDirectoryHandle, name: string) {
+  async function current(dir: FileSystemDirectoryHandle, name: string, path: string) {
     try {
-      return await digest(await bytesOf(await dir.getFileHandle(name)));
+      return await digest(await bytesOf(await dir.getFileHandle(name), limit(path)));
     } catch (error) {
       if (error instanceof DOMException && error.name === "NotFoundError") return null;
       throw error;
     }
   }
 
-  const side: FileSide = {
+  const side: FileSide & Required<Pick<FileSide, "load" | "save">> = {
     // No cap on how many files or how much: a large folder takes longer, and the cache keeps later passes short.
     async list() {
       const result: Manifest = Object.create(null);
@@ -133,7 +210,8 @@ export function browserFiles(root: FolderHandle, exclude: string[], signal: Abor
             continue;
           }
           const file = await entry.getFile();
-          if (file.size > MAX_FILE_BYTES) {
+          if (file.size > MAX_FILE_BYTES) (scan.large ??= []).push({ path, size: file.size });
+          if (file.size > limit(path)) {
             // Named, so that it does not read as deleted, but not synced.
             result[path] = LARGE;
             scan.skipped++;
@@ -166,10 +244,14 @@ export function browserFiles(root: FolderHandle, exclude: string[], signal: Abor
       return result;
     },
     async read(path) {
+      const { bytes, hash } = await side.load(path);
+      return { data: encode(bytes), hash };
+    },
+    async load(path) {
       try {
         const { dir, name } = await parent(path);
-        const bytes = await bytesOf(await dir.getFileHandle(name));
-        return { data: encode(bytes), hash: await digest(bytes) };
+        const bytes = await bytesOf(await dir.getFileHandle(name), limit(path));
+        return { bytes, hash: await digest(bytes) };
       } catch (error) {
         if (error instanceof DOMException && error.name === "NotFoundError") throw new Error("local_missing");
         throw error;
@@ -177,10 +259,14 @@ export function browserFiles(root: FolderHandle, exclude: string[], signal: Abor
     },
     async write(path, base, data) {
       checkPath(path, exclude);
+      return side.save(path, base, data === null ? null : decode(data), null);
+    },
+    async save(path, base, bytes) {
+      checkPath(path, exclude);
       if (base !== null && typeof base !== "string") throw new Error("local_conflict");
-      const bytes = data === null ? null : decode(data);
+      if (bytes && bytes.byteLength > limit(path)) throw new Error("local_too_large");
       const { dir, name } = await parent(path, bytes !== null && base === null);
-      if (await current(dir, name) !== base) throw new Error("local_conflict");
+      if (await current(dir, name, path) !== base) throw new Error("local_conflict");
       signal.throwIfAborted();
       if (!bytes) {
         if (base !== null) await dir.removeEntry(name);
@@ -192,7 +278,7 @@ export function browserFiles(root: FolderHandle, exclude: string[], signal: Abor
         await writer.write(bytes);
         // Chromium stages writes in a temporary file until close(). Check for external edits again.
         const expected = base ?? await digest(new ArrayBuffer(0));
-        if (await current(dir, name) !== expected) throw new Error("local_conflict");
+        if (await current(dir, name, path) !== expected) throw new Error("local_conflict");
         signal.throwIfAborted();
         await writer.close();
       } catch (error) {
@@ -254,6 +340,15 @@ export function differences(here: Manifest, there: Manifest, base: Manifest, exc
   return result;
 }
 
+function loadFrom(side: FileSide, path: string, moved: (bytes: number) => void) {
+  if (side.load) return side.load(path, moved);
+  return side.read(path).then(({ data, hash }) => ({ bytes: decode(data), hash }));
+}
+
+function saveTo(side: FileSide, path: string, base: Hash, bytes: ArrayBuffer | null, hash: Hash, moved: (bytes: number) => void) {
+  return side.save ? side.save(path, base, bytes, hash, moved) : side.write(path, base, bytes && encode(bytes));
+}
+
 /** Advance each common ancestor only after both sides agree. An interrupted pass can be retried. */
 export async function reconcile(
   local: FileSide, cloud: FileSide, base: Manifest, exclude: string[], choice?: Resolution,
@@ -300,25 +395,28 @@ export async function reconcile(
         continue;
       }
       const push = keep === "local";
-      progress?.({ phase: push ? "upload" : "download", total, uploaded, downloaded, bytes });
+      const tell = (moved: number) =>
+        progress?.({ phase: push ? "upload" : "download", total, uploaded, downloaded, bytes: bytes + moved });
+      tell(0);
       const source = push ? local : cloud;
       const target = push ? cloud : local;
       next = push ? left : right;
       // A file deleted during an earlier scan may have been recreated by an editor.
-      const file = await source.read(path).catch((error) => {
+      const file = await loadFrom(source, path, tell).catch((error) => {
         if (error.message === "local_missing") return null;
+        if (error.message === "local_conflict") return undefined;
         throw error;
       });
       // A file that is no longer what the listings said (a running service's state file, a database's journal, an
       // editor saving) is left for the next pass, with its ancestor as it was: nothing is overwritten on a guess.
       // It used to end the whole pass, so one file a program kept rewriting meant the project never finished.
-      if ((file?.hash ?? null) !== next || (file && !push && await digest(decode(file.data)) !== next)) {
+      if (file === undefined || (file?.hash ?? null) !== next || (file && !push && await digest(file.bytes) !== next)) {
         changed++;
         continue;
       }
       let result: { hash: Hash };
       try {
-        result = await target.write(path, push ? right : left, file?.data ?? null);
+        result = await saveTo(target, path, push ? right : left, file?.bytes ?? null, next, tell);
       } catch (error) {
         if ((error as Error).message !== "local_conflict") throw error;
         changed++;
@@ -327,8 +425,7 @@ export async function reconcile(
       if (result.hash !== next) throw new Error("local_conflict");
       if (push) uploaded++;
       else downloaded++;
-      // Base64 carries three bytes in four characters, less its padding.
-      if (file) bytes += Math.floor(file.data.length * 3 / 4) - (file.data.endsWith("==") ? 2 : file.data.endsWith("=") ? 1 : 0);
+      if (file) bytes += file.bytes.byteLength;
     }
     if (next === null) delete base[path];
     else Object.defineProperty(base, path, { value: next, enumerable: true, configurable: true, writable: true });

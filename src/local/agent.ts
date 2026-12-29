@@ -9,6 +9,7 @@ import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
+import { validPath, type LargeFile } from "../shared/local";
 
 interface Scope { owner: string; id: string }
 interface Device extends Scope { name: string; hash: string; folder: string; remote?: boolean; computer?: string }
@@ -30,6 +31,9 @@ export interface AgentStatus {
   computer?: string;
   canSync?: boolean;
   sync?: SyncProgress;
+  /** The files over the size limit in the paired folder and in MMC's copy, as each side's last listing found them. */
+  large?: LargeFile[];
+  hostLarge?: LargeFile[];
   online: boolean;
   /** The client can open an interactive terminal for the page (newer clients only). */
   term?: boolean;
@@ -51,7 +55,7 @@ export class AgentBroker {
   private readonly pending = new Map<string, Pairing>();
   private readonly connections = new Map<string, WebSocket>();
   private readonly statuses = new Map<string, AgentStatus>();
-  private readonly server = new WebSocketServer({ noServer: true, maxPayload: 12 * 1024 * 1024 });
+  private readonly server = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   private readonly requests = new Map<string, { socket: WebSocket; finish(result: unknown, error?: string): void }>();
   /**
    * The interactive terminal of each project's paired computer: the pages showing it, whether the client has one
@@ -234,6 +238,11 @@ export class AgentBroker {
     if (status?.online && status.canSync) this.send(scope, { type: "refreshSync" });
   }
 
+  hostLarge(owner: string, id: string, files: LargeFile[]) {
+    const status = this.statuses.get(key({ owner, id }));
+    if (status) status.hostLarge = files;
+  }
+
   preview(owner: string, id: string, port: number) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("agent_invalid");
     this.send(key({ owner, id }), { type: "preview", port });
@@ -343,6 +352,12 @@ export class AgentBroker {
               status.sync = { phase, total, uploaded, downloaded, conflicts, updated: Date.now(),
                 mirror: typeof msg.mirror === "string" ? msg.mirror.slice(0, 36) : undefined,
                 error: typeof msg.error === "string" ? msg.error.slice(0, 512) : undefined };
+              return;
+            }
+            if (msg.type === "large" && Array.isArray(msg.files)) {
+              status.large = (msg.files as LargeFile[]).slice(0, 200)
+                .filter((file) => validPath(file?.path) && Number.isSafeInteger(file.size) && file.size >= 0)
+                .map(({ path, size }) => ({ path, size }));
               return;
             }
             if (msg.type === "term") {

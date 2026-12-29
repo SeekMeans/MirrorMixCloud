@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, createReadStream, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { opendir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { usesCopy } from "../shared/local";
-import { excluded, LARGE, manifestText, MAX_FILE_BYTES, projectRules, validPath, type LocalProject, type LocalSettings, type LocalView } from "../shared/local";
+import { CHUNK_BYTES, excluded, LARGE, LEGACY_FILE_BYTES, manifestText, MAX_FILE_BYTES, MAX_FORCED_BYTES, projectRules, validIgnore, validPath, type LargeFile, type LocalProject, type LocalSettings, type LocalView } from "../shared/local";
 
 export class LocalError extends Error {
   constructor(public code: string, public status = 400) {
@@ -63,6 +63,8 @@ function project(copy: Copy): LocalProject {
   return { id: copy.id, name: copy.name, mode: copy.mode, path: location(copy),
     ...(copy.mirror !== undefined && { mirror: copy.mirror }),
     ...(copy.exclude?.length && { exclude: copy.exclude }),
+    ...(copy.ignore?.length && { ignore: copy.ignore }),
+    ...(copy.forced?.length && { forced: copy.forced }),
     ...(copy.devices && { devices: copy.devices, syncDevice: copy.syncDevice }) };
 }
 
@@ -107,18 +109,17 @@ function decode(data: string): Buffer {
   return bytes;
 }
 
-/**
- * Check the actual spelling on Windows too, so aliases cannot bypass the exclusions. `large` lets a file over the
- * size limit through, for a listing that only names it; reading or replacing one is still refused.
- */
-function entry(file: string, large = false) {
+/** The most the file at this path may hold in this project. */
+function limitOf(copy: Copy, file: string): number {
+  return copy.forced?.includes(file) ? MAX_FORCED_BYTES : MAX_FILE_BYTES;
+}
+
+/** Check the actual spelling on Windows too, so aliases cannot bypass the exclusions. Callers check the size. */
+function entry(file: string) {
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return;
   if (stat.isSymbolicLink() || realpathSync.native(file) !== file) badPath();
-  if (!stat.isDirectory()) {
-    if (!stat.isFile() || stat.nlink !== 1) badPath();
-    if (stat.size > MAX_FILE_BYTES && !large) tooLarge();
-  }
+  if (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1)) badPath();
   return stat;
 }
 
@@ -131,6 +132,46 @@ function entry(file: string, large = false) {
 const hashes = new Map<string, { size: number; mtimeMs: number; ctimeMs: number; ino: number; hash: string }>();
 const FRESH_MS = 2000;
 const MAX_HASHES = 500_000;
+
+const unchanged = (known: { size: number; mtimeMs: number; ctimeMs: number; ino: number }, stat: Stats) =>
+  known.size === stat.size && known.mtimeMs === stat.mtimeMs && known.ctimeMs === stat.ctimeMs && known.ino === stat.ino;
+
+/** Hashed as it is read, so that a file of hundreds of megabytes neither fills the memory nor holds up the server. */
+async function hashStream(full: string): Promise<{ hash: string; size: number }> {
+  const sum = createHash("sha256");
+  let size = 0;
+  for await (const chunk of createReadStream(full)) {
+    sum.update(chunk);
+    size += chunk.length;
+  }
+  return { hash: sum.digest("hex"), size };
+}
+
+async function hashOf(full: string, stat: Stats): Promise<string> {
+  const known = hashes.get(full);
+  if (known && unchanged(known, stat) && Date.now() - stat.mtimeMs > FRESH_MS) return known.hash;
+  let value: string;
+  let size: number;
+  if (stat.size > MAX_FILE_BYTES) {
+    ({ hash: value, size } = await hashStream(full));
+  } else {
+    const contents = await readFile(full);
+    value = hash(contents);
+    size = contents.length;
+  }
+  if (size !== stat.size) throw new LocalError("local_conflict", 409);
+  if (hashes.size >= MAX_HASHES) hashes.clear();
+  hashes.set(full, { size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino, hash: value });
+  return value;
+}
+
+/** Where a file being sent in pieces is gathered: in the project's own folder, under a name no listing includes. */
+const STAGED = ".mirrormix-upload-";
+
+function staged(folder: string, upload: unknown): string {
+  if (typeof upload !== "string" || !/^[0-9a-f-]{36}$/.test(upload)) throw new LocalError("local_invalid");
+  return path.join(folder, STAGED + upload);
+}
 
 function target(folder: string, file: string, exclude: string[], create: boolean) {
   if (!validPath(file) || excluded(file, exclude)) badPath();
@@ -145,9 +186,13 @@ function target(folder: string, file: string, exclude: string[], create: boolean
   const full = path.join(folder, leaf);
   const stat = entry(full);
   if (stat?.isDirectory()) badPath();
-  const bytes = stat ? readFileSync(full) : null;
-  if (bytes && bytes.length !== stat!.size) throw new LocalError("local_conflict", 409);
-  return { full, bytes };
+  return { full, stat };
+}
+
+function contentsOf(full: string, stat: Stats): Buffer {
+  const bytes = readFileSync(full);
+  if (bytes.length !== stat.size) throw new LocalError("local_conflict", 409);
+  return bytes;
 }
 
 /** Count edits by a running CLI even if the browser has gone offline. Never follow links. */
@@ -284,6 +329,38 @@ export class LocalStore {
     });
   }
 
+  /**
+   * The `.gitignore` rules the syncing computer read from its folder. Replaces the ones the copy had; an empty list
+   * goes back to following none.
+   */
+  setIgnore(owner: string, root: string, id: string, ignore: unknown) {
+    return io(() => {
+      const { accounts, account, copy } = this.find(owner, root, id);
+      if (!account.settings.enabled) throw new LocalError("local_disabled", 403);
+      if (!validIgnore(ignore)) throw new LocalError("local_invalid");
+      if (ignore.length) copy.ignore = ignore;
+      else delete copy.ignore;
+      this.save(accounts);
+      return project(copy);
+    });
+  }
+
+  /** Syncs one file whatever its size (up to MAX_FORCED_BYTES), or goes back to leaving it alone when it is large. */
+  setForced(owner: string, root: string, id: string, file: unknown, forced: unknown) {
+    return io(() => {
+      const { accounts, account, copy } = this.find(owner, root, id);
+      if (!account.settings.enabled) throw new LocalError("local_disabled", 403);
+      if (copy.mode === "ondemand" || typeof file !== "string" || !validPath(file) || typeof forced !== "boolean") throw new LocalError("local_invalid");
+      const next = (copy.forced ?? []).filter((item) => item !== file);
+      if (forced) next.push(file);
+      if (next.length > 200) throw new LocalError("local_invalid");
+      if (next.length) copy.forced = next;
+      else delete copy.forced;
+      this.save(accounts);
+      return project(copy);
+    });
+  }
+
   remove(owner: string, root: string, id: string): void {
     io(() => {
       const { accounts, account, copy } = this.find(owner, root, id);
@@ -304,7 +381,7 @@ export class LocalStore {
       copy.touched = now;
       this.save(accounts);
     }
-    return { folder, exclude: projectRules(account.settings.exclude, copy.exclude), copy };
+    return { folder, exclude: projectRules(account.settings.exclude, copy.exclude, copy.ignore), copy };
   }
 
   folder(owner: string, root: string, id: string): string {
@@ -322,8 +399,9 @@ export class LocalStore {
    * The change is noticed when asked, not when it happens: every writer (the CLIs, their shells, the page's file
    * manager) would otherwise have to report in, and one that did not would be a change nobody syncs.
    */
-  async digest(owner: string, root: string, id: string): Promise<{ version: number; digest: string; files: number }> {
-    const manifest = await this.manifest(owner, root, id);
+  async digest(owner: string, root: string, id: string): Promise<{ version: number; digest: string; files: number; large: LargeFile[] }> {
+    const large: LargeFile[] = [];
+    const manifest = await this.manifest(owner, root, id, { large });
     const digest = hash(Buffer.from(manifestText(manifest), "utf8"));
     return io(() => {
       const { accounts, copy } = this.find(owner, root, id);
@@ -332,12 +410,16 @@ export class LocalStore {
         copy.listing = digest;
         this.save(accounts);
       }
-      return { version: copy.version ?? 0, digest, files: Object.keys(manifest).length };
+      return { version: copy.version ?? 0, digest, files: Object.keys(manifest).length, large };
     });
   }
 
-  async manifest(owner: string, root: string, id: string): Promise<Record<string, string>> {
-    const { folder, exclude } = io(() => this.access(owner, root, id, true));
+  /**
+   * Every file with its hash. `large` collects those over MAX_FILE_BYTES with their sizes, forced or not; `legacy`
+   * is for a reader that cannot take a file in pieces (LEGACY_FILE_BYTES).
+   */
+  async manifest(owner: string, root: string, id: string, { large, legacy = false }: { large?: LargeFile[]; legacy?: boolean } = {}): Promise<Record<string, string>> {
+    const { folder, exclude, copy } = io(() => this.access(owner, root, id, true));
     const result: Record<string, string> = Object.create(null);
     // Never return a partial manifest. Missing entries could cause a deletion on the device.
     async function walk(dir: string, prefix: string) {
@@ -348,26 +430,14 @@ export class LocalStore {
         if (!validPath(file) || names.has(item.name.toLowerCase())) badPath();
         names.add(item.name.toLowerCase());
         const full = path.join(dir, item.name);
-        const stat = entry(full, true);
+        const stat = entry(full);
         if (!stat) throw new LocalError("local_conflict", 409);
         if (stat.isDirectory()) {
           await walk(full, file + "/");
-        } else if (stat.size > MAX_FILE_BYTES) {
-          // Named, so that it does not read as deleted, but not synced.
-          result[file] = LARGE;
         } else {
-          const known = hashes.get(full);
-          if (known && known.size === stat.size && known.mtimeMs === stat.mtimeMs && known.ctimeMs === stat.ctimeMs &&
-              known.ino === stat.ino && Date.now() - stat.mtimeMs > FRESH_MS) {
-            result[file] = known.hash;
-            continue;
-          }
-          const contents = await readFile(full);
-          if (contents.length !== stat.size) throw new LocalError("local_conflict", 409);
-          const value = hash(contents);
-          if (hashes.size >= MAX_HASHES) hashes.clear();
-          hashes.set(full, { size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino, hash: value });
-          result[file] = value;
+          if (stat.size > MAX_FILE_BYTES) large?.push({ path: file, size: stat.size });
+          // Over the limit it is named, so that it does not read as deleted, but not synced.
+          result[file] = stat.size > (legacy ? LEGACY_FILE_BYTES : limitOf(copy, file)) ? LARGE : await hashOf(full, stat);
         }
       }
     }
@@ -383,24 +453,126 @@ export class LocalStore {
   async read(owner: string, root: string, id: string, file: string): Promise<{ data: string; hash: string }> {
     return io(() => {
       const { folder, exclude, copy } = this.access(owner, root, id, true);
-      const { bytes } = target(folder, file, exclude, false);
-      if (!bytes) {
+      const { full, stat } = target(folder, file, exclude, false);
+      if (!stat) {
         checkedFolder(copy);
         throw new LocalError("local_missing", 404);
       }
+      if (stat.size > MAX_FILE_BYTES) tooLarge();
+      const bytes = contentsOf(full, stat);
       return { data: bytes.toString("base64"), hash: hash(bytes) };
     });
   }
 
+  /**
+   * One piece of a file, from `offset`, with the size of the whole. The hash comes only with a file that fits in one
+   * piece: for a longer one the reader hashes what it gathered and holds it against the listing, which also catches
+   * a file that changed between two pieces.
+   */
+  async readPart(owner: string, root: string, id: string, file: string, offset: number): Promise<{ data: string; size: number; hash?: string }> {
+    return io(() => {
+      const { folder, exclude, copy } = this.access(owner, root, id, true);
+      const { full, stat } = target(folder, file, exclude, false);
+      if (!stat) {
+        checkedFolder(copy);
+        throw new LocalError("local_missing", 404);
+      }
+      if (stat.size > limitOf(copy, file)) tooLarge();
+      if (!Number.isSafeInteger(offset) || offset < 0) throw new LocalError("local_invalid");
+      if (offset > stat.size) throw new LocalError("local_conflict", 409);
+      const bytes = Buffer.alloc(Math.min(CHUNK_BYTES, stat.size - offset));
+      const fd = openSync(full, "r");
+      try {
+        let filled = 0;
+        while (filled < bytes.length) {
+          const count = readSync(fd, bytes, filled, bytes.length - filled, offset + filled);
+          if (!count) throw new LocalError("local_conflict", 409);
+          filled += count;
+        }
+      } finally {
+        closeSync(fd);
+      }
+      return { data: bytes.toString("base64"), size: stat.size, ...(bytes.length === stat.size && { hash: hash(bytes) }) };
+    });
+  }
+
+  /** Takes one piece of a file being sent. Nothing of the project changes until `finishUpload`. */
+  async writePart(owner: string, root: string, id: string, file: string, upload: unknown, offset: unknown, data: string): Promise<{ size: number }> {
+    return io(() => {
+      const { folder, exclude, copy } = this.access(owner, root, id, true);
+      target(folder, file, exclude, false);
+      const temp = staged(folder, upload);
+      const bytes = decode(data);
+      if (!Number.isSafeInteger(offset) || (offset as number) < 0) throw new LocalError("local_invalid");
+      const size = (offset as number) + bytes.length;
+      if (size > limitOf(copy, file)) tooLarge();
+      if (offset === 0) {
+        // One computer syncs a project at a time, one file after another: anything still here was broken off.
+        for (const name of readdirSync(folder)) if (name.startsWith(STAGED)) rmSync(path.join(folder, name), { force: true });
+        writeFileSync(temp, bytes, { flag: "wx", mode: 0o600 });
+      } else {
+        const stat = entry(temp);
+        if (!stat?.isFile() || stat.size !== offset) throw new LocalError("local_conflict", 409);
+        appendFileSync(temp, bytes);
+      }
+      return { size };
+    });
+  }
+
+  /** Puts a file sent in pieces in its place, if it arrived whole and the one it replaces is still `base`. */
+  async finishUpload(owner: string, root: string, id: string, file: string, base: string | null, upload: unknown, expected: unknown): Promise<{ hash: string }> {
+    const temp = io(() => staged(this.access(owner, root, id, true).folder, upload));
+    try {
+      if (!io(() => entry(temp))?.isFile()) throw new LocalError("local_conflict", 409);
+      const { hash: value } = await hashStream(temp);
+      if (value !== expected) throw new LocalError("local_conflict", 409);
+      const before = await this.hashLarge(owner, root, id, file);
+      return io(() => {
+        const { full } = this.compare(owner, root, id, file, base, before, base === null);
+        renameSync(temp, full);
+        return { hash: value };
+      });
+    } catch (error) {
+      rmSync(temp, { force: true });
+      fail(error);
+    }
+  }
+
+  /** The hash of the file now at this path when it is too large to be read in one go, taken before `compare`. */
+  private async hashLarge(owner: string, root: string, id: string, file: string) {
+    const found = io(() => {
+      const { folder, exclude, copy } = this.access(owner, root, id, true);
+      const { full, stat } = target(folder, file, exclude, false);
+      if (stat && stat.size > limitOf(copy, file)) tooLarge();
+      return stat && stat.size > MAX_FILE_BYTES ? { full, stat } : undefined;
+    });
+    if (!found) return;
+    try {
+      return { stat: found.stat, hash: await hashOf(found.full, found.stat) };
+    } catch (error) { fail(error); }
+  }
+
+  /** Refuses unless the file at this path is still `base`. Synchronous, so the caller can replace it right after. */
+  private compare(owner: string, root: string, id: string, file: string, base: string | null,
+    large: { stat: Stats; hash: string } | undefined, create: boolean) {
+    const { folder, exclude } = this.access(owner, root, id, true);
+    const { full, stat } = target(folder, file, exclude, create);
+    let current: string | null = null;
+    if (stat && large && unchanged(large.stat, stat)) current = large.hash;
+    else if (stat && stat.size > MAX_FILE_BYTES) throw new LocalError("local_conflict", 409);
+    else if (stat) current = hash(contentsOf(full, stat));
+    if (current !== base) throw new LocalError("local_conflict", 409);
+    return { full, stat };
+  }
+
   async write(owner: string, root: string, id: string, file: string, base: string | null, data: string | null): Promise<{ hash: string | null }> {
+    const large = await this.hashLarge(owner, root, id, file);
     // Keep comparison and replacement synchronous so another request cannot interleave them.
     return io(() => {
-      const { folder, exclude } = this.access(owner, root, id, true);
       const next = data === null ? null : decode(data);
-      const { full, bytes } = target(folder, file, exclude, base === null && next !== null);
-      if ((bytes ? hash(bytes) : null) !== base) throw new LocalError("local_conflict", 409);
+      const { full, stat } = this.compare(owner, root, id, file, base, large, base === null && next !== null);
       if (next) saveFile(full, next);
-      else if (bytes) unlinkSync(full);
+      else if (stat) unlinkSync(full);
       return { hash: next ? hash(next) : null };
     });
   }

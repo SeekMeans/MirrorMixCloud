@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { accessPasswordMatches, ACCESS_PASSWORD_MIN, hashAccessPassword } from "../remote/tunnel";
 import { codexGuardArgs, writeCodexGuard } from "./codexGuard";
+import { MODEL_TOOLS, ROLE_TOOLS, type Role, type RoleTools } from "../shared/roles";
 
 /**
  * 用户管理: several people use this one PC, each through an address of their own (<slug>.<domain>) and each kept to
@@ -23,6 +24,11 @@ export interface UserRecord {
   disabled?: boolean;
   /** May manage accounts and see usage, with the same project scope as other named users. */
   admin?: boolean;
+  /**
+   * The role (`Role.id`) that says which AI tools and models this user may use. Without one nothing is held back,
+   * as before roles existed. An admin is not held to theirs.
+   */
+  role?: string;
   /** Set on a replacement account so a recycled slug cannot inherit the old folder or pins. */
   generation?: string;
 }
@@ -33,6 +39,8 @@ export interface UserView {
   createdAt: number;
   disabled: boolean;
   admin: boolean;
+  /** The id of the user's role; empty when they have none. */
+  role: string;
   /** <root>\<slug>. */
   folder: string;
   folderExists: boolean;
@@ -42,11 +50,14 @@ export interface UsersView {
   /** The folder every user's folder is made in. Empty until set. */
   root: string;
   users: UserView[];
+  /** 角色: each names the AI tools and models its users may use. */
+  roles: Role[];
 }
 
 interface Stored {
   root: string;
   users: UserRecord[];
+  roles?: Role[];
   /** Every root ever set, so the deny rules written for an earlier root can be taken out again. */
   roots?: string[];
   retired?: string[];
@@ -156,11 +167,41 @@ export function writeGuard(folder: string, rules: string[], roots: string[]): vo
   renameSync(temp, file);
 }
 
+/** A role's tools as they are kept: known tools only, and model ids only where MirrorMixCloud can hold a tool to them. */
+function cleanTools(value: unknown): RoleTools {
+  const tools: RoleTools = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return tools;
+  for (const tool of ROLE_TOOLS) {
+    const models = (value as Record<string, unknown>)[tool];
+    if (!Array.isArray(models)) continue;
+    // Ids become command-line arguments: one word each, and never something that reads as a switch.
+    const ids = models.filter((id): id is string => typeof id === "string").map((id) => id.trim())
+      .filter((id) => id && id.length <= 120 && !/\s/.test(id) && !id.startsWith("-"));
+    tools[tool] = MODEL_TOOLS.includes(tool) ? [...new Set(ids)].slice(0, 50) : [];
+  }
+  return tools;
+}
+
 export interface UserStore {
   view(): UsersView;
   setRoot(root: string): UsersView;
-  add(input: { slug?: unknown; name?: unknown; password?: unknown }): UsersView;
-  update(slug: string, change: { name?: unknown; password?: unknown; disabled?: unknown; admin?: unknown }): UsersView;
+  add(input: { slug?: unknown; name?: unknown; password?: unknown; role?: unknown }): UsersView;
+  /** `role`: a role's id, or null or "" to take the user's role away. */
+  update(slug: string, change: { name?: unknown; password?: unknown; disabled?: unknown; admin?: unknown; role?: unknown }): UsersView;
+  /** Adds a role, or with `id` replaces that one's name and tools. */
+  saveRole(input: { name?: unknown; tools?: unknown }, id?: string): UsersView;
+  /** Refused while a user still has the role. */
+  removeRole(id: string): UsersView;
+  /**
+   * What the user's role lets them use, or null when nothing is held back: no role, or an admin. A role that is
+   * gone allows nothing.
+   */
+  access(slug: string): { tools: RoleTools } | null;
+  /**
+   * The models a Claude Code started in `cwd` is kept to, by the role of the user whose folder that is; [] when
+   * there is no limit. Passed to the command line itself, so it holds in the session's own terminal too.
+   */
+  claudeModels(cwd: string): string[];
   /** Takes the user off the list. Their folder and its files stay. */
   remove(slug: string): UsersView;
   get(slug: string): UserRecord | null;
@@ -193,6 +234,7 @@ export function createUserStore(
     stored = {
       root: typeof parsed.root === "string" ? parsed.root : "",
       users: Array.isArray(parsed.users) ? parsed.users.filter((user) => user && USER_SLUG.test(String(user.slug))) : [],
+      roles: Array.isArray(parsed.roles) ? parsed.roles.filter((role) => role && typeof role.id === "string" && typeof role.name === "string").map((role) => ({ id: role.id, name: role.name, tools: cleanTools(role.tools) })) : [],
       roots: Array.isArray(parsed.roots) ? parsed.roots.filter((root) => typeof root === "string") : [],
       retired: Array.isArray(parsed.retired) ? parsed.retired.filter((slug) => typeof slug === "string") : [],
     };
@@ -227,10 +269,12 @@ export function createUserStore(
         createdAt: user.createdAt,
         disabled: Boolean(user.disabled),
         admin: Boolean(user.admin),
+        role: user.role ?? "",
         folder,
         folderExists: Boolean(folder) && existsSync(folder),
       };
     }),
+    roles: stored.roles ?? [],
   });
 
   const rulesFor = (slug: string) =>
@@ -275,6 +319,19 @@ export function createUserStore(
 
   const get = (slug: string) => stored.users.find((user) => user.slug === slug) ?? null;
 
+  /** The id of a role to give a user: undefined for none, refused when there is no such role. */
+  const roleId = (value: unknown) => {
+    if (value === null || value === undefined || value === "") return undefined;
+    if (typeof value !== "string" || !stored.roles?.some((role) => role.id === value)) throw new UserError("unknown_role");
+    return value;
+  };
+  const access = (slug: string) => {
+    const user = get(slug);
+    if (!user?.role || user.admin) return null;
+    return { tools: stored.roles?.find((role) => role.id === user.role)?.tools ?? {} };
+  };
+  const ownerOf = (cwd: string) => (stored.root && cwd ? stored.users.find((user) => insideFolder(safeHome(user.slug) ?? "", cwd)) : undefined);
+
   return {
     view,
     get,
@@ -300,6 +357,7 @@ export function createUserStore(
         ...stored,
         users: [...stored.users, {
           slug, name: cleanName(input.name, slug), passwordHash: hashAccessPassword(password), createdAt: Date.now(),
+          ...(roleId(input.role) ? { role: roleId(input.role) } : {}),
           ...(stored.retired?.includes(slug) ? { generation: randomUUID() } : {}),
         }],
       };
@@ -315,6 +373,7 @@ export function createUserStore(
       if (change.password !== undefined) next.passwordHash = hashAccessPassword(cleanPassword(change.password));
       if (change.disabled !== undefined) next.disabled = change.disabled === true ? true : undefined;
       if (change.admin !== undefined) next.admin = change.admin === true ? true : undefined;
+      if (change.role !== undefined) next.role = roleId(change.role);
       stored = { ...stored, users: stored.users.map((item) => (item.slug === slug ? next : item)) };
       save();
       return view();
@@ -329,6 +388,29 @@ export function createUserStore(
       save();
       guardAll();
       return view();
+    },
+    saveRole(input, id) {
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      if (!name || name.length > NAME_MAX) throw new UserError("bad_role");
+      const roles = stored.roles ?? [];
+      if (id && !roles.some((role) => role.id === id)) throw new UserError("unknown_role", 404);
+      if (roles.some((role) => role.id !== id && role.name.toLowerCase() === name.toLowerCase())) throw new UserError("role_exists", 409);
+      const role: Role = { id: id ?? randomUUID(), name, tools: cleanTools(input.tools) };
+      stored = { ...stored, roles: id ? roles.map((item) => (item.id === id ? role : item)) : [...roles, role] };
+      save();
+      return view();
+    },
+    removeRole(id) {
+      if (!stored.roles?.some((role) => role.id === id)) throw new UserError("unknown_role", 404);
+      if (stored.users.some((user) => user.role === id)) throw new UserError("role_in_use", 409);
+      stored = { ...stored, roles: stored.roles.filter((role) => role.id !== id) };
+      save();
+      return view();
+    },
+    access,
+    claudeModels(cwd) {
+      const owner = ownerOf(cwd);
+      return (owner && access(owner.slug)?.tools.claude) || [];
     },
     byHost(host) {
       const name = String(host ?? "").trim().toLowerCase().replace(/:\d+$/, "");
@@ -352,9 +434,12 @@ export function createUserStore(
       guardFolder(slug, folder);
     },
     codexArgs(cwd, legacy) {
-      if (!stored.root || !cwd) return [];
-      const owner = stored.users.find((user) => insideFolder(safeHome(user.slug) ?? "", cwd));
-      return owner ? codexGuardArgs(folderOf(owner.slug), othersOf(owner.slug), legacy) : [];
+      const owner = ownerOf(cwd);
+      if (!owner) return [];
+      // MirrorMixCloud has no other say over a Codex session's model than the one it starts it on, so a role that
+      // limits Codex's models puts every session of its users on the first of them.
+      const model = access(owner.slug)?.tools.codex?.[0];
+      return [...codexGuardArgs(folderOf(owner.slug), othersOf(owner.slug), legacy), ...(model ? ["-c", `model=${JSON.stringify(model)}`] : [])];
     },
   };
 }

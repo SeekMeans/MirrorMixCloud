@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { api, type CodexModel, type ToolId } from "./api";
 import { Spinner } from "./icons";
 import { modelFamily, modelName } from "./modelName";
+import { modelAllowed } from "../../src/shared/roles";
 import { useMobile } from "./useMobile";
 
 import { tr } from "./i18n";
@@ -109,6 +110,8 @@ interface Props {
   effort?: string;
   /** The page can switch this session's model (`SessionView.modelSwitch`, and the session takes messages). */
   canSwitch: boolean;
+  /** The only models the user's role lets them switch to; absent or empty for any. */
+  allowed?: string[];
   /** Whether a reply is under way: switching then would land in the middle of it. */
   busy: boolean;
   /** Claude: sends `/model <name>` the way it would be typed in its terminal. */
@@ -122,7 +125,8 @@ interface Props {
  * `/model <name>` to its own terminal. Codex's `/model` only opens a picker in its terminal, so a Codex session is
  * started again on the model picked (`codex resume <id> -m <model>`), with the reasoning effort chosen beside it.
  */
-export function ModelChip({ tool, sessionId, model, effort, canSwitch, busy, onSwitch, command }: Props) {
+export function ModelChip({ tool, sessionId, model, effort, canSwitch, allowed, busy, onSwitch, command }: Props) {
+  const limited = Boolean(allowed?.length);
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState<string | null>(null);
   /** The alias asked for, until the transcript shows the model changed. */
@@ -245,6 +249,11 @@ export function ModelChip({ tool, sessionId, model, effort, canSwitch, busy, onS
     event.preventDefault();
     const value = custom.trim();
     if (!value || /\s/.test(value)) return;
+    if (!modelAllowed(allowed, value)) {
+      setError(tr("你的角色不能使用这个模型。", "Your role does not include this model."));
+      return;
+    }
+    setError("");
     if (codex) void switchCodex(value, effortFor(value));
     else void pick(value);
   };
@@ -273,7 +282,7 @@ export function ModelChip({ tool, sessionId, model, effort, canSwitch, busy, onS
       {codexModels && codexModels.length > 0 && (
         <>
           <ul className="model-list is-codex" role="radiogroup" aria-label={tr("模型", "Model")}>
-            {codexModels.map((item) => (
+            {codexModels.filter((item) => modelAllowed(allowed, item.id)).map((item) => (
               <li key={item.id}>
                 <button
                   type="button"
@@ -350,7 +359,7 @@ export function ModelChip({ tool, sessionId, model, effort, canSwitch, busy, onS
         <>
           {busy && <p className="preview-hint">{tr("正在回复中。新模型从下一轮回复开始用。", "Replying now. The new model is used from the next reply.")}</p>}
           <ul className="model-list">
-            {CLAUDE_CHOICES.map((choice) => (
+            {CLAUDE_CHOICES.filter((choice) => modelAllowed(allowed, choice.alias)).map((choice) => (
               <li key={choice.alias}>
                 <button
                   type="button"
@@ -386,6 +395,7 @@ export function ModelChip({ tool, sessionId, model, effort, canSwitch, busy, onS
           {tr("切换", "Switch")}
         </button>
       </div>
+      {limited && <p className="preview-hint">{tr("可用的模型由你的角色决定。", "Your role decides which models are offered.")}</p>}
       <p className="preview-hint model-foot">
         {codex
           ? <>{tr("切换时会带着新模型重新接上这个会话", "Switching reconnects this session on the new model")} <code className="model-cli">codex resume -m</code>{tr("，对话记录不变。", "; the conversation stays.")}</>

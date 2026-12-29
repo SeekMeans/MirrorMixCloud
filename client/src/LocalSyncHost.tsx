@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentStatus } from "../../src/local/agent";
-import { projectRules, type FileTransfer, type LocalProject, type LocalView } from "../../src/shared/local";
+import { projectRules, type FileTransfer, type LargeFile, type LocalProject, type LocalView } from "../../src/shared/local";
 import { apiRequest } from "./api";
 import { browserKey, browserSupported, computerName, forgetBinding, getBinding, projectLock, setBinding } from "./localBindings";
 import {
-  browserFiles, cloudFiles, differences, handleFileRequest, localApi, manifestDigest, reconcile, topFolders,
+  browserFiles, cloudFiles, differences, gitRules, handleFileRequest, localApi, manifestDigest, reconcile, topFolders,
   type Conflict, type Difference, type FileSide, type FolderHandle, type HashCache, type Resolution, type ScanInfo,
 } from "./localSync";
 
@@ -23,6 +23,8 @@ export interface LocalProgress {
   folders?: string[];
   /** What the last full scan found in sync, and per top-level folder. */
   scan?: ScanInfo;
+  /** The files over the size limit in MMC's copy, as the last check found them; the folder's own are in `scan`. */
+  hostLarge?: LargeFile[];
   /**
    * What the last check found different between this folder and MMC's copy. All zero when the two versions agree;
    * absent until this page has checked. The list shows 同步 and the sync bar only when something differs.
@@ -90,6 +92,18 @@ export function differing(diff?: Difference) {
   return diff ? diff.upload + diff.download + diff.conflicts : undefined;
 }
 
+/**
+ * The file 强制同步 was just pressed for, per linked folder. A tick only looks and does not sync, so the pass that
+ * should follow is asked for here, and taken up by the first run that knows the file as forced: the project's new
+ * list arrives with the next view, and a run from before it would leave the file alone and count the job as done.
+ */
+const forcedNow = new Map<string, string>();
+
+export function syncForced(owner: string, id: string, path?: string) {
+  if (path === undefined) forcedNow.delete(owner + "/" + id);
+  else forcedNow.set(owner + "/" + id, path);
+}
+
 /** Kept across the passes of one page, per linked folder, so only files that changed are read and hashed again. */
 const hashCaches = new Map<string, HashCache>();
 
@@ -133,19 +147,28 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
   const selected = !!view.thisDevice && project.syncDevice === view.thisDevice;
   const pending = selected && project.devices?.some((d) => d.id === view.thisDevice && d.phase === "pending");
   const excludeKey = JSON.stringify(projectRules(settings.exclude, project.exclude));
-  const exclude = useMemo(() => JSON.parse(excludeKey) as string[], [excludeKey]);
+  const plain = useMemo(() => JSON.parse(excludeKey) as string[], [excludeKey]);
+  // The `.gitignore` rules MMC holds for this project. Not a dependency of the pass below: the pass itself reads
+  // the folder's `.gitignore` files and tells MMC when they changed, and restarting it for that would cut it short.
+  const ignore = useRef<string[]>([]);
+  ignore.current = project.ignore ?? [];
+  const agentBound = !!view.agentProjects?.includes(id);
+  const forcedKey = JSON.stringify(project.forced ?? []);
+  const forced = useMemo(() => JSON.parse(forcedKey) as string[], [forcedKey]);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     let running = false;
     let linked = false;
+    let hostLarge: LargeFile[] | undefined;
     // What is known of the folder itself, carried into every report so the list can always show it.
-    const known = (): Pick<LocalProgress, "folders" | "scan" | "diff"> => {
+    const known = (): Pick<LocalProgress, "folders" | "scan" | "diff" | "hostLarge"> => {
       const before = snapshot.progress[id];
       return {
         ...(before?.folders ? { folders: before.folders } : {}), ...(before?.scan ? { scan: before.scan } : {}),
         ...(before?.diff ? { diff: before.diff } : {}),
+        ...(hostLarge ?? before?.hostLarge ? { hostLarge: hostLarge ?? before?.hostLarge } : {}),
       };
     };
     // When the folder may next be compared with MMC's copy between passes: five minutes after the last time (the
@@ -208,8 +231,16 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
           signal.throwIfAborted();
           if (!cache.size && binding.seen) for (const [file, entry] of binding.seen) cache.set(file, entry);
           if (binding.unfinished) wanted = true;
+          const asked = forcedNow.get(cacheKey);
+          if (selected && asked !== undefined && forced.includes(asked)) {
+            forcedNow.delete(cacheKey);
+            wanted = true;
+            retryAt = 0;
+          }
           // An unfinished pass makes the regular tick a pass of its own, not a look.
           if (wanted && selected && Date.now() >= retryAt) background = false;
+          const requested = snapshot.view?.projects.find((p) => p.id === id)?.devices?.some(
+            (d) => d.id === snapshot.view?.thisDevice && d.phase === "pending");
           const finished = async () => {
             wanted = false;
             leftovers = 0;
@@ -218,15 +249,24 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             binding.unfinished = false;
             if (!signal.aborted) await setBinding(owner, id, binding);
           };
-          const files = browserFiles(binding.handle, exclude, signal, cache);
+          // Before anything is listed, both sides must leave out the same files: a file only one side skipped would
+          // read as deleted there. So the folder's `.gitignore` rules are read first and, when they are not the ones
+          // MMC has, sent to it; MMC's listing and this one then use the same rules. Only on a pass that will list.
+          if (mode !== "ondemand" && selected && !agentBound && (!background || requested || Date.now() >= nextCheck)) {
+            const found = await gitRules(binding.handle, plain, signal);
+            if (JSON.stringify(found) !== JSON.stringify(ignore.current)) {
+              await localApi(owner, "/projects/" + id + "/ignore", "POST", { ignore: found }, signal);
+              ignore.current = found;
+            }
+          }
+          const exclude = ignore.current.length ? [...plain, ...ignore.current] : plain;
+          const files = browserFiles(binding.handle, exclude, signal, cache, forced);
           // Cheap (one directory read), and wanted even when this pass will not sync: the page lists the folders.
           const folders = await topFolders(binding.handle).catch(() => undefined);
           if (mode === "ondemand") {
             await serve(owner, id, files, signal, () => report({ phase: "connected" }));
             return report({ phase: "error", error: "offline" });
           }
-          const requested = snapshot.view?.projects.find((p) => p.id === id)?.devices?.some(
-            (d) => d.id === snapshot.view?.thisDevice && d.phase === "pending");
           // Nothing syncs on a timer (the owner's decision, 2026-12-22): only a pass somebody asked for runs, which
           // is the one after a message is sent, the one after its reply ends, the 同步 button, and another device
           // asking this one. The regular tick stays for what it also does: permission, the folder list, requests.
@@ -239,7 +279,8 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
           const compare = async (): Promise<Difference> => {
             const here = await files.list();
             const mine = await manifestDigest(here);
-            const remote = await localApi<{ version: number; digest: string }>(owner, prefix + "/digest", "GET", undefined, signal);
+            const remote = await localApi<{ version: number; digest: string; large?: LargeFile[] }>(owner, prefix + "/digest", "GET", undefined, signal);
+            hostLarge = remote.large;
             let store = (files.hashed ?? 0) > 0;
             let diff: Difference = { upload: 0, download: 0, conflicts: 0 };
             if (remote.version !== binding.version || mine !== binding.digest) {
@@ -270,8 +311,8 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             const status = snapshot.progress[id];
             if (diff && status?.phase !== "error") {
               const next = { phase: "ready" as const, folders, scan: files.scan, diff };
-              if (status?.run !== run || JSON.stringify([status.phase, status.folders, status.scan, status.diff]) !==
-                  JSON.stringify([next.phase, next.folders, next.scan, next.diff])) {
+              if (status?.run !== run || JSON.stringify([status.phase, status.folders, status.scan, status.diff, status.hostLarge]) !==
+                  JSON.stringify([next.phase, next.folders, next.scan, next.diff, hostLarge])) {
                 report({ ...next, ...keep(status) });
               }
               return;
@@ -359,7 +400,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
       window.clearInterval(timer);
       window.removeEventListener("online", tick);
     };
-  }, [owner, id, mode, exclude, revision, selected]);
+  }, [owner, id, mode, plain, forced, revision, selected, agentBound]);
   useEffect(() => {
     if (pending) snapshot.progress[id]?.run?.(undefined, true);
   }, [pending, id]);

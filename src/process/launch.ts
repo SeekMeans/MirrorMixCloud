@@ -1,4 +1,5 @@
 import { existsSync, statSync } from "node:fs";
+import { modelAllowed } from "../shared/roles";
 import path from "node:path";
 import type { LaunchRequest, ToolBins, ToolId } from "../shared/types";
 
@@ -75,13 +76,19 @@ export function launchSpec(
   newSessionId?: string,
   /** Pass the first message at launch when terminal input is unavailable. */
   initialPrompt?: string,
+  /** The only models this Claude session may be on (a role of 用户管理); none for no limit. */
+  claudeModels: string[] = [],
 ): LaunchRequest {
   if (tool === "claude") {
+    // Claude Code's own allowlist, so `/model` typed into its terminal is held to the role as well. A new session
+    // starts on the usual model when the role has it, otherwise on the first one it does have.
+    const fence = claudeModels.length ? ["--settings", JSON.stringify({ availableModels: claudeModels })] : [];
+    const first = modelAllowed(claudeModels, DEFAULT_CLAUDE_MODEL) ? DEFAULT_CLAUDE_MODEL : claudeModels[0];
     return {
       file: bins.claudeExe,
       args: sessionId
-        ? ["--resume", sessionId, ...(initialPrompt ? [initialPrompt] : [])]
-        : newSessionId ? ["--session-id", newSessionId, "--model", DEFAULT_CLAUDE_MODEL] : [],
+        ? [...fence, "--resume", sessionId, ...(initialPrompt ? [initialPrompt] : [])]
+        : newSessionId ? [...fence, "--session-id", newSessionId, "--model", first] : fence,
       cwd,
     };
   }

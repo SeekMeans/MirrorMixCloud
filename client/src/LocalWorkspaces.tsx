@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { FileTransfer, LocalProject, LocalSettings, LocalView, SyncDevice } from "../../src/shared/local";
-import { alwaysExcluded, excluded, MAX_FILE_BYTES, usesCopy } from "../../src/shared/local";
+import type { FileTransfer, LargeFile, LocalProject, LocalSettings, LocalView, SyncDevice } from "../../src/shared/local";
+import { alwaysExcluded, excluded, MAX_FILE_BYTES, MAX_FORCED_BYTES, usesCopy } from "../../src/shared/local";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AgentSyncProgress, LocalAgentPanel } from "./LocalAgentPanel";
 import { Select } from "./Select";
 import { ClockIcon, ComputerIcon, FolderIcon } from "./icons";
-import { differing, useLocalState, type LocalProgress } from "./LocalSyncHost";
+import { differing, syncForced, useLocalState, type LocalProgress } from "./LocalSyncHost";
 import { browserSupported, computerName, forgetBinding, getBinding, pickFolder, projectLock, renameComputer, setBinding } from "./localBindings";
 import { localApi, type Resolution } from "./localSync";
 import { tr, uiLocale } from "./i18n";
@@ -26,7 +26,7 @@ export function localProblemText(code?: string) {
     case "sync_permission": return tr("请在同步电脑上重新授权文件夹。", "Allow folder access again on the sync computer.");
     case "local_case_conflict": return tr("文件名仅大小写不同，请先统一大小写。", "Resolve filenames that differ only in case.");
     case "local_conflict": return tr("文件在同步时发生变化，请重试。", "A file changed during sync. Try again.");
-    case "local_too_large": return tr("单个文件超过 8 MiB，无法传输。可以排除它所在的文件夹。", "A single file is over 8 MiB and cannot be transferred. You can exclude its folder.");
+    case "local_too_large": return tr("文件超过可传输的大小。可以排除它所在的文件夹。", "A file is too large to transfer. You can exclude its folder.");
     case "local_bad_path": return tr("请排除链接或 Windows 不支持的路径。", "Exclude links or paths unsupported by Windows.");
     case "local_disabled": return tr("本地工作区未启用，请先打开开关。", "Local workspaces are disabled. Turn them on first.");
     case "local_project_missing": return tr("该项目已被移除或到期清理。", "This project was removed or expired.");
@@ -198,7 +198,10 @@ export function SyncFolders({ project, status, rules, disabled, aside, onChange 
   const root = status?.scan?.folders[""];
   return <details className="local-folders">
     <summary>
-      <span className="local-folders-title">{title}{out.length > 0 && <span>{tr(` · 已排除 ${out.length} 个`, ` · ${out.length} excluded`)}</span>}</span>
+      <span className="local-folders-title">{title}{out.length > 0 && <span>{tr(` · 已排除 ${out.length} 个`, ` · ${out.length} excluded`)}</span>}
+        {/* The folder's own .gitignore files are followed too; said here because nothing else on the card shows it. */}
+        {(project.ignore?.length ?? 0) > 0 && <span title={tr(".gitignore 里写的文件和文件夹不同步，两端已有的内容都保留", "Files and folders named in .gitignore are not synced; what both sides already hold is kept")}>
+          {tr(` · 按 .gitignore 忽略 ${project.ignore!.length} 条规则`, ` · ${project.ignore!.length} .gitignore rules`)}</span>}</span>
       {aside && <span className="local-folders-aside" role="status">{aside}</span>}
     </summary>
     <ul>
@@ -211,6 +214,50 @@ export function SyncFolders({ project, status, rules, disabled, aside, onChange 
         </div>
       </li>}
     </ul>
+  </details>;
+}
+
+/**
+ * The files over the size limit, each with its size and 强制同步, which syncs it from then on as any other file. Both
+ * sides are listed: a large file an AI tool made in MMC's copy is as unsynced as one in the folder.
+ */
+export function LargeFiles({ project, local = [], host = [], disabled, onForce }: {
+  project: LocalProject;
+  /** What the computer's folder holds over the limit. */
+  local?: LargeFile[];
+  /** What MMC's copy holds over the limit. */
+  host?: LargeFile[];
+  disabled: boolean;
+  onForce: (path: string, forced: boolean) => void;
+}) {
+  const here = new Map(local.map((file) => [file.path, file.size]));
+  const there = new Map(host.map((file) => [file.path, file.size]));
+  const files = [...new Set([...here.keys(), ...there.keys()])].map((path) => {
+    const size = Math.max(here.get(path) ?? 0, there.get(path) ?? 0);
+    return { path, size, forced: !!project.forced?.includes(path), over: size > MAX_FORCED_BYTES, hostOnly: !here.has(path) };
+  }).sort((a, b) => b.size - a.size || a.path.localeCompare(b.path));
+  if (!files.length) return null;
+  const synced = files.filter((file) => file.forced && !file.over).length;
+  const left = files.length - synced;
+  const limit = formatSize(MAX_FILE_BYTES);
+  return <details className="local-folders local-large">
+    <summary><span className="local-folders-title">
+      {left > 0 ? tr(`${left} 个文件超过 ${limit}，未同步`, `${left} files over ${limit}, not synced`)
+        : tr(`超过 ${limit} 的文件`, `Files over ${limit}`)}
+      {synced > 0 && <span>{tr(` · 已强制同步 ${synced} 个`, ` · ${synced} force-synced`)}</span>}
+    </span></summary>
+    <ul>{files.map(({ path, size, forced, over, hostOnly }) => <li key={path}>
+      <div className="local-folder-row">
+        <span className="local-folder-name">{path}</span>
+        <span className="local-folder-note">{[formatSize(size), hostOnly && tr("仅在 MMC", "Only on MMC"),
+          over && tr(`超过上限 ${formatSize(MAX_FORCED_BYTES)}`, `Over the ${formatSize(MAX_FORCED_BYTES)} maximum`)].filter(Boolean).join(" · ")}</span>
+        {(forced || !over) && <button type="button" className="quiet-button" disabled={disabled}
+          aria-label={project.name + " · " + path + " · " + (forced ? tr("取消强制同步", "Stop forcing") : tr("强制同步", "Force sync"))}
+          onClick={() => onForce(path, !forced)}>
+          {forced ? tr("取消强制同步", "Stop forcing") : tr("强制同步", "Force sync")}
+        </button>}
+      </div>
+    </li>)}</ul>
   </details>;
 }
 
@@ -489,8 +536,7 @@ export function Panel({
                 : phase === "error" ? localProblemText(status.error)
                 : phase === "ready" && mode === "ondemand" ? tr("等待连接", "Ready to connect")
                 : differs ? tr(`${differs} 个文件待同步`, `${differs} files to sync`)
-                : differs === 0 ? tr("已同步", "In sync") + totals(status?.scan?.files, status?.scan?.bytes) +
-                  (status?.scan?.skipped ? tr(` · ${status.scan.skipped} 个超过 ${formatSize(MAX_FILE_BYTES)} 未同步`, ` · ${status.scan.skipped} over ${formatSize(MAX_FILE_BYTES)} not synced`) : "")
+                : differs === 0 ? tr("已同步", "In sync") + totals(status?.scan?.files, status?.scan?.bytes)
                 : tr("检查中…", "Checking…");
               const focused = projectId === id;
               return <div className={focused ? "local-project is-focused" : "local-project"} key={id} ref={focused ? focusedRef : undefined}>
@@ -553,12 +599,8 @@ export function Panel({
                       transfer={transfer}
                       files={here || !source ? status?.scan?.files : source.files}
                       size={here || !source ? status?.scan?.bytes : source.size}
-                      detail={[
-                        here && status?.last && !syncing && (status.uploaded || status.downloaded)
-                          ? tr(`上次传输 ${formatSize(status.bytes ?? 0)}`, `${formatSize(status.bytes ?? 0)} moved last time`) : "",
-                        (here || !source) && status?.scan?.skipped
-                          ? tr(`${status.scan.skipped} 个文件超过 ${formatSize(MAX_FILE_BYTES)}，未同步`, `${status.scan.skipped} files over ${formatSize(MAX_FILE_BYTES)} were not synced`) : "",
-                      ].filter(Boolean).join(" · ")} />
+                      detail={here && status?.last && !syncing && (status.uploaded || status.downloaded)
+                        ? tr(`上次传输 ${formatSize(status.bytes ?? 0)}`, `${formatSize(status.bytes ?? 0)} moved last time`) : ""} />
                   : (agent || mode === "remote") && <p role="status">{device?.computer && device.computer + " · "}{message}</p>}
                 {!agent && mode !== "remote" && <SyncFolders project={project} status={status} rules={settings.exclude} aside={message}
                   disabled={busy || offline || syncing}
@@ -576,6 +618,19 @@ export function Panel({
                 </>}
                 {(project.mirror || (agent && usesCopy(mode) && device?.canSync)) &&
                   <AgentSyncProgress device={device} mirror={project.mirror} />}
+                {/* Known where the files are: on the computer that syncs the project, or from its paired client. */}
+                {(agent ? usesCopy(mode) || !!project.mirror : here) && <LargeFiles project={project}
+                  local={agent ? device?.large : status?.scan?.large} host={agent ? device?.hostLarge : status?.hostLarge}
+                  disabled={busy || offline || (agent ? !device?.online : syncing || (phase !== "ready" && phase !== "error"))}
+                  onForce={(path, forced) => perform(async () => {
+                    if (forced && !agent) syncForced(owner, id, path);
+                    try {
+                      await localApi(owner, "/projects/" + id + "/force", "POST", { path, forced });
+                    } catch (error) {
+                      syncForced(owner, id);
+                      throw error;
+                    }
+                  })} />}
                 {!agent && localControl && status?.conflicts?.map((conflict) => <div className="local-conflict" key={conflict.path}>
                   <strong>{tr("冲突", "Conflict")} · {conflict.path}</strong>
                   <div className="local-actions">

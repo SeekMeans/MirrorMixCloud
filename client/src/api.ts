@@ -42,6 +42,11 @@ export interface ToolPrefs {
   /** An explicit interface-language choice. Without one, the browser decides. */
   language?: "zh-CN" | "en";
   status: Record<ToolId, { running: boolean }>;
+  /**
+   * Only for a user of 用户管理 whose role limits them: the tools they may use (already applied to `tools`) and,
+   * for each, the models it lets them switch to. An empty list is every model.
+   */
+  access?: { tools: Partial<Record<ToolId, string[]>> };
   /** This computer's name. */
   host: string;
   /** This computer's operating system (`win32`, `darwin`, `linux`): examples and hints follow it (see platform.ts). */

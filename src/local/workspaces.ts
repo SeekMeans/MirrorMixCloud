@@ -2,7 +2,7 @@ import path from "node:path";
 import type { IncomingMessage } from "node:http";
 import type { Catalog } from "../catalog/readCatalog";
 import type { UserRecord, UserStore } from "../users/userStore";
-import type { LocalProject, LocalSettings } from "../shared/local";
+import type { LargeFile, LocalProject, LocalSettings } from "../shared/local";
 import { projectRules, usesCopy } from "../shared/local";
 import type { ToolId } from "../shared/types";
 import { AgentBroker } from "./agent";
@@ -17,7 +17,7 @@ export function localOwner(account: UserRecord | null): string {
   return account ? `user-${account.slug}-${account.generation ?? account.createdAt}` : "host";
 }
 
-const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|digest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror|exclude|resync|term-close))?$/;
+const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|digest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror|exclude|ignore|force|resync|term-close))?$/;
 const supported: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 const compatible = (tool: ToolId, project: LocalProject) =>
   usesCopy(project.mode) || tool === "claude" || tool === "codex";
@@ -249,27 +249,61 @@ export class LocalWorkspaces {
       this.devices.action(scope, project, browserId, action, body?.device, body?.requested);
       return { ok: true };
     }
+    // A paired Windows client does not read `.gitignore` rules, and a listing made with rules it does not have
+    // would differ from its own. So once a client is the one syncing, the rules a browser left here are dropped.
+    if (agent && this.store.view(owner, root).projects.find((p) => p.id === id)?.ignore?.length) this.store.setIgnore(owner, root, id, []);
+    if (action === "ignore" && method === "POST" && !agent) {
+      if (this.view(scope).agentProjects.includes(id)) throw new LocalError("agent_bound", 409);
+      checkWriter();
+      const body = await read(4 * 1024 * 1024) as { ignore?: unknown };
+      return this.store.setIgnore(owner, root, id, body?.ignore);
+    }
     if (action === "manifest" || action === "digest" || action === "file") checkWriter();
     // What the syncing computer asks between passes: one hash of MMC's listing, to hold against its own.
     if (action === "digest" && method === "GET" && !agent) return this.store.digest(owner, root, id);
-    if (action === "manifest" && method === "GET") return this.store.manifest(owner, root, id);
+    if (action === "manifest" && method === "GET") {
+      const large: LargeFile[] = [];
+      const legacy = request.headers["x-local-chunks"] === undefined;
+      const manifest = await this.store.manifest(owner, root, id, { large, legacy });
+      // A paired client says what is large on its own side; what is large here is only known here.
+      if (agent && !legacy) this.agents.hostLarge(owner, id, large);
+      return manifest;
+    }
     if (action === "file") {
+      const offset = url.searchParams.get("offset");
+      if (method === "GET" && offset !== null) return this.store.readPart(owner, root, id, url.searchParams.get("path") ?? "", Number(offset));
       if (method === "GET") return this.store.read(owner, root, id, url.searchParams.get("path") ?? "");
       if (method === "PUT") {
-        const file = await read(12 * 1024 * 1024) as { path: string; base: string | null; data: string | null };
+        const file = await read(12 * 1024 * 1024) as {
+          path: string; base: string | null; data: string | null;
+          /** Set when the file comes in pieces: each with its `offset`, then a last request with the `hash` of all. */
+          upload?: string; offset?: number; hash?: string;
+        };
         checkWriter();
+        if (file?.upload !== undefined) {
+          return typeof file.data === "string"
+            ? this.store.writePart(owner, root, id, file.path, file.upload, file.offset, file.data)
+            : this.store.finishUpload(owner, root, id, file.path, file.base, file.upload, file.hash);
+        }
         return this.store.write(owner, root, id, file?.path, file?.base, file?.data);
       }
     }
     const project = this.project(scope, id);
     if (!action && method === "GET" && agent) return {
       exclude: projectRules(this.store.view(owner, root).settings.exclude, project.exclude),
+      forced: project.forced ?? [],
       ...(request.headers["x-local-client"] === "mirror" && { mirror: project.mirror }),
     };
     // Which folders to leave out is the account's own choice, made from the page: a paired client only reads it.
     if (action === "exclude" && method === "POST" && !agent) {
       const body = await read(64 * 1024) as { exclude?: unknown };
       const result = this.store.setExclude(owner, root, id, body?.exclude);
+      this.agents.refreshSync(owner, id);
+      return result;
+    }
+    if (action === "force" && method === "POST" && !agent) {
+      const body = await read(16 * 1024) as { path?: unknown; forced?: unknown };
+      const result = this.store.setForced(owner, root, id, body?.path, body?.forced);
       this.agents.refreshSync(owner, id);
       return result;
     }

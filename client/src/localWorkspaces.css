@@ -1,13 +1,33 @@
-.session-name .local-shortcut {
+/* After a session's name, in the secondary grey: part of the title, with nothing of a button about it. */
+.local-mark {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  font-size: 12px;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
 }
-/* The sync state follows the name: the name takes only the room its text needs, and is the one to shorten. */
+.local-mark:focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; border-radius: 3px; }
+/* Figures of one width, so the title does not shift while the files left count down. */
+.local-sign { display: inline-flex; align-items: center; gap: 2px; font-variant-numeric: tabular-nums; }
+.local-sign svg { flex: none; width: 13px; height: 13px; }
+.local-sign.is-conflict, .local-sign.is-problem { color: var(--amber); }
+/* The arrow leans the way the files go, only while they are going. */
+.local-sign.is-live svg { animation: local-sign-move 1.2s ease-in-out infinite; }
+.local-sign.is-up { --lean: -2px; }
+.local-sign.is-down { --lean: 2px; }
+@keyframes local-sign-move { 50% { transform: translateY(var(--lean)); } }
+@media (prefers-reduced-motion: reduce) { .local-sign.is-live svg { animation: none; } }
+/* The name takes only the room its text needs, and is the one to shorten. */
 .session-name.has-local h1 { flex: 0 1 auto; }
+.is-mobile .session-name.has-local { gap: 8px; }
 
 .local-dot {
   flex: none;
@@ -235,6 +255,8 @@
 .local-folders li + li { border-top: 1px solid var(--line-soft); }
 /* The folders inside a folder: the same rows, set in under their parent, with no frame of their own. */
 .local-folders li > ul { margin: 0 0 0 22px; border: 0; border-top: 1px solid var(--line-soft); border-radius: 0; }
+/* Files over the size limit: a list as long as it happens to be, so it scrolls within the card. */
+.local-large ul { max-height: 320px; overflow: auto; }
 .local-folder-toggle { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .local-folder-toggle:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 4px; }
 .local-folder-caret { flex: none; width: 6px; height: 6px; margin: 0 3px 1px 2px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform 0.12s; }
