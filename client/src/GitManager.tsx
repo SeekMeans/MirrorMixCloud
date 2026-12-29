@@ -1855,7 +1855,7 @@ export function GitManager({ mobile: mobileProp, headerSlot, catalog, prefs, onO
           onConfirm={() => void confirmRemoveRepo()}
           onCancel={() => setRemoveTarget(null)}
         >
-          <p>{tr("仅从「Git 管理」列表中移除托管，不会删除你电脑上的任何代码文件。", "This only removes it from Git Manager and never deletes files on disk.")}</p>
+          <p>{tr("仅从「仓库管理」列表中移除托管，不会删除你电脑上的任何代码文件。", "This only removes it from Repo manager and never deletes files on disk.")}</p>
         </ConfirmDialog>
       )}
 

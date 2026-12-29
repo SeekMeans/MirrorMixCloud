@@ -332,7 +332,7 @@ export function buildConflictPrompt(
       "3. Stage all resolved files (`git add`) and complete the merge/rebase commit.",
       options.autoPush
         ? "4. After verifying there are no remaining conflict markers, run `git push` to push the resolved branch."
-        : "4. Do NOT run `git push` automatically—let me review and push from Git Manager.",
+        : "4. Do NOT run `git push` automatically—let me review and push from Repo manager.",
     ].join("\n");
   }
 
@@ -349,7 +349,7 @@ export function buildConflictPrompt(
     "3. 确认不再残留冲突标记后，执行 `git add` 标记已解决并完成本次合并提交。",
     options.autoPush
       ? "4. 合并提交完成后，帮我执行 `git push` 推送到远端。"
-      : "4. 完成后先不要执行 `git push`，等我回到「Git 管理」里确认后再推送。",
+      : "4. 完成后先不要执行 `git push`，等我回到「仓库管理」里确认后再推送。",
   ].join("\n");
 }
 

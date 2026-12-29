@@ -458,19 +458,19 @@ describe("Git API routes, security, AI handoff & plugin market UI", () => {
     }
   }, 30_000);
 
-  it("exposes Git 管理 / Git manager in the plugin market in both languages", async () => {
+  it("exposes 仓库管理 / Repo manager in the plugin market in both languages", async () => {
     Object.assign(globalThis, { self: globalThis });
     const { PluginMarket } = await import("../client/src/Plugins");
 
     await setLanguage("zh-CN");
     const zh = renderToStaticMarkup(createElement(PluginMarket, { installed: ["git"], busy: false, onChange: () => undefined }));
-    expect(zh).toContain("Git 管理");
+    expect(zh).toContain("仓库管理");
     expect(zh).toContain("移交 AI 处理");
 
     await setLanguage("en");
     try {
       const en = renderToStaticMarkup(createElement(PluginMarket, { installed: ["git"], busy: false, onChange: () => undefined }));
-      expect(en).toContain("Git manager");
+      expect(en).toContain("Repo manager");
       expect(en).toContain("AI conflict handoff");
     } finally {
       await setLanguage("zh-CN");
