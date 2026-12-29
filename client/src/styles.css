@@ -6309,16 +6309,91 @@ button.pref-row:active { background: var(--rail); }
 .users-root { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 .users-root code { font-family: var(--mono); color: var(--ink); overflow-wrap: anywhere; }
 .users-block-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.users-block-head h3 { display: flex; align-items: baseline; gap: 8px; font-size: 16px; }
+/* How many there are, beside the heading: a number, not a sentence. */
+.users-count { color: var(--faint); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .users-head-actions { display: flex; align-items: center; gap: 8px; }
 .users-fields .remote-slug { max-width: none; }
-.users-list li { grid-template-columns: minmax(0, 1fr) auto; }
-.users-list .remote-record-main strong { font-size: 14px; }
-.users-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; }
-.users-list .remote-record-token code { font-family: var(--mono); color: var(--ink); overflow-wrap: anywhere; }
-.users-reset { grid-column: 1 / -1; align-items: flex-end; }
-/* A user's role, on a line of its own under the folder: a caption and the dropdown, no wider than it needs. */
-.users-role { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--muted); font-size: 12.5px; }
-.users-role .mm-select { flex: 0 1 240px; min-width: 150px; }
+.users-lede { margin: -4px 0 4px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.users-empty { margin: 0; padding: 28px 20px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); font-size: 13px; line-height: 1.6; text-align: center; }
+
+/* The root folder: one setting for the whole page, kept as a slim line above the list it applies to. */
+.users-rootbar { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; padding: 10px 14px; border-radius: 10px; background: var(--bubble); font-size: 13px; }
+.users-rootbar.is-editing { display: grid; gap: 10px; align-items: start; }
+.users-rootbar.is-editing .remote-slug { max-width: 560px; }
+.users-rootbar-label { color: var(--muted); }
+.users-rootbar .users-root { flex: 1; min-width: 0; justify-content: space-between; }
+
+/* A person is drawn as the first letter of their name on a soft disc; an admin's is filled. */
+.user-mark { display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--signal-soft); color: var(--signal); font-size: 15px; font-weight: 650; line-height: 1; }
+.user-mark.is-admin { background: var(--signal); color: var(--signal-ink); }
+
+/*
+ * 用户管理's list. One person per card: who they are and where they live on the left, their role on the right, and
+ * what can be done to them on a line of its own below, with 删除 pushed to the far end, away from the rest.
+ */
+.user-roster { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.user-card { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(170px, 240px); align-items: start; gap: 12px 14px; padding: 14px 16px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.user-card.is-off .user-mark, .user-card.is-off .user-who { opacity: 0.55; }
+.user-who { display: grid; gap: 8px; min-width: 0; }
+.user-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.user-name strong { font-size: 15px; font-weight: 650; }
+.user-name code { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+.user-facts { display: grid; gap: 3px; margin: 0; font-size: 12.5px; }
+.user-facts > div { display: grid; grid-template-columns: 4em minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.user-facts dt { color: var(--faint); }
+.user-facts dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 0; min-width: 0; color: var(--ink); }
+.user-facts code, .user-facts a { font-family: var(--mono); overflow-wrap: anywhere; }
+.user-facts a { color: var(--signal); text-decoration: none; }
+.user-facts a:hover { text-decoration: underline; }
+/* Where the address stands, as a dot and a few words: green connected, amber on its way, grey not there. */
+.user-state { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
+.user-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+.user-state.is-ready { color: var(--signal); }
+.user-state.is-ready::before { background: var(--signal); }
+.user-state.is-pending { color: var(--amber); }
+.user-state.is-pending::before { background: var(--amber); }
+.users-role { display: grid; gap: 5px; min-width: 0; color: var(--faint); font-size: 12.5px; }
+.users-role .mm-select { width: 100%; min-width: 0; }
+.user-card > .remote-message { grid-column: 2 / -1; margin: 0; }
+.users-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; padding-top: 9px; border-top: 1px solid var(--line-soft); }
+.users-actions .users-remove { margin-left: auto; }
+.users-reset { grid-column: 1 / -1; align-items: flex-end; padding-bottom: 6px; }
+@media (max-width: 720px) {
+  .user-card { grid-template-columns: auto minmax(0, 1fr); }
+  .users-role { grid-column: 1 / -1; }
+  .user-card > .remote-message { grid-column: 1 / -1; }
+  .users-block-head { flex-wrap: wrap; }
+}
+
+/*
+ * 角色管理. A role is a card that lists every AI tool, the ones it lets through in ink and the rest dimmed, so two
+ * roles compare by looking. Cards sit two abreast where there is room.
+ */
+.role-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.role-card { display: grid; align-content: start; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); min-width: 0; }
+.role-card.is-free { border-style: dashed; background: transparent; }
+.role-card.is-free .remote-hint { margin: 0; }
+.role-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.role-card-head strong { font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
+.role-card-actions { display: flex; gap: 14px; margin-left: auto; }
+.role-card-actions .link-button { display: inline-flex; align-items: center; gap: 4px; }
+.role-card-actions .link-button svg { width: 13px; height: 13px; }
+.role-card-actions .link-button:disabled { opacity: 0.45; cursor: not-allowed; text-decoration: none; }
+.role-grants { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line-soft); }
+.role-grants li { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); align-items: baseline; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
+.role-grant-tool { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+.role-grant-tool svg { flex: none; align-self: center; }
+.role-grant-what { display: flex; flex-wrap: wrap; gap: 4px 6px; color: var(--muted); }
+.role-grants li.is-off { color: var(--faint); }
+.role-grants li.is-off .role-grant-tool { font-weight: 400; }
+.role-grants li.is-off .role-grant-what { color: var(--faint); }
+.role-grants li.is-off .tool-icon { opacity: 0.45; }
+.role-grant-model { padding: 0 8px; border-radius: 999px; background: var(--signal-soft); color: var(--signal); font-size: 12px; line-height: 20px; font-weight: 600; }
+.role-members { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 0; font-size: 12.5px; color: var(--ink); }
+.role-member { display: inline-flex; align-items: center; gap: 6px; }
+.role-member .user-mark { width: 20px; height: 20px; font-size: 11px; }
+@media (max-width: 640px) { .role-cards { grid-template-columns: minmax(0, 1fr); } }
 /* A role's tools: one row each with its switch, and under it the models to keep to. */
 .role-tools { display: grid; margin: 12px 0 10px; padding: 0; list-style: none; border: 1px solid var(--line-soft); border-radius: 10px; }
 .role-tools > li { display: grid; gap: 8px; padding: 10px 12px; min-width: 0; }

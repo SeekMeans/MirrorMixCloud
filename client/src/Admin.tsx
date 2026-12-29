@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { BackIcon, ChartIcon, ChevronIcon, PersonIcon } from "./icons";
+import { BackIcon, ChartIcon, ChevronIcon, PersonIcon, ShieldIcon } from "./icons";
 import { tr } from "./i18n";
 import { currentRole } from "./role";
 import { UsagePanel } from "./Usage";
-import { UsersPanel } from "./Users";
+import { RolesPanel, UsersPanel } from "./Users";
 
-export type AdminSectionId = "dashboard" | "users";
+export type AdminSectionId = "dashboard" | "users" | "roles";
 
 const LAST_SECTION = "mirrormix.admin";
 
@@ -18,7 +18,7 @@ interface AdminSection {
   shown: () => boolean;
 }
 
-/** 管理员's two menu entries, in the order they are listed. */
+/** 管理员's menu entries, in the order they are listed. */
 const SECTIONS: AdminSection[] = [
   {
     id: "dashboard",
@@ -35,6 +35,16 @@ const SECTIONS: AdminSection[] = [
     },
     Icon: PersonIcon,
     render: () => <UsersPanel />,
+    shown: () => currentRole() !== "member",
+  },
+  {
+    // Roles used to be a block inside 用户管理; they are a page of their own, beside it (2026-12-29).
+    id: "roles",
+    get name() {
+      return tr("角色管理", "Roles");
+    },
+    Icon: ShieldIcon,
+    render: () => <RolesPanel />,
     shown: () => currentRole() !== "member",
   },
 ];

@@ -192,7 +192,14 @@ describe("角色 on the page", () => {
     expect(roleSummary({})).toBe("没有可用的 AI 工具");
     const row = renderToStaticMarkup(createElement(RoleRow, { role: { id: "r", name: "开发", tools: { claude: ["haiku"] } }, users: 2, onEdit() {}, onRemove() {} }));
     expect(row).toContain("2 个用户");
-    expect(row).toMatch(/is-warning" disabled[^>]*>删除/);
+    // The button carries its icon before the word now.
+    expect(row).toMatch(/is-warning" disabled[^>]*>(?:<svg.*?<\/svg>)?删除/);
+    // Every tool is on the card: the one the role allows with its models, the rest marked as left out.
+    expect(row).toMatch(/<li class="is-on">.*?Claude.*?title="haiku">Haiku/);
+    expect(row).toMatch(/<li class="is-off">.*?Codex.*?不可用/);
+    const named = renderToStaticMarkup(createElement(RoleRow, { role: { id: "r", name: "开发", tools: { codex: [] } }, users: 1, members: ["王波"], onEdit() {}, onRemove() {} }));
+    expect(named).toContain("全部模型");
+    expect(named).toMatch(/role-member.*?王波/);
 
     const editor = renderToStaticMarkup(createElement(RoleToolsEditor, {
       tools: { claude: ["sonnet", "my-model"], codex: [], cursor: [] }, codexModels: ["gpt-6.1-sol"], onChange() {},
@@ -206,5 +213,21 @@ describe("角色 on the page", () => {
     expect(editor).toMatch(/aria-pressed="false" title="gpt-6.1-sol"/);
     expect(editor).toContain("全部模型都可以用");
     expect(editor).toContain("模型在这个工具自己的设置里选");
+  });
+});
+
+describe("角色管理 in 管理员's menu", () => {
+  it("is a page of its own beside 用户管理, which no longer lists the roles", async () => {
+    Object.assign(globalThis, { self: globalThis });
+    const { adminSections } = await import("../client/src/Admin");
+    expect(adminSections().map((section) => [section.id, section.name])).toEqual([["dashboard", "Dashboard"], ["users", "用户管理"], ["roles", "角色管理"]]);
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync("client/src/Users.tsx", "utf8");
+    const users = source.slice(source.indexOf("export function UsersPanel"), source.indexOf("export function RolesPanel"));
+    expect(users).not.toContain("添加角色");
+    expect(users).not.toContain("<RoleRow");
+    // Choosing a user's role stays with the user.
+    expect(users).toContain('className="users-role"');
+    expect(source.slice(source.indexOf("export function RolesPanel"))).toContain('tr("添加角色", "Add role")');
   });
 });
