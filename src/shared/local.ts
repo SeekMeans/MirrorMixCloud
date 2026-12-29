@@ -24,6 +24,12 @@ export interface LocalProject {
    * project's top-level folders with a switch each; the account's own rules (`LocalSettings.exclude`) apply on top.
    */
   exclude?: string[];
+  /**
+   * The rules of the folder's own `.gitignore` files, as `ignoreRules` writes them. The computer that syncs the
+   * project reads them from its folder before each pass and sends them here, so MMC's listing leaves out the same
+   * files; the page says how many there are. Absent for a project a Windows client syncs.
+   */
+  ignore?: string[];
   /** Files synced although they are over MAX_FILE_BYTES, by exact path: the ones 强制同步 was pressed for. */
   forced?: string[];
 }
@@ -113,13 +119,142 @@ const blocked = new Set([
   "node_modules", ".venv", "__pycache__", ".cache", ".next", "dist", "build", "coverage",
 ]);
 
-/** Additional rules match a path from the root, a name at any depth, or a suffix such as *.log. */
-export function excluded(file: string, exclude: string[]): boolean {
+/**
+ * How a line of a `.gitignore` travels among the other rules: this mark, the folder the file sits in (empty for the
+ * project's root), a tab, and the line as written. No path holds a tab, so no plain rule can be taken for one.
+ */
+const GIT = "gitignore\t";
+
+/** The rules in one `.gitignore`, in the file's order. `base` is its folder as a path from the root, "" for the root. */
+export function ignoreRules(base: string, text: string): string[] {
+  const rules: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    // Trailing spaces do not count in git, and a line that is blank or starts with # is not a rule.
+    const line = raw.replace(/[ \t]+$/, "");
+    if (!line || line.startsWith("#") || line.includes("\t") || line.length > 1024) continue;
+    rules.push(GIT + base + "\t" + line);
+  }
+  return rules;
+}
+
+/** Whether `rules` is what `ignoreRules` writes and nothing else: what MMC accepts from the syncing computer. */
+export function validIgnore(rules: unknown): rules is string[] {
+  return Array.isArray(rules) && rules.length <= 2000 && rules.every((rule) => {
+    if (typeof rule !== "string" || !rule.startsWith(GIT) || rule.length > 2200 || /[\r\n\x00]/.test(rule)) return false;
+    const [base, line, ...rest] = rule.slice(GIT.length).split("\t");
+    return rest.length === 0 && !!line && (base === "" || validPath(base));
+  });
+}
+
+interface GitRule {
+  base: string;
+  negate: boolean;
+  /** Written with a trailing slash: matches folders only. */
+  folder: boolean;
+  test: RegExp;
+}
+
+/** One `.gitignore` line as a test on a path relative to the file's folder, or null for a line git would not use. */
+function gitRule(rule: string): GitRule | null {
+  const tab = rule.indexOf("\t", GIT.length);
+  if (tab < 0) return null;
+  const base = rule.slice(GIT.length, tab).toLowerCase();
+  let line = rule.slice(tab + 1);
+  const negate = line.startsWith("!");
+  if (negate) line = line.slice(1);
+  const folder = line.endsWith("/");
+  line = line.replace(/\/+$/, "");
+  // A slash at the start or in the middle ties the pattern to the file's own folder; without one it matches a
+  // name at any depth below it.
+  const anchored = line.includes("/");
+  line = line.replace(/^\//, "");
+  if (!line) return null;
+  let out = "";
+  for (let i = 0; i < line.length;) {
+    const char = line[i];
+    if (char === "*" && line[i + 1] === "*" && (i === 0 || line[i - 1] === "/") && (line[i + 2] === "/" || i + 2 === line.length)) {
+      // `**/` is any number of folders, none included; a closing `/**` is everything inside.
+      out += line[i + 2] === "/" ? "(?:.*/)?" : ".*";
+      i += line[i + 2] === "/" ? 3 : 2;
+    } else if (char === "*") {
+      while (line[i] === "*") i++;
+      out += "[^/]*";
+    } else if (char === "?") {
+      out += "[^/]";
+      i++;
+    } else if (char === "[") {
+      const end = line.indexOf("]", i + 2);
+      if (end < 0) {
+        out += "\\[";
+        i++;
+      } else {
+        const inner = line.slice(i + 1, end).replace(/\\/g, "\\\\").replace(/^!/, "^");
+        out += "[" + inner + "]";
+        i = end + 1;
+      }
+    } else if (char === "\\" && i + 1 < line.length) {
+      out += line[i + 1].replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+      i += 2;
+    } else {
+      out += char.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+      i++;
+    }
+  }
+  try {
+    return { base, negate, folder, test: new RegExp("^" + (anchored ? "" : "(?:.*/)?") + out + "$", "i") };
+  } catch {
+    return null;
+  }
+}
+
+// A listing asks about every file with the same array of rules, so the parsed rules and the verdict on each folder
+// are kept per array: a file then costs one look at its folder and one run over the rules for its own name.
+const gitSets = new WeakMap<string[], { rules: GitRule[]; folders: Map<string, boolean> }>();
+
+function gitIgnored(lower: string, exclude: string[], folder: boolean): boolean {
+  let set = gitSets.get(exclude);
+  if (!set) {
+    const rules = exclude.filter((rule) => rule.startsWith(GIT)).map(gitRule).filter((rule): rule is GitRule => !!rule);
+    gitSets.set(exclude, set = { rules, folders: new Map() });
+  }
+  const { rules, folders } = set;
+  if (!rules.length) return false;
+  // As in git, the last rule that matches decides, and `!` takes a path back in.
+  const verdict = (path: string, isFolder: boolean) => {
+    let ignored = false;
+    for (const rule of rules) {
+      if (rule.folder && !isFolder) continue;
+      if (rule.base && !path.startsWith(rule.base + "/")) continue;
+      if (rule.test.test(rule.base ? path.slice(rule.base.length + 1) : path)) ignored = !rule.negate;
+    }
+    return ignored;
+  };
+  // Also as in git, nothing inside an ignored folder can be taken back in.
+  const inIgnored = (dir: string): boolean => {
+    const known = folders.get(dir);
+    if (known !== undefined) return known;
+    const cut = dir.lastIndexOf("/");
+    const result = (cut >= 0 && inIgnored(dir.slice(0, cut))) || verdict(dir, true);
+    folders.set(dir, result);
+    return result;
+  };
+  const cut = lower.lastIndexOf("/");
+  return (cut >= 0 && inIgnored(lower.slice(0, cut))) || verdict(lower, folder);
+}
+
+/**
+ * Additional rules match a path from the root, a name at any depth, or a suffix such as *.log; the ones
+ * `ignoreRules` wrote are read as git reads a `.gitignore`. `folder` says the path is known to be a folder, which a
+ * rule written with a trailing slash needs; without it such a rule still leaves out everything inside the folder.
+ */
+export function excluded(file: string, exclude: string[], folder = false): boolean {
   const lower = file.toLowerCase();
   const parts = lower.split("/");
   if (parts.some((part) => blocked.has(part) || part.startsWith(".env") || part.startsWith(".mirrormix-") ||
     /^id_(rsa|dsa|ecdsa|ed25519)|\.(key|pem|pfx|p12|jks|keystore)$/.test(part))) return true;
+  if (gitIgnored(lower, exclude, folder)) return true;
   return exclude.some((rule) => {
+    if (rule.startsWith(GIT)) return false;
     const plain = rule.trim().replace(/\\/g, "/");
     // A leading slash ties a single name to the project's root (`/docs` is the top-level docs only), which is how
     // a project's own excluded folders are written. Without it a bare name matches at any depth, as before.
@@ -140,9 +275,13 @@ export function manifestText(manifest: Record<string, string>): string {
   return Object.keys(manifest).sort().map((file) => file + "\t" + manifest[file] + "\n").join("");
 }
 
-/** The rules in force for one project: the account's, then the project's own folders tied to its root. */
-export function projectRules(account: string[], project?: string[]): string[] {
-  return project?.length ? [...account, ...project.map((folder) => "/" + folder)] : account;
+/**
+ * The rules in force for one project: the account's, then the project's own folders tied to its root, then what
+ * its `.gitignore` files say (`ignore`, left out for a reader that does not know those rules).
+ */
+export function projectRules(account: string[], project?: string[], ignore?: string[]): string[] {
+  if (!project?.length && !ignore?.length) return account;
+  return [...account, ...(project ?? []).map((folder) => "/" + folder), ...(ignore ?? [])];
 }
 
 /** Whether `name` at the project's root is left out by the built-in list (`.git`, `node_modules`, secrets). */

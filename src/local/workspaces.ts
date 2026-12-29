@@ -17,7 +17,7 @@ export function localOwner(account: UserRecord | null): string {
   return account ? `user-${account.slug}-${account.generation ?? account.createdAt}` : "host";
 }
 
-const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|digest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror|exclude|force|resync|term-close))?$/;
+const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|digest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror|exclude|ignore|force|resync|term-close))?$/;
 const supported: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 const compatible = (tool: ToolId, project: LocalProject) =>
   usesCopy(project.mode) || tool === "claude" || tool === "codex";
@@ -248,6 +248,15 @@ export class LocalWorkspaces {
       if (view.agentProjects.includes(id)) throw new LocalError("agent_bound", 409);
       this.devices.action(scope, project, browserId, action, body?.device, body?.requested);
       return { ok: true };
+    }
+    // A paired Windows client does not read `.gitignore` rules, and a listing made with rules it does not have
+    // would differ from its own. So once a client is the one syncing, the rules a browser left here are dropped.
+    if (agent && this.store.view(owner, root).projects.find((p) => p.id === id)?.ignore?.length) this.store.setIgnore(owner, root, id, []);
+    if (action === "ignore" && method === "POST" && !agent) {
+      if (this.view(scope).agentProjects.includes(id)) throw new LocalError("agent_bound", 409);
+      checkWriter();
+      const body = await read(4 * 1024 * 1024) as { ignore?: unknown };
+      return this.store.setIgnore(owner, root, id, body?.ignore);
     }
     if (action === "manifest" || action === "digest" || action === "file") checkWriter();
     // What the syncing computer asks between passes: one hash of MMC's listing, to hold against its own.

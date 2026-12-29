@@ -198,7 +198,10 @@ export function SyncFolders({ project, status, rules, disabled, aside, onChange 
   const root = status?.scan?.folders[""];
   return <details className="local-folders">
     <summary>
-      <span className="local-folders-title">{title}{out.length > 0 && <span>{tr(` · 已排除 ${out.length} 个`, ` · ${out.length} excluded`)}</span>}</span>
+      <span className="local-folders-title">{title}{out.length > 0 && <span>{tr(` · 已排除 ${out.length} 个`, ` · ${out.length} excluded`)}</span>}
+        {/* The folder's own .gitignore files are followed too; said here because nothing else on the card shows it. */}
+        {(project.ignore?.length ?? 0) > 0 && <span title={tr(".gitignore 里写的文件和文件夹不同步，两端已有的内容都保留", "Files and folders named in .gitignore are not synced; what both sides already hold is kept")}>
+          {tr(` · 按 .gitignore 忽略 ${project.ignore!.length} 条规则`, ` · ${project.ignore!.length} .gitignore rules`)}</span>}</span>
       {aside && <span className="local-folders-aside" role="status">{aside}</span>}
     </summary>
     <ul>

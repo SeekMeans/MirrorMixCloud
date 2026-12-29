@@ -718,8 +718,10 @@ h1, h2, p { margin: 0; }
   gap: 8px;
 }
 
+/* The name takes only the room its text needs, so the state that follows sits right after it; the name is the
+   one to shorten when the two do not fit. */
 .session-name h1 {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -757,6 +759,7 @@ h1, h2, p { margin: 0; }
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  flex: none;
   margin-right: 4px;
   color: var(--muted);
   font-size: 13px;
@@ -2313,6 +2316,8 @@ body.is-resizing-x iframe { pointer-events: none; }
 }
 
 .follow-ring.late { animation-delay: 1s; }
+/* The placeholder shown during a passing state: the same mark, but nothing to press or hover. */
+.follow-button.is-waiting { pointer-events: none; cursor: default; }
 
 @keyframes follow-pulse {
   from { width: 8px; height: 8px; opacity: 0.75; }

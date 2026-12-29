@@ -3,7 +3,7 @@ import { appendFileSync, closeSync, createReadStream, lstatSync, mkdirSync, open
 import { opendir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { usesCopy } from "../shared/local";
-import { CHUNK_BYTES, excluded, LARGE, LEGACY_FILE_BYTES, manifestText, MAX_FILE_BYTES, MAX_FORCED_BYTES, projectRules, validPath, type LargeFile, type LocalProject, type LocalSettings, type LocalView } from "../shared/local";
+import { CHUNK_BYTES, excluded, LARGE, LEGACY_FILE_BYTES, manifestText, MAX_FILE_BYTES, MAX_FORCED_BYTES, projectRules, validIgnore, validPath, type LargeFile, type LocalProject, type LocalSettings, type LocalView } from "../shared/local";
 
 export class LocalError extends Error {
   constructor(public code: string, public status = 400) {
@@ -63,6 +63,7 @@ function project(copy: Copy): LocalProject {
   return { id: copy.id, name: copy.name, mode: copy.mode, path: location(copy),
     ...(copy.mirror !== undefined && { mirror: copy.mirror }),
     ...(copy.exclude?.length && { exclude: copy.exclude }),
+    ...(copy.ignore?.length && { ignore: copy.ignore }),
     ...(copy.forced?.length && { forced: copy.forced }),
     ...(copy.devices && { devices: copy.devices, syncDevice: copy.syncDevice }) };
 }
@@ -328,6 +329,22 @@ export class LocalStore {
     });
   }
 
+  /**
+   * The `.gitignore` rules the syncing computer read from its folder. Replaces the ones the copy had; an empty list
+   * goes back to following none.
+   */
+  setIgnore(owner: string, root: string, id: string, ignore: unknown) {
+    return io(() => {
+      const { accounts, account, copy } = this.find(owner, root, id);
+      if (!account.settings.enabled) throw new LocalError("local_disabled", 403);
+      if (!validIgnore(ignore)) throw new LocalError("local_invalid");
+      if (ignore.length) copy.ignore = ignore;
+      else delete copy.ignore;
+      this.save(accounts);
+      return project(copy);
+    });
+  }
+
   /** Syncs one file whatever its size (up to MAX_FORCED_BYTES), or goes back to leaving it alone when it is large. */
   setForced(owner: string, root: string, id: string, file: unknown, forced: unknown) {
     return io(() => {
@@ -364,7 +381,7 @@ export class LocalStore {
       copy.touched = now;
       this.save(accounts);
     }
-    return { folder, exclude: projectRules(account.settings.exclude, copy.exclude), copy };
+    return { folder, exclude: projectRules(account.settings.exclude, copy.exclude, copy.ignore), copy };
   }
 
   folder(owner: string, root: string, id: string): string {

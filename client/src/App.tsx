@@ -1096,12 +1096,6 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                 </button>
               )}
               <div className="session-actions">
-                {status.text && (
-                  <span className={`status is-${status.tone}`} role="status" aria-live="polite">
-                    {status.tone === "busy" ? <Spinner /> : <span className="dot" />}
-                    {status.text}
-                  </span>
-                )}
                 {canReopen && (
                   <button type="button" className="quiet-button" onClick={() => choose(target.id)}>
                     {tr("重新接入", "Reconnect")}
@@ -1120,6 +1114,15 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                     <span className="follow-core" aria-hidden="true" />
                   </button>
                 )}
+                {/* While a passing state shows (reading, connecting, creating) the same mark holds the button's place,
+                    so the name stands where it will once the session is running instead of sliding over. */}
+                {meta?.status !== "running" && status.tone === "busy" && (
+                  <span className="follow-button is-waiting" aria-hidden="true">
+                    <span className="follow-ring" />
+                    <span className="follow-ring late" />
+                    <span className="follow-core" />
+                  </span>
+                )}
               </div>
               <div className={localProject ? "session-name has-local" : "session-name"}>
                 <h1 title={title}>{oneLine(title)}</h1>
@@ -1128,6 +1131,14 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                   mirror={Boolean(copy?.mirror)} paused={paused} computer={remoteComputer} progress={localProgress}
                   onOpen={openLocalSettings}
                 />}
+                {/* Passing states (正在读取会话, 正在接入进程…) come after the name: in the actions before it, each
+                    one arriving or leaving pushed the name sideways. */}
+                {status.text && (
+                  <span className={`status is-${status.tone}`} role="status" aria-live="polite">
+                    {status.tone === "busy" ? <Spinner /> : <span className="dot" />}
+                    {status.text}
+                  </span>
+                )}
               </div>
               {(() => {
                 const isPinned = Boolean(prefs?.pinned?.includes(`${target.tool}:${target.id}`));

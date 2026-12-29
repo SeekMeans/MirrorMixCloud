@@ -1,4 +1,4 @@
-import { CHUNK_BYTES, excluded, LARGE, manifestText, MAX_FILE_BYTES, MAX_FORCED_BYTES, validPath } from "../../src/shared/local";
+import { CHUNK_BYTES, excluded, ignoreRules, LARGE, manifestText, MAX_FILE_BYTES, MAX_FORCED_BYTES, validPath } from "../../src/shared/local";
 import { apiRequest } from "./api";
 import { browserKey } from "./localBindings";
 import type { FileTransfer, LargeFile } from "../../src/shared/local";
@@ -128,6 +128,41 @@ export interface FolderHandle extends FileSystemDirectoryHandle {
   queryPermission(options: { mode: "readwrite" }): Promise<PermissionState>;
   requestPermission(options: { mode: "readwrite" }): Promise<PermissionState>;
   values(): AsyncIterable<FileSystemFileHandle | FolderHandle>;
+}
+
+/** More rules than this are not kept: a project's own `.gitignore` files stay far below it. */
+const MAX_IGNORE_RULES = 2000;
+
+/**
+ * The rules of every `.gitignore` in the folder, the root's first and each deeper one after the ones above it, which
+ * is the order git reads them in. A folder that is already left out is not looked into, as git does not either.
+ * Only folders are opened, so this costs one pass over the directory names and reads no other file.
+ */
+export async function gitRules(root: FolderHandle, exclude: string[], signal: AbortSignal): Promise<string[]> {
+  const rules: string[] = [];
+  async function walk(folder: FolderHandle, prefix: string) {
+    signal.throwIfAborted();
+    let text = "";
+    try {
+      const file = await (await folder.getFileHandle(".gitignore")).getFile();
+      // A file this large is not a list of rules somebody wrote.
+      if (file.size <= 256 * 1024) text = await file.text();
+    } catch (error) {
+      // Absent, or a folder by that name: no rules here. Anything else (permission, I/O) must stop the pass.
+      if (!(error instanceof DOMException && (error.name === "NotFoundError" || error.name === "TypeMismatchError"))) throw error;
+    }
+    if (text) rules.push(...ignoreRules(prefix.slice(0, -1), text));
+    if (rules.length > MAX_IGNORE_RULES) rules.length = MAX_IGNORE_RULES;
+    const live = [...exclude, ...rules];
+    for await (const entry of folder.values()) {
+      if (entry.kind !== "directory") continue;
+      const path = prefix + entry.name;
+      if (!validPath(path) || excluded(path, live, true)) continue;
+      await walk(entry, path + "/");
+    }
+  }
+  await walk(root, "");
+  return rules;
 }
 
 /**

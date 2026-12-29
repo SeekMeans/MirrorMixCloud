@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentStatus } from "../../src/local/agent";
 import { projectRules, type FileTransfer, type LargeFile, type LocalProject, type LocalView } from "../../src/shared/local";
 import { apiRequest } from "./api";
 import { browserKey, browserSupported, computerName, forgetBinding, getBinding, projectLock, setBinding } from "./localBindings";
 import {
-  browserFiles, cloudFiles, differences, handleFileRequest, localApi, manifestDigest, reconcile, topFolders,
+  browserFiles, cloudFiles, differences, gitRules, handleFileRequest, localApi, manifestDigest, reconcile, topFolders,
   type Conflict, type Difference, type FileSide, type FolderHandle, type HashCache, type Resolution, type ScanInfo,
 } from "./localSync";
 
@@ -147,7 +147,12 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
   const selected = !!view.thisDevice && project.syncDevice === view.thisDevice;
   const pending = selected && project.devices?.some((d) => d.id === view.thisDevice && d.phase === "pending");
   const excludeKey = JSON.stringify(projectRules(settings.exclude, project.exclude));
-  const exclude = useMemo(() => JSON.parse(excludeKey) as string[], [excludeKey]);
+  const plain = useMemo(() => JSON.parse(excludeKey) as string[], [excludeKey]);
+  // The `.gitignore` rules MMC holds for this project. Not a dependency of the pass below: the pass itself reads
+  // the folder's `.gitignore` files and tells MMC when they changed, and restarting it for that would cut it short.
+  const ignore = useRef<string[]>([]);
+  ignore.current = project.ignore ?? [];
+  const agentBound = !!view.agentProjects?.includes(id);
   const forcedKey = JSON.stringify(project.forced ?? []);
   const forced = useMemo(() => JSON.parse(forcedKey) as string[], [forcedKey]);
   const [revision, setRevision] = useState(0);
@@ -234,6 +239,8 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
           }
           // An unfinished pass makes the regular tick a pass of its own, not a look.
           if (wanted && selected && Date.now() >= retryAt) background = false;
+          const requested = snapshot.view?.projects.find((p) => p.id === id)?.devices?.some(
+            (d) => d.id === snapshot.view?.thisDevice && d.phase === "pending");
           const finished = async () => {
             wanted = false;
             leftovers = 0;
@@ -242,6 +249,17 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             binding.unfinished = false;
             if (!signal.aborted) await setBinding(owner, id, binding);
           };
+          // Before anything is listed, both sides must leave out the same files: a file only one side skipped would
+          // read as deleted there. So the folder's `.gitignore` rules are read first and, when they are not the ones
+          // MMC has, sent to it; MMC's listing and this one then use the same rules. Only on a pass that will list.
+          if (mode !== "ondemand" && selected && !agentBound && (!background || requested || Date.now() >= nextCheck)) {
+            const found = await gitRules(binding.handle, plain, signal);
+            if (JSON.stringify(found) !== JSON.stringify(ignore.current)) {
+              await localApi(owner, "/projects/" + id + "/ignore", "POST", { ignore: found }, signal);
+              ignore.current = found;
+            }
+          }
+          const exclude = ignore.current.length ? [...plain, ...ignore.current] : plain;
           const files = browserFiles(binding.handle, exclude, signal, cache, forced);
           // Cheap (one directory read), and wanted even when this pass will not sync: the page lists the folders.
           const folders = await topFolders(binding.handle).catch(() => undefined);
@@ -249,8 +267,6 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
             await serve(owner, id, files, signal, () => report({ phase: "connected" }));
             return report({ phase: "error", error: "offline" });
           }
-          const requested = snapshot.view?.projects.find((p) => p.id === id)?.devices?.some(
-            (d) => d.id === snapshot.view?.thisDevice && d.phase === "pending");
           // Nothing syncs on a timer (the owner's decision, 2026-12-22): only a pass somebody asked for runs, which
           // is the one after a message is sent, the one after its reply ends, the 同步 button, and another device
           // asking this one. The regular tick stays for what it also does: permission, the folder list, requests.
@@ -384,7 +400,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
       window.clearInterval(timer);
       window.removeEventListener("online", tick);
     };
-  }, [owner, id, mode, exclude, forced, revision, selected]);
+  }, [owner, id, mode, plain, forced, revision, selected, agentBound]);
   useEffect(() => {
     if (pending) snapshot.progress[id]?.run?.(undefined, true);
   }, [pending, id]);
