@@ -745,6 +745,16 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     firstSync.current.add(localId);
     localProgress?.run?.();
   }, [needsFirstSync, localId]);
+  // Each time a session of the project is opened the copy is checked the same quiet way (the owner's decision,
+  // 2026-12-29): the versions are compared and files move only when they differ, so nothing shows when in step.
+  const openedCheck = useRef("");
+  const openedKey = localId && target ? `${localId}:${target.tool}:${target.id}` : "";
+  const canCheck = Boolean(copy) && !paused && (localAgentBound || Boolean(remoteComputer) || localProgress?.phase === "ready" || localProgress?.phase === "error");
+  useEffect(() => {
+    if (!openedKey || !canCheck || openedCheck.current === openedKey) return;
+    openedCheck.current = openedKey;
+    syncCopyRef.current();
+  }, [openedKey, canCheck]);
   // The sync after a reply is asked for by the server, which sees every round end (`LocalWorkspaces.turnEnded`):
   // from here it depended on this page showing the session at that moment, and was missed whenever it was not.
   const openLocalSettings = useCallback(() => {

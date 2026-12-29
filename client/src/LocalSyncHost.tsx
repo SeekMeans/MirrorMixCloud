@@ -382,9 +382,23 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
         });
       } catch (error) {
         const prior = snapshot.progress[id];
+        // A dropped link is not something to show for a synced copy (the owner's decision, 2026-12-29): the pass is
+        // taken up again on the next tick by itself. So the card keeps saying what it said, 同步中 when a pass was
+        // under way, and only what the server or the folder refused is reported as a failure.
+        const message = error instanceof Error ? error.message : "";
+        const dropped = !(error as { code?: string })?.code && (error instanceof TypeError || message === "failed");
+        if (dropped && mode !== "ondemand") {
+          report({
+            phase: wanted ? "syncing" : "ready",
+            ...(wanted && prior?.transfer ? { transfer: prior.transfer } : {}),
+            ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded, bytes: prior.bytes } : {}),
+            ...(prior?.conflicts ? { conflicts: prior.conflicts } : {}),
+          });
+          return;
+        }
         report({
           phase: "error",
-          error: error instanceof Error ? error.message : "",
+          error: message,
           ...(prior?.last ? { last: prior.last, uploaded: prior.uploaded, downloaded: prior.downloaded, bytes: prior.bytes } : {}),
         });
       } finally {
@@ -411,6 +425,7 @@ export function LocalSyncHost() {
   const { view, offline } = useLocalState();
   useEffect(() => {
     let request: AbortController | undefined;
+    let misses = 0;
     const refresh = async () => {
       request?.abort();
       const controller = new AbortController();
@@ -441,8 +456,12 @@ export function LocalSyncHost() {
         if (signal.aborted) return;
         const code = (error as { code?: string })?.code;
         if (code) update({ offline: false, error: code });
-        else update({ offline: true, error: undefined });
+        // One missed poll is a blip, not a lost connection: the page says so only after three in a row (about
+        // twelve seconds), and asks again meanwhile as it always does.
+        else if (++misses >= 3) update({ offline: true, error: undefined });
+        return;
       }
+      misses = 0;
     };
     const timer = window.setInterval(refresh, view?.settings.enabled ? 4000 : 15_000);
     void refresh();

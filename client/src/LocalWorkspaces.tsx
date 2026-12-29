@@ -180,7 +180,9 @@ function SyncFolder({ project, status, rules, disabled, path, onChange }: {
  * On the computer that holds the folder they are read from it, with what each top-level one holds; elsewhere only
  * the ones left out are known, to put back.
  */
-export function SyncFolders({ project, status, rules, disabled, aside, onChange }: {
+export function SyncFolders({ project, status, rules, disabled, aside, totals, onChange }: {
+  /** How many files are synced and their size in all (" · 1,234 个文件 · 56.7 MB"), always after the title. */
+  totals?: string;
   /** The project's state in words ("已同步…", "3 个文件待同步"), shown on the same line, to the right. */
   aside?: string;
   project: LocalProject;
@@ -193,12 +195,12 @@ export function SyncFolders({ project, status, rules, disabled, aside, onChange 
   const names = [...new Map([...(status?.folders ?? []), ...out.map((folder) => folder.split("/")[0])]
     .map((name) => [name.toLowerCase(), name])).values()].sort((a, b) => a.localeCompare(b));
   // No folder known yet (nothing linked in this browser, or an empty project): the state alone, on its line.
-  if (!names.length) return aside ? <p className="local-folders-aside is-alone" role="status">{aside}</p> : null;
+  if (!names.length) return aside ? <p className="local-folders-aside is-alone" role="status">{aside}{totals}</p> : null;
   const title = tr("同步文件夹", "Synced folders");
   const root = status?.scan?.folders[""];
   return <details className="local-folders">
     <summary>
-      <span className="local-folders-title">{title}{out.length > 0 && <span>{tr(` · 已排除 ${out.length} 个`, ` · ${out.length} excluded`)}</span>}
+      <span className="local-folders-title">{title}{totals && <span>{totals}</span>}{out.length > 0 && <span>{tr(` · 已排除 ${out.length} 个`, ` · ${out.length} excluded`)}</span>}
         {/* The folder's own .gitignore files are followed too; said here because nothing else on the card shows it. */}
         {(project.ignore?.length ?? 0) > 0 && <span title={tr(".gitignore 里写的文件和文件夹不同步，两端已有的内容都保留", "Files and folders named in .gitignore are not synced; what both sides already hold is kept")}>
           {tr(` · 按 .gitignore 忽略 ${project.ignore!.length} 条规则`, ` · ${project.ignore!.length} .gitignore rules`)}</span>}</span>
@@ -384,6 +386,27 @@ export function Panel({
   });
   const storage = tr("工作模式", "Working mode");
   const remote = settings.mode === "remote";
+  // Opening this page checks every synced copy once, without a word: the one this browser holds compares versions
+  // and syncs only if they differ; one another computer holds is asked to sync when it has reported a difference.
+  const checked = useRef(new Set<string>());
+  useEffect(() => {
+    if (offline || !settings.enabled) return;
+    for (const project of projects) {
+      const { id } = project;
+      if (checked.current.has(id) || !usesCopy(project.mode) || agentProjects?.includes(id) || !project.syncDevice) continue;
+      if (project.syncDevice === view.thisDevice) {
+        const status = progress[id];
+        if (status?.phase !== "ready" && status?.phase !== "error") continue;
+        checked.current.add(id);
+        status.run?.();
+      } else {
+        const source = project.devices?.find((d) => d.id === project.syncDevice);
+        if (source?.phase !== "ready") continue;
+        checked.current.add(id);
+        if (source.differs) void localApi(owner, "/projects/" + id + "/sync", "POST", { device: source.id }).catch(() => {});
+      }
+    }
+  });
   const focusAgent = (id: string) => {
     setAgentProjectId(id);
     // The client lives with the basic settings.
@@ -526,7 +549,7 @@ export function Panel({
                 : source && (remote || source.phase === "pending")
                   ? source.phase === "ready" && differs !== undefined
                     ? differs ? tr(`${differs} 个文件待同步`, `${differs} files to sync`)
-                      : tr("已同步", "In sync") + totals(source.files, source.size)
+                      : tr("已同步", "In sync")
                     : computerStatus(source)
                 : !supported || phase === "unbound" ? tr("此浏览器尚未关联", "Unlinked in this browser")
                 : phase === "permission" ? tr("需要读写权限", "Read and write access needed")
@@ -536,7 +559,7 @@ export function Panel({
                 : phase === "error" ? localProblemText(status.error)
                 : phase === "ready" && mode === "ondemand" ? tr("等待连接", "Ready to connect")
                 : differs ? tr(`${differs} 个文件待同步`, `${differs} files to sync`)
-                : differs === 0 ? tr("已同步", "In sync") + totals(status?.scan?.files, status?.scan?.bytes)
+                : differs === 0 ? tr("已同步", "In sync")
                 : tr("检查中…", "Checking…");
               const focused = projectId === id;
               return <div className={focused ? "local-project is-focused" : "local-project"} key={id} ref={focused ? focusedRef : undefined}>
@@ -603,6 +626,7 @@ export function Panel({
                         ? tr(`上次传输 ${formatSize(status.bytes ?? 0)}`, `${formatSize(status.bytes ?? 0)} moved last time`) : ""} />
                   : (agent || mode === "remote") && <p role="status">{device?.computer && device.computer + " · "}{message}</p>}
                 {!agent && mode !== "remote" && <SyncFolders project={project} status={status} rules={settings.exclude} aside={message}
+                  totals={here || !source ? totals(status?.scan?.files, status?.scan?.bytes) : totals(source.files, source.size)}
                   disabled={busy || offline || syncing}
                   onChange={(next) => perform(() => localApi(owner, "/projects/" + id + "/exclude", "POST", { exclude: next }))} />}
                 {mode === "remote" && <>

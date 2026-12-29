@@ -60,7 +60,7 @@ export function localSigns({ mode, offline, agentBound, agent, mirror, paused, c
     return [];
   }
   if (paused) return [{ kind: "paused", text: tr("同步已暂停", "Sync paused") }];
-  if (offline) return [problem(tr("连接已断开", "Disconnected"))];
+  // A synced copy says nothing about a dropped link: the page reconnects and takes the sync up again by itself.
   const waiting = (files: number): Sign => ({ kind: "sync", files, text: tr(`${files} 个文件待同步`, `${files} files to sync`) });
   if (computer) {
     if (computer.phase === "syncing" && computer.transfer) return moving(computer.transfer);

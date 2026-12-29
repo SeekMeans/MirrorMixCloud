@@ -145,7 +145,8 @@ it("syncs around a turn only: the page asks the paired client, and nothing runs 
   expect(agent).not.toContain("WaitHandle.WaitAny(wait, 5000)");
   const app = readFileSync("client/src/App.tsx", "utf8");
   // The page asks when a message is sent (both ways of sending); the end of a reply is the server's to notice.
-  expect(app.match(/syncCopyRef\.current\(\)/g)?.length).toBe(2);
+  // Two after a message is sent, one when a session of the project is opened.
+  expect(app.match(/syncCopyRef\.current\(\)/g)?.length).toBe(3);
   expect(readFileSync("src/server/main.ts", "utf8")).toContain("onTurnEnd: (cwd) => localWorkspaces.turnEnded(cwd)");
 });
 

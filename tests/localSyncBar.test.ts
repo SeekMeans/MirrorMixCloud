@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
@@ -134,4 +135,23 @@ it("keeps a started pass going until both sides agree, across failures and reloa
   expect(host).toContain("if (wanted && selected && Date.now() >= retryAt) background = false;");
   expect(host).toMatch(/binding\.unfinished = true;\s+await setBinding/);
   expect(host).toContain("if (diff && !diff.upload && !diff.download) {");
+});
+
+it("always names the synced files and their size after 同步文件夹, and keeps a dropped link to itself", () => {
+  const project = { id: "t", name: "站点", path: "/x", mode: "persistent" } as unknown as LocalProject;
+  const html = renderToStaticMarkup(createElement(SyncFolders, {
+    project, rules: [], disabled: false, onChange: () => {}, aside: "3 个文件待同步", totals: " · 1,234 个文件 · 56.7 MB",
+    status: { phase: "ready", folders: ["src"] } as never,
+  }));
+  expect(html).toMatch(/local-folders-title">同步文件夹<span> · 1,234 个文件 · 56\.7 MB<\/span>/);
+  const panel = readFileSync("client/src/LocalWorkspaces.tsx", "utf8");
+  expect(panel).toMatch(/totals=\{here \|\| !source \? totals\(status\?\.scan\?\.files, status\?\.scan\?\.bytes\) : totals\(source\.files, source\.size\)\}/);
+  // Opening the page checks each copy once, quietly.
+  expect(panel).toMatch(/checked\.current\.add\(id\);\s+status\.run\?\.\(\);/);
+  const host = readFileSync("client/src/LocalSyncHost.tsx", "utf8");
+  expect(host).toMatch(/if \(dropped && mode !== "ondemand"\) \{\s+report\(\{\s+phase: wanted \? "syncing" : "ready"/);
+  expect(host).toContain("++misses >= 3");
+  expect(readFileSync("client/src/LocalMark.tsx", "utf8")).not.toContain("连接已断开");
+  // Opening a session of the project checks its copy too.
+  expect(readFileSync("client/src/App.tsx", "utf8")).toMatch(/openedCheck\.current = openedKey;\s+syncCopyRef\.current\(\);/);
 });
