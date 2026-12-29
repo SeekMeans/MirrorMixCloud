@@ -93,7 +93,11 @@ it("shows the settings as two tabs, the client with the basics and the list's ac
   expect(basics).not.toContain("保存规则");
   expect(basics).not.toContain("不再定时同步");
   const off = renderToStaticMarkup(createElement(Panel, { view: { ...(view as object), settings: { enabled: false, auto: false, mode: "persistent", hours: 24, exclude: [] } } as never }));
-  expect(off).toContain("未启用");
+  // Off: one line saying what the switch beside the page's title does, and no switch or state word of its own.
+  expect(off).toContain("打开标题旁的开关后");
+  expect(off).not.toContain("未启用");
+  expect(off).not.toContain('role="switch"');
+  expect(readFileSync("client/src/Settings.tsx", "utf8").match(/<h2 id="settings-title">[^<]*<\/h2><LocalPower \/>/g)).toHaveLength(2);
   expect(off).not.toContain("role=\"tablist\"");
 });
 
