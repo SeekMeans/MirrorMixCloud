@@ -101,7 +101,7 @@ export function ShortcutMenu({ cwd, ready, onRun, onChoose, initial }: {
       }
     }}>
       {problem && <p className="shortcut-error" role="alert">{problem}</p>}
-      {!library && !problem && <p className="cmd-menu-empty">{tr("正在读取命令库…", "Loading commands…")}</p>}
+      {!library && !problem && <p className="cmd-menu-empty loading-note">{tr("正在读取命令库…", "Loading commands…")}</p>}
       {!editor && (
         <div className="cmd-menu-list">
           {[...groups].map(([group, entries]) => (

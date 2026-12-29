@@ -346,7 +346,7 @@ export function PluginsDialog({
         </nav>
         <section className="plugin-desk-main" aria-labelledby="plugin-title">
           {installed === null ? (
-            <p className="blank">{tr("正在读取…", "Loading…")}</p>
+            <p className="blank loading-note">{tr("正在读取…", "Loading…")}</p>
           ) : shown ? (
             <>
               {/* The plugin starts right at its own content: the list beside it already names it and says what it does.
@@ -398,7 +398,7 @@ export function PluginsDialog({
         </header>
         <div className="settings-body">
           {installed === null ? (
-            <p className="blank">{tr("正在读取…", "Loading…")}</p>
+            <p className="blank loading-note">{tr("正在读取…", "Loading…")}</p>
           ) : list.length === 0 ? (
             empty
           ) : (
@@ -455,7 +455,7 @@ export function PluginsDialog({
             </button>
           </header>
           <div className={current?.wide ? "settings-body is-flush" : "settings-body"}>
-            {installed === null ? <p className="blank">{tr("正在读取…", "Loading…")}</p> : current ? current.render(context) : empty}
+            {installed === null ? <p className="blank loading-note">{tr("正在读取…", "Loading…")}</p> : current ? current.render(context) : empty}
           </div>
         </div>
 

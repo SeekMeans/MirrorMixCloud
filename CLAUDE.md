@@ -38,6 +38,9 @@ The `start` and `dev` sections of `mirrormix.config.json` define `port` and `pre
 `npm start` serves the static `dist/` on port 3789 by default. Rebuild after client changes.
 `npm run dev` and `npm run serve` default to 4789 and keep MMC settings in `~/.mirrormixcloud/dev`.
 
+`dev` and `serve` start tsx through `scripts/no-stdin.mjs`, which closes stdin: `tsx watch` restarts on Enter, and
+the old `< NUL` redirect only exists in cmd.exe. Keep new server scripts going through it.
+
 ## Architecture
 
 Server (`src/`) and SPA (`client/`) are one TypeScript project (`tsconfig.json` covers `src`, `client`, `tests`) with
@@ -54,17 +57,18 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
                    src/server/app.ts  (HTTP routes + WebSocket upgrade) ──> client/src
 ```
 
-- **`src/process/supervisor.ts` (~2.7k lines) is the core.** Everything about "what is this session doing and how do
+- **`src/process/supervisor.ts` (~2.9k lines) is the core.** Everything about "what is this session doing and how do
   I send to it" lives there. It is fully dependency-injected via `SupervisorOptions` (spawn, bins, `CatalogRoots`,
   `listProcesses`, and one optional callback per transport), which is why tests can drive it with fakes and temp
   dirs. `src/server/main.ts` is the only place that wires real PowerShell/node-pty/desktop implementations into it.
-- **`src/server/app.ts` (~1.5k lines)** is a hand-rolled `http` server: routes are `if (method && url.pathname === …)`
+- **`src/server/app.ts` (~1.9k lines)** is a hand-rolled `http` server: routes are `if (method && url.pathname === …)`
   chains with regex matches for id'd paths, no framework. `createApp` takes **positional optional arguments** (20 of
   them); `main.ts` passes `undefined` placeholders. Adding a dependency means appending a parameter and fixing the
   call site, so prefer extending an existing grouped argument.
 - **Live updates**: `/api/live?tool=&id=` sends one `snapshot` frame then `patch` frames containing only the changed
   tail of the transcript (`windowOf`, `PAGE_SIZE = 60`). `client/src/sessionFeed.ts` polls over HTTP whenever the
-  socket is down, so the UI must tolerate both paths. Other sockets: `/api/terminal`, `/api/cmd`, `/api/ssh/term`.
+  socket is down, so the UI must tolerate both paths. Other sockets: `/api/terminal`, `/api/cmd`, `/api/ssh/term`,
+  and `/api/local/browser` / `/api/local/term` for 本地工作区; the upgrade handler refuses every other path.
 - **Claude transcripts are read incrementally** (`readClaudeGrowing` in `src/catalog/readCatalog.ts`, over
   `claudeTranscriptReader` in `src/transcript/claude.ts`): only the bytes appended since the last read are parsed,
   because a long session's JSONL passes 100 MB and a whole parse (~600 ms, synchronous) on every 500 ms poll starved
@@ -113,11 +117,13 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
   profiles or the older `sandbox_mode` by what `~/.codex/config.toml` says). `usageStore.ts` keeps per-user daily use.
 - **本地工作区 (`src/local/`, `docs/local-workspaces.md`)**: a project that lives on the person's own computer, as a
   synced copy or on demand. `bridge.ts` is an MCP server the hosted Claude/Codex CLI calls to read and write files
-  through the open browser page or the paired Windows client; `Agent.cs` and `Sync.cs` are that client's source,
-  compiled with `csc.exe` on first download, so keep them. The client names a workspace but never its account or
+  through the open browser page or the paired Windows client; `Agent.cs`, `Sync.cs` and `Term.cs` (a ConPTY
+  command line on the person's PC, behind `/api/local/term`) are that client's source, compiled with `csc.exe` on
+  first download, so keep them. The client names a workspace but never its account or
   storage root (`LocalWorkspaces`); on-demand projects work with Claude and Codex only.
 - **Other plugins**: `src/ssh/` (saved hosts, terminals, SFTP, port forwarding), `src/workflow/` + `src/models/`
-  (工作流 and the API models it uses), `src/services/` + `src/tasks/` (服务管理 and 任务, run by detached `.cjs` runners).
+  (工作流 and the API models it uses), `src/git/` (Git 管理: a multi-repo dashboard over the `git` CLI under `/api/git/*`,
+  spec `2026-12-19-git-manager-plugin-design.md`, wire types in `src/shared/git.ts`), `src/services/` + `src/tasks/` (服务管理 and 任务, run by detached `.cjs` runners).
 - `video/` is a separate Remotion project (its own `package.json`) for promo videos; nothing in the app imports it.
 
 ## macOS

@@ -1903,7 +1903,7 @@ function RunOutput({ runId, onError }: { runId: string; onError: (text: string) 
     const element = box.current;
     if (element && stuck.current) element.scrollTop = element.scrollHeight;
   }, [run?.output]);
-  if (!run) return <p className="blank">{tr("正在读取输出…", "Loading output…")}</p>;
+  if (!run) return <p className="blank loading-note">{tr("正在读取输出…", "Loading output…")}</p>;
   return (
     <div className="ssh-run">
       <div className="ssh-run-head">
@@ -2411,7 +2411,7 @@ export function SshPlugin({ mobile = false, headerSlot = null }: { mobile?: bool
   const currentSftpHost = tab.kind === "sftp" ? hostsById.get(tab.hostId) : undefined;
 
   if (!state) {
-    return <div className="ssh">{error ? <p className="banner is-warning">{error}</p> : <p className="blank">{tr("正在读取…", "Loading…")}</p>}</div>;
+    return <div className="ssh">{error ? <p className="banner is-warning">{error}</p> : <p className="blank loading-note">{tr("正在读取…", "Loading…")}</p>}</div>;
   }
 
   return (

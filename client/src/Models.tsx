@@ -383,7 +383,7 @@ export function ModelManager() {
         <section className="model-users">
           <h4>用到它的工作流</h4>
           {flows === null ? (
-            <p className="model-users-none">正在读取…</p>
+            <p className="model-users-none loading-note">正在读取…</p>
           ) : users.length ? (
             <ul>
               {users.map((flow) => (
@@ -406,7 +406,7 @@ export function ModelManager() {
     <div className="models">
       {banner}
       {models === null ? (
-        <p className="blank">正在读取…</p>
+        <p className="blank loading-note">正在读取…</p>
       ) : (
         <ul className="model-cards">
           {models.map((model) => {

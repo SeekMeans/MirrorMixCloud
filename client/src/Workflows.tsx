@@ -1365,7 +1365,7 @@ export function Workflows({
   const list = (
     <div className="flow-list">
       {flows === null ? (
-        <p className="blank">正在读取…</p>
+        <p className="blank loading-note">正在读取…</p>
       ) : flows.length === 0 ? (
         <div className="flow-empty">
           <span className="flow-empty-icon">

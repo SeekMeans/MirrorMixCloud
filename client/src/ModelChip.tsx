@@ -276,7 +276,7 @@ export function ModelChip({ tool, sessionId, model, effort, canSwitch, allowed, 
     <>
       {busy && <p className="preview-hint">{tr("正在回复中。等这轮回复结束才能切换。", "Replying now. Switch once this reply ends.")}</p>}
       {codexModels === null && !listFailed && (
-        <p className="model-loading"><Spinner /> {tr("正在读取 Codex 的模型列表", "Reading Codex's models")}</p>
+        <p className="model-loading loading-note"><Spinner /> {tr("正在读取 Codex 的模型列表", "Reading Codex's models")}</p>
       )}
       {listFailed && <p className="preview-hint">{tr("读不到 Codex 的模型列表，可以在下面直接填模型 ID。", "Could not read Codex's models. Enter a model ID below.")}</p>}
       {codexModels && codexModels.length > 0 && (

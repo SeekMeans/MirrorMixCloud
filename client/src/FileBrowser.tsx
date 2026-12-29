@@ -150,7 +150,7 @@ function FilePreview({
   else if (problem === "binary" || (!showText && !(unknown && entry.size <= MAX_TEXT)))
     body = <p className="file-note">{entry.size > MAX_TEXT && textual ? tr("文件太大，不在这里显示。可以下载后查看。", "The file is too large to show here. Download it to view.") : tr("这种文件没法在这里预览，可以下载后打开。", "This kind of file cannot be previewed here. Download it to open.")}</p>;
   else if (problem === "failed") body = <p className="file-note">{tr("没有读到这个文件，它可能刚被移走或改名了。", "Could not read this file; it may have just been moved or renamed.")}</p>;
-  else if (text === null) body = <p className="file-note"><Spinner /> {tr("正在读取…", "Loading…")}</p>;
+  else if (text === null) body = <p className="file-note loading-note"><Spinner /> {tr("正在读取…", "Loading…")}</p>;
   else if (MARKDOWN.has(ext)) body = <div className="file-markdown markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown></div>;
   else {
     const lines = text.split(/\r?\n/);

@@ -852,6 +852,11 @@ h1, h2, p { margin: 0; }
 
 .blank { color: var(--muted); padding: 12px 0; }
 
+/* A line that only says "still reading" sits in the middle of the space it will fill, like the Git panel's notes,
+   so it is not mistaken for the first row of the content that replaces it. Added beside the element's own class;
+   `justify-content` is for the ones that are flex rows with a spinner. */
+.loading-note { text-align: center; justify-content: center; }
+
 .skeleton { display: grid; gap: 14px; padding-top: 22px; }
 .skeleton .bone { height: 14px; }
 .skeleton .bone.right { justify-self: end; height: 34px; border-radius: 8px; margin: 8px 0; }

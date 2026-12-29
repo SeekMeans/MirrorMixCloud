@@ -722,7 +722,7 @@ export function Composer({
       {menuOpen && (
         <div className="slash-menu" role="listbox" aria-label={tr("斜杠命令", "Slash commands")}>
           {commands === null ? (
-            <p className="slash-note">{tr("正在读取命令…", "Loading commands…")}</p>
+            <p className="slash-note loading-note">{tr("正在读取命令…", "Loading commands…")}</p>
           ) : matches.length === 0 ? (
             <p className="slash-note">{tr(`没有以“/${slash![1]}”开头的命令，回车会照原样发送`, `No command starts with "/${slash![1]}"; Enter sends it as written`)}</p>
           ) : (

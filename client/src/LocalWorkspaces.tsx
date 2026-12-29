@@ -860,7 +860,7 @@ export function LocalWorkspaces({
   const { view, offline, error } = useLocalState();
   if (!view) {
     return (
-      <p className={error || offline ? "banner is-warning" : undefined} role="status">
+      <p className={error || offline ? "banner is-warning" : "loading-note"} role="status">
         {error ? localProblemText(error) : offline ? localProblemText("offline") : tr("读取中…", "Loading…")}
       </p>
     );
