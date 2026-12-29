@@ -1048,3 +1048,19 @@ describe("a 指定域名 (OneMgr)", () => {
     older.tunnel.dispose();
   });
 });
+
+describe("the 绑定微信 dialog", () => {
+  it("keeps asking whether the code was scanned while the page underneath renders again every 2 s", () => {
+    // Every render hands the dialog a new `check` and `onClose`. An effect that depended on one started its 3 s wait
+    // over each time, so the wait never ran out and the code stayed up after the binding.
+    const source = readFileSync("client/src/Remote.tsx", "utf8");
+    const dialog = source.slice(source.indexOf("export function BindDialog("));
+    const dependencies = [...dialog.matchAll(/\n  \}, \[([^\]]*)\]\);/g)].map((match) => match[1].split(",").map((name) => name.trim()));
+    expect(dependencies.length).toBeGreaterThan(4);
+    for (const names of dependencies) {
+      expect(names).not.toContain("check");
+      expect(names).not.toContain("onClose");
+    }
+    expect(dialog).toContain("latest.current.check()");
+  });
+});

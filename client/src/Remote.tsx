@@ -930,14 +930,26 @@ export function BindDialog({
   const [done, setDone] = useState("");
   // What the binding looked like when the dialog opened: a change means someone just scanned and confirmed.
   const before = useRef(start);
+  // The page underneath reads the connection state every 2 s and renders again, with a new `check` and `onClose` each
+  // time. The timers below must not start over for that: the 3 s one then never ran out, so nobody asked whether the
+  // code had been scanned, and it stayed up after the binding. They take the latest ones from here instead.
+  const latest = useRef({ check, onClose });
+  latest.current = { check, onClose };
+  /** Closed by hand, maybe right after the scan: ask once more, so the page underneath shows the binding at once. */
+  const dismiss = useCallback(() => {
+    latest.current.check().catch(() => undefined);
+    latest.current.onClose();
+  }, []);
 
   const fetchCode = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
       const next = await loadCode();
+      const at = Date.now();
       setCode(next);
-      setExpiresAt(Date.now() + next.expiresIn * 1000);
+      setNow(at);
+      setExpiresAt(at + next.expiresIn * 1000);
     } catch (failure) {
       setError(errorText(failure as Failure));
     } finally {
@@ -949,48 +961,61 @@ export function BindDialog({
     void fetchCode();
   }, [fetchCode]);
 
-  // Ask DNSMgr every 3 s whether the code was scanned and confirmed.
+  // Ask DNSMgr whether the code was scanned and confirmed, 3 s after the last answer, so slow answers do not pile up.
   useEffect(() => {
     if (done) return;
-    const timer = window.setInterval(async () => {
-      setNow(Date.now());
+    let timer = 0;
+    let stopped = false;
+    const ask = async () => {
       try {
-        const next = await check();
+        const next = await latest.current.check();
         const after = `${next.bound}:${next.boundAt ?? ""}`;
-        if (next.bound && after !== before.current) setDone(next.nickname || tr("微信", "WeChat"));
+        if (!stopped && next.bound && after !== before.current) return setDone(next.nickname || tr("微信", "WeChat"));
       } catch {
-        /* keep showing the code; the next tick tries again */
+        /* keep showing the code; the next time tries again */
       }
-    }, 3000);
+      if (!stopped) timer = window.setTimeout(ask, 3000);
+    };
+    timer = window.setTimeout(ask, 3000);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [done]);
+
+  // The time left on the code.
+  useEffect(() => {
+    if (done) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [done, check]);
+  }, [done]);
 
   useEffect(() => {
     if (!done) return;
-    const timer = window.setTimeout(onClose, 1600);
+    const timer = window.setTimeout(() => latest.current.onClose(), 1600);
     return () => window.clearTimeout(timer);
-  }, [done, onClose]);
+  }, [done]);
 
   useEffect(() => {
     // Escape closes this dialog only, not the settings underneath: handle it first and stop it there.
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
-      onClose();
+      dismiss();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  }, [dismiss]);
 
   const left = Math.max(0, Math.ceil((expiresAt - now) / 1000));
   const expired = Boolean(code?.image) && left === 0;
 
   return (
-    <div className="modal-backdrop remote-bind-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="modal-backdrop remote-bind-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
       <section className="remote-bind" role="dialog" aria-modal="true" aria-labelledby="remote-bind-title">
         <header>
           <h3 id="remote-bind-title">{tr("用微信扫码绑定", "Scan with WeChat to bind")}</h3>
-          <button type="button" className="remote-eye" aria-label={tr("关闭", "Close")} onClick={onClose}>
+          <button type="button" className="remote-eye" aria-label={tr("关闭", "Close")} onClick={dismiss}>
             <CloseIcon />
           </button>
         </header>
