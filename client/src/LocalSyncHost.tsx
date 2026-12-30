@@ -146,7 +146,7 @@ function FolderSync({ view, project }: { view: LocalView; project: LocalProject 
   const { id, mode } = project;
   const selected = !!view.thisDevice && project.syncDevice === view.thisDevice;
   const pending = selected && project.devices?.some((d) => d.id === view.thisDevice && d.phase === "pending");
-  const excludeKey = JSON.stringify(projectRules(settings.exclude, project.exclude));
+  const excludeKey = JSON.stringify(projectRules(project.rules ?? [], project.exclude));
   const plain = useMemo(() => JSON.parse(excludeKey) as string[], [excludeKey]);
   // The `.gitignore` rules MMC holds for this project. Not a dependency of the pass below: the pass itself reads
   // the folder's `.gitignore` files and tells MMC when they changed, and restarting it for that would cut it short.

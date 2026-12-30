@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { FileTransfer, LargeFile, LocalMachine, LocalProject, LocalSettings, LocalView, SyncDevice } from "../../src/shared/local";
-import { alwaysExcluded, excluded, MAX_FILE_BYTES, MAX_FORCED_BYTES, usesCopy } from "../../src/shared/local";
+import { alwaysExcluded, excluded, MAX_FILE_BYTES, MAX_FORCED_BYTES, parseRules, usesCopy, validRules } from "../../src/shared/local";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AgentSyncProgress, LocalAgentPanel } from "./LocalAgentPanel";
 import { Select } from "./Select";
-import { ClockIcon, ComputerIcon, FolderIcon, TrashIcon } from "./icons";
+import { ClockIcon, ComputerIcon, EditIcon, FolderIcon, TrashIcon } from "./icons";
 import { differing, syncForced, useLocalState, type LocalProgress } from "./LocalSyncHost";
 import { browserSupported, computerName, forgetBinding, getBinding, pickFolder, projectLock, renameComputer, setBinding } from "./localBindings";
 import { localApi, type Resolution } from "./localSync";
@@ -271,8 +271,15 @@ export function localModeLabel(mode: LocalSettings["mode"]) {
   return tr("按需访问", "On demand");
 }
 
-async function link(view: LocalView, existing?: LocalProject) {
-  const handle = await pickFolder();
+type FolderHandle = Awaited<ReturnType<typeof pickFolder>>;
+
+/**
+ * Links a folder of this computer to a project: to `existing`, or to a new one made with `rules` as its exclusion
+ * rules. A new project's folder is chosen first (`picked`) so its rules can be asked for before anything is made:
+ * the first sync starts as soon as the project exists.
+ */
+async function link(view: LocalView, existing?: LocalProject, picked?: FolderHandle, rules?: string[]) {
+  const handle = picked ?? await pickFolder();
   // Only a computer on the 执行机 list links folders (the owner's decision, 2026-12-29); the page offers this to no other.
   if (!view.machines?.some((machine) => machine.id === view.thisDevice)) throw new Error("local_machine");
   for (const project of view.projects) {
@@ -283,7 +290,7 @@ async function link(view: LocalView, existing?: LocalProject) {
       throw new Error("duplicate");
     }
   }
-  const project = existing ?? await localApi<LocalProject>(view.owner, "/projects", "POST", { name: handle.name, mode: view.settings.mode });
+  const project = existing ?? await localApi<LocalProject>(view.owner, "/projects", "POST", { name: handle.name, mode: view.settings.mode, ...(rules && { rules }) });
   try {
     await navigator.locks.request(projectLock(view.owner, project.id), { signal: AbortSignal.timeout(5000) }, async () => {
       if (await getBinding(view.owner, project.id)) throw new Error("duplicate");
@@ -385,6 +392,12 @@ type Confirmation = { project: LocalProject; action: "remove" } |
   { project: LocalProject; action: "link" } |
   { project: LocalProject; action: "resolve"; choice: Resolution };
 
+/**
+ * The exclusion rules being typed: for a project there already (`project`, from the edit button on its card), or
+ * for one about to be made from a chosen folder (`handle`) or, for 远程计算, from a name alone.
+ */
+type RulesDraft = { text: string; name: string; project?: LocalProject; handle?: FolderHandle };
+
 export function Panel({
   view,
   projectId,
@@ -402,7 +415,7 @@ export function Panel({
   const [agentName, setAgentName] = useState("");
   const [removing, setRemoving] = useState<LocalMachine>();
   const [filter, setFilter] = useState("");
-  const [exclude, setExclude] = useState<string>();
+  const [rules, setRules] = useState<RulesDraft>();
   const [hours, setHours] = useState<string>();
   const [agentProjectId, setAgentProjectId] = useState(projectId ?? "");
   // Opened for one project (from its session): straight to the list it is in.
@@ -416,7 +429,7 @@ export function Panel({
   const activeFilter = computers.size > 1 && computers.has(filter) ? filter : "";
   const syncLabel = tr("同步电脑", "Sync computer");
   const showHours = settings.mode === "temporary" || projects.some((project) => project.mode === "temporary");
-  const canAdd = exclude === undefined && (!showHours || hours === undefined);
+  const canAdd = !showHours || hours === undefined;
 
   useEffect(() => {
     if (projectId) {
@@ -442,22 +455,15 @@ export function Panel({
       changed();
     }
   };
-  const save = (patch: Partial<LocalSettings>) => perform(async () => {
-    await localApi(owner, "", "PUT", patch);
-    if (patch.exclude) setExclude(undefined);
-    if (patch.hours) setHours(undefined);
-  });
   // The basics are edited in place and saved together, by the one button beside the tabs.
-  const dirty = hours !== undefined || exclude !== undefined;
+  const dirty = hours !== undefined;
   const valid = (hours === undefined || (Number.isInteger(Number(hours)) && Number(hours) >= 1 && Number(hours) <= 720));
   const saveAll = () => void perform(async () => {
     const patch: Partial<LocalSettings> = {
       ...(hours !== undefined ? { hours: Number(hours) } : {}),
-      ...(exclude !== undefined ? { exclude: exclude.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean) } : {}),
     };
     if (Object.keys(patch).length) {
       await localApi(owner, "", "PUT", patch);
-      setExclude(undefined);
       setHours(undefined);
     }
   });
@@ -484,6 +490,27 @@ export function Panel({
       }
     }
   });
+  // Rules belong to each project (the owner's decision, 2026-12-30): a new one is asked for its rules before it is
+  // made, starting from the account's old list where there was one, and its card's edit button changes them later.
+  const draftRules = rules ? parseRules(rules.text) : [];
+  const saveRules = () => {
+    if (!rules) return;
+    const draft = rules;
+    setRules(undefined);
+    void perform(async () => {
+      if (draft.project) {
+        await localApi(owner, "/projects/" + draft.project.id + "/rules", "POST", { rules: draftRules });
+      } else if (draft.handle) {
+        await link(view, undefined, draft.handle, draftRules);
+        setFilter("");
+      } else {
+        const created = await localApi<LocalProject>(owner, "/projects", "POST", { name: draft.name, mode: settings.mode, rules: draftRules });
+        setAgentName("");
+        setFilter("");
+        focusAgent(created.id);
+      }
+    });
+  };
   const focusAgent = (id: string) => {
     setAgentProjectId(id);
     // The client lives with the basic settings.
@@ -523,7 +550,7 @@ export function Panel({
                 </button>)}
             </div>
             <div className="local-tab-actions">
-              {tab === "basic" && <button type="button" className="quiet-button is-primary" disabled={!dirty || !valid} onClick={saveAll}>
+              {tab === "basic" && showHours && <button type="button" className="quiet-button is-primary" disabled={!dirty || !valid} onClick={saveAll}>
                 {tr("保存", "Save")}
               </button>}
               {tab === "projects" && computers.size > 1 && <Select ariaLabel={tr("按电脑筛选", "Filter by computer")} value={activeFilter} onChange={setFilter}
@@ -540,7 +567,11 @@ export function Panel({
                   }
                 })}>{tr("刷新", "Refresh")}</button>}
               {tab === "projects" && supported && listed && !remote && <button type="button" className="quiet-button is-primary" disabled={!canAdd}
-                onClick={() => perform(async () => { await link(view); setFilter(""); })}
+                onClick={() => perform(async () => {
+                  // The folder first, while the click still counts as the person's own gesture; then its rules.
+                  const handle = await pickFolder();
+                  setRules({ handle, name: handle.name, text: settings.exclude.join(", ") });
+                })}
                 title={tr("添加项目：选择一个本地文件夹", "Add a project: choose a local folder")}>{tr("添加", "Add")}</button>}
             </div>
           </div>
@@ -551,22 +582,17 @@ export function Panel({
               await localApi(owner, "/machines", "POST", { name, mode });
             })}
             onRemove={setRemoving} />}
-          {tab === "basic" && <form className="local-sheet local-fields" role="tabpanel" onSubmit={(event) => {
+          {tab === "basic" && showHours && <form className="local-sheet local-fields" role="tabpanel" onSubmit={(event) => {
             event.preventDefault();
             if (dirty && valid) saveAll();
           }}>
-            {showHours && <label className="local-field">
+            <label className="local-field">
               <span>{tr("临时副本闲置时限", "Temporary copy idle limit")}</span>
               <span className="local-field-unit">
                 <input type="number" min="1" max="720" value={hours ?? settings.hours}
                   onChange={(event) => setHours(event.target.value)} />
                 {tr("小时", "hours")}
               </span>
-            </label>}
-            <label className="local-field is-top">
-              <span>{tr("排除规则", "Exclusions")}</span>
-              <textarea rows={2} placeholder="*.log, tmp, data/private" value={exclude ?? settings.exclude.join(", ")}
-                onChange={(event) => setExclude(event.target.value)} />
             </label>
             {/* Enter in a field saves, as the button beside the tabs does. */}
             <button type="submit" hidden />
@@ -687,6 +713,9 @@ export function Panel({
                         {agent ? tr("管理客户端", "Manage Agent") : tr("配对客户端", "Pair Agent")}
                       </button>
                     )}
+                    <button type="button" className="icon-button local-project-edit" disabled={syncing}
+                      aria-label={tr(`编辑 ${name} 的排除规则`, `Edit exclusions of ${name}`)} title={tr("编辑排除规则", "Edit exclusions")}
+                      onClick={() => setRules({ project, name, text: (project.rules ?? []).join(", ") })}><EditIcon /></button>
                     <button type="button" className="icon-button local-project-remove" disabled={syncing}
                       aria-label={tr(`移除项目 ${name}`, `Remove project ${name}`)} title={tr("移除项目", "Remove project")}
                       onClick={() => setConfirm({ action: "remove", project })}><TrashIcon /></button>
@@ -708,7 +737,7 @@ export function Panel({
                       detail={here && status?.last && !syncing && (status.uploaded || status.downloaded)
                         ? tr(`上次传输 ${formatSize(status.bytes ?? 0)}`, `${formatSize(status.bytes ?? 0)} moved last time`) : ""} />
                   : (agent || mode === "remote") && <p role="status">{device?.computer && device.computer + " · "}{message}</p>}
-                {!agent && mode !== "remote" && <SyncFolders project={project} status={status} rules={settings.exclude} aside={message}
+                {!agent && mode !== "remote" && <SyncFolders project={project} status={status} rules={project.rules ?? []} aside={message}
                   totals={here || !source ? totals(status?.scan?.files, status?.scan?.bytes) : totals(source.files, source.size)}
                   disabled={busy || offline || syncing}
                   onChange={(next) => perform(() => localApi(owner, "/projects/" + id + "/exclude", "POST", { exclude: next }))} />}
@@ -756,12 +785,7 @@ export function Panel({
               here, and a client can be paired with it afterwards under "Windows 客户端" below. */}
           {remote && <form className="local-group" onSubmit={(event) => {
             event.preventDefault();
-            void perform(async () => {
-              const created = await localApi<LocalProject>(owner, "/projects", "POST", { name: agentName.trim(), mode: settings.mode });
-              setAgentName("");
-              setFilter("");
-              focusAgent(created.id);
-            });
+            setRules({ name: agentName.trim(), text: settings.exclude.join(", ") });
           }}>
             <label>{tr("新建远程计算项目", "New remote compute project")}
               <input value={agentName} maxLength={255} placeholder={tr("项目名称", "Project name")}
@@ -799,6 +823,18 @@ export function Panel({
             `These projects are linked to other computers too; only this computer is unlinked from them: ${names(removing.unlinks)}.`)}</p>}
         </ConfirmDialog>;
       })()}
+      {rules && <ConfirmDialog title={rules.project ? tr(`「${rules.name}」的排除规则`, `Exclusions of “${rules.name}”`) : tr(`添加项目「${rules.name}」`, `Add project “${rules.name}”`)}
+        confirmLabel={rules.project ? tr("保存", "Save") : tr("添加项目", "Add project")} focusField
+        confirmDisabled={!validRules(draftRules)} onCancel={() => setRules(undefined)} onConfirm={saveRules}>
+        <label className="local-rules">
+          <span>{tr("排除规则", "Exclusions")}</span>
+          <textarea rows={4} placeholder="*.log, tmp, data/private" value={rules.text}
+            onChange={(event) => setRules({ ...rules, text: event.target.value })} />
+        </label>
+        <p className="local-rules-hint">{tr("用逗号或换行分隔，可以留空。只对这个项目生效：名称匹配任意层级（tmp），带斜杠的按路径匹配（data/private），*.log 按后缀匹配。.git、node_modules 和密钥文件始终排除。",
+          "Separate with commas or new lines; may be left empty. Applies to this project only: a name matches at any depth (tmp), a path with a slash matches from the root (data/private), *.log matches by suffix. .git, node_modules and key files are always excluded.")}</p>
+        {!validRules(draftRules) && <p className="local-rules-hint" role="alert">{tr("最多 100 条规则，每条不超过 255 个字符。", "At most 100 rules of up to 255 characters each.")}</p>}
+      </ConfirmDialog>}
       {confirm && <ConfirmDialog
         title={confirm.project.name} danger={confirm.action !== "link"}
         confirmLabel={confirm.action === "remove" ? tr("移除项目", "Remove project")

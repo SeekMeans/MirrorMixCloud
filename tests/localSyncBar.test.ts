@@ -75,7 +75,8 @@ it("shows the settings as two tabs, the client with the basics and the list's ac
   expect(basics).toContain("工作模式");
   expect(basics).not.toContain("新项目工作模式");
   expect(basics).toContain("Windows 客户端");
-  expect(basics).toContain("排除规则");
+  // Exclusion rules belong to each project: the basics no longer hold them, and each card has a button for its own.
+  expect(basics).not.toContain("排除规则");
   expect(basics).not.toContain("选择本地文件夹");
   expect(basics).not.toContain("为 Windows 客户端新建项目");
 
@@ -84,12 +85,15 @@ it("shows the settings as two tabs, the client with the basics and the list's ac
   expect(list).toMatch(/role="tab" aria-selected="true"[^>]*>关联项目/);
   expect(list).toContain("local-tab-actions");
   expect(list).toContain("站点");
-  expect(list).not.toContain("排除规则");
+  expect(list).toMatch(/local-project-edit"[^>]*aria-label="编辑 站点 的排除规则" title="编辑排除规则"[^>]*>.*local-project-remove/);
   expect(list).not.toContain("下载客户端");
   expect(readFileSync("client/src/localWorkspaces.css", "utf8")).toContain(".local-toolbar { display: flex;");
   // One save for the basics, beside the tabs; no explanatory paragraph under them.
-  expect(basics.match(/>保存</g)).toHaveLength(1);
-  expect(basics).toMatch(/local-tab-actions"><button[^>]*disabled[^>]*>保存/);
+  // It is there only while there is something to save: the idle limit of temporary copies.
+  expect(basics).not.toContain(">保存<");
+  const temporary = renderToStaticMarkup(createElement(Panel, { view: { ...(view as object), settings: { enabled: true, auto: false, mode: "temporary", hours: 24, exclude: [] } } as never }));
+  expect(temporary.match(/>保存</g)).toHaveLength(1);
+  expect(temporary).toMatch(/local-tab-actions"><button[^>]*disabled[^>]*>保存/);
   expect(basics).not.toContain("保存规则");
   expect(basics).not.toContain("不再定时同步");
   const off = renderToStaticMarkup(createElement(Panel, { view: { ...(view as object), settings: { enabled: false, auto: false, mode: "persistent", hours: 24, exclude: [] } } as never }));

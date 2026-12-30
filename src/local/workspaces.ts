@@ -17,7 +17,7 @@ export function localOwner(account: UserRecord | null): string {
   return account ? `user-${account.slug}-${account.generation ?? account.createdAt}` : "host";
 }
 
-const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|digest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror|exclude|ignore|force|resync|term-close))?$/;
+const projectRoute = /^\/api\/local\/projects\/([a-f0-9-]{36})(?:\/(manifest|digest|file|pair|revoke|command|stop|preview|screenshot|device|unlink|sync|begin|finish|mirror|exclude|rules|ignore|force|resync|term-close))?$/;
 const supported: ToolId[] = ["claude", "codex", "cursor", "deepseek", "antigravity"];
 const compatible = (tool: ToolId, project: LocalProject) =>
   usesCopy(project.mode) || tool === "claude" || tool === "codex";
@@ -39,7 +39,7 @@ export class LocalWorkspaces {
       const scope = this.current(binding.owner);
       if (scope.root !== binding.root) throw new LocalError("forbidden", 403);
       const project = this.project(scope, binding.project.id);
-      return projectRules(this.store.view(scope.owner, scope.root).settings.exclude, project.exclude);
+      return projectRules(project.rules ?? [], project.exclude);
     }, this.store);
     this.hostRoot = path.join(dataDir, "local-workspaces");
     this.cleanupTimer = setInterval(() => this.cleanup(), 5 * 60_000);
@@ -260,11 +260,11 @@ export class LocalWorkspaces {
       return { ...this.devices.describe(this.view(scope, browserId)), thisDevice: browserId };
     }
     if (url.pathname === "/api/local/projects" && method === "POST") {
-      const body = await read(2048) as { name: string; mode?: string };
+      const body = await read(64 * 1024) as { name: string; mode?: string; rules?: unknown };
       // A different open device can change the default mode while this form is still visible.
       const mode = this.view(scope, browserId).settings.mode;
       if (body?.mode !== undefined && body.mode !== mode) throw new LocalError("local_mode_changed", 409);
-      return this.store.create(owner, root, body?.name, mode, browserId);
+      return this.store.create(owner, root, body?.name, mode, browserId, body?.rules);
     }
     if (url.pathname === "/api/local/agents" && method === "GET") return this.agents.list(owner);
     if (!route) throw new LocalError("not_found", 404);
@@ -335,7 +335,7 @@ export class LocalWorkspaces {
     }
     const project = this.project(scope, id);
     if (!action && method === "GET" && agent) return {
-      exclude: projectRules(this.store.view(owner, root).settings.exclude, project.exclude),
+      exclude: projectRules(project.rules ?? [], project.exclude),
       forced: project.forced ?? [],
       ...(request.headers["x-local-client"] === "mirror" && { mirror: project.mirror }),
     };
@@ -343,6 +343,13 @@ export class LocalWorkspaces {
     if (action === "exclude" && method === "POST" && !agent) {
       const body = await read(64 * 1024) as { exclude?: unknown };
       const result = this.store.setExclude(owner, root, id, body?.exclude);
+      this.agents.refreshSync(owner, id);
+      return result;
+    }
+    // The project's typed rules, from the edit button on its card (and from the dialog that adds a project).
+    if (action === "rules" && method === "POST" && !agent) {
+      const body = await read(64 * 1024) as { rules?: unknown };
+      const result = this.store.setRules(owner, root, id, body?.rules);
       this.agents.refreshSync(owner, id);
       return result;
     }

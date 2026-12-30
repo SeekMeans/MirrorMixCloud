@@ -122,6 +122,9 @@ it("lets the page leave a project's folders out, and carries what a device repor
   const set = await api(undefined, prefix + "/exclude", { exclude: ["media"] }) as unknown as { exclude?: string[] };
   expect(set.exclude).toEqual(["media"]);
   await expect(api(undefined, prefix + "/exclude", { exclude: ["../up"] })).rejects.toThrow("local_invalid");
+  const ruled = await api(undefined, prefix + "/rules", { rules: ["*.log"] }) as unknown as { rules?: string[] };
+  expect(ruled.rules).toEqual(["*.log"]);
+  await expect(api(undefined, prefix + "/rules", { rules: "*.log" })).rejects.toThrow("local_invalid");
   await expect(api(undefined, prefix + "/exclude", { exclude: [] }, { owner: "other", root: path.join(dir, "other") })).rejects.toThrow("local_project_missing");
   await local.store.write(scope.owner, scope.root, a, "media/v.bin", null, Buffer.from("v").toString("base64")).catch((error) => expect(error.message).toBe("local_bad_path"));
   await report(office, [a]);

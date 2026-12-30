@@ -3,7 +3,7 @@ import { appendFileSync, closeSync, createReadStream, lstatSync, mkdirSync, open
 import { opendir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { usesCopy } from "../shared/local";
-import { CHUNK_BYTES, excluded, LARGE, LEGACY_FILE_BYTES, manifestText, MAX_FILE_BYTES, MAX_FORCED_BYTES, projectRules, validIgnore, validPath, type LargeFile, type LocalProject, type LocalSettings, type LocalView } from "../shared/local";
+import { CHUNK_BYTES, excluded, LARGE, LEGACY_FILE_BYTES, manifestText, MAX_FILE_BYTES, MAX_FORCED_BYTES, projectRules, validIgnore, validPath, validRules, type LargeFile, type LocalProject, type LocalSettings, type LocalView } from "../shared/local";
 
 export class LocalError extends Error {
   constructor(public code: string, public status = 400) {
@@ -72,8 +72,11 @@ function location(copy: Copy): string {
   return path.join(copy.root, "local-" + copy.id);
 }
 
-function project(copy: Copy): LocalProject {
+// `legacy` is the account's old list of rules, which stands for a copy that has saved none of its own.
+function project(copy: Copy, legacy: string[] = []): LocalProject {
+  const rules = copy.rules ?? legacy;
   return { id: copy.id, name: copy.name, mode: copy.mode, path: location(copy),
+    ...(rules.length && { rules }),
     ...(copy.mirror !== undefined && { mirror: copy.mirror }),
     ...(copy.exclude?.length && { exclude: copy.exclude }),
     ...(copy.ignore?.length && { ignore: copy.ignore }),
@@ -254,7 +257,7 @@ export class LocalStore {
   view(owner: string, root: string): LocalView {
     return io(() => {
       const { account } = this.account(owner);
-      const projects = account.copies.filter((copy) => root && !path.relative(copy.root, root)).map(project);
+      const projects = account.copies.filter((copy) => root && !path.relative(copy.root, root)).map((copy) => project(copy, account.settings.exclude));
       return { owner, settings: account.settings, projects };
     });
   }
@@ -323,11 +326,13 @@ export class LocalStore {
     });
   }
 
-  create(owner: string, root: string, name: string, mode?: LocalSettings["mode"], machine?: string): LocalProject {
+  /** `rules` are the project's own exclusion rules; left out, it follows the account's old list until it saves some. */
+  create(owner: string, root: string, name: string, mode?: LocalSettings["mode"], machine?: string, rules?: unknown): LocalProject {
     return io(() => {
       const { accounts, account } = this.account(owner);
       if (!account.settings.enabled) throw new LocalError("local_disabled", 403);
       if (typeof name !== "string" || !name.trim() || name.length > 255 || /[\x00-\x1f]/.test(name)) throw new LocalError("local_invalid");
+      if (rules !== undefined && !validRules(rules)) throw new LocalError("local_invalid");
       if (!path.isAbsolute(root)) badPath();
       mkdirSync(root, { recursive: true });
       const canonical = realpathSync.native(root);
@@ -335,6 +340,7 @@ export class LocalStore {
       const copy: Copy = {
         id: randomUUID(), name: name.trim(), root: canonical, mode: mode ?? account.settings.mode, touched: Date.now(), identity: "",
         ...(machine && { machine }),
+        ...(rules !== undefined && { rules: rules as string[] }),
       };
       const folder = location(copy);
       mkdirSync(folder);
@@ -346,7 +352,7 @@ export class LocalStore {
         rmdirSync(folder);
         throw error;
       }
-      return project(copy);
+      return project(copy, account.settings.exclude);
     });
   }
 
@@ -361,7 +367,7 @@ export class LocalStore {
     io(() => {
       const { accounts, account, copy } = this.find(owner, root, id);
       if (!account.settings.enabled || !usesCopy(copy.mode)) throw new LocalError("local_disabled", 403);
-      const next = project(copy);
+      const next = project(copy, account.settings.exclude);
       change(next);
       copy.devices = next.devices;
       copy.syncDevice = next.syncDevice;
@@ -378,7 +384,22 @@ export class LocalStore {
         copy.mirror = enabled ? randomUUID() : null;
         this.save(accounts);
       }
-      return project(copy);
+      return project(copy, account.settings.exclude);
+    });
+  }
+
+  /**
+   * One project's own exclusion rules, replacing the list it had. An empty list is kept as such: it says the
+   * project has no rules, where a missing one would bring the account's old list back.
+   */
+  setRules(owner: string, root: string, id: string, rules: unknown) {
+    return io(() => {
+      const { accounts, account, copy } = this.find(owner, root, id);
+      if (!account.settings.enabled) throw new LocalError("local_disabled", 403);
+      if (!validRules(rules)) throw new LocalError("local_invalid");
+      copy.rules = [...new Set(rules)];
+      this.save(accounts);
+      return project(copy, account.settings.exclude);
     });
   }
 
@@ -394,7 +415,7 @@ export class LocalStore {
       if (unique.length) copy.exclude = unique;
       else delete copy.exclude;
       this.save(accounts);
-      return project(copy);
+      return project(copy, account.settings.exclude);
     });
   }
 
@@ -410,7 +431,7 @@ export class LocalStore {
       if (ignore.length) copy.ignore = ignore;
       else delete copy.ignore;
       this.save(accounts);
-      return project(copy);
+      return project(copy, account.settings.exclude);
     });
   }
 
@@ -426,7 +447,7 @@ export class LocalStore {
       if (next.length) copy.forced = next;
       else delete copy.forced;
       this.save(accounts);
-      return project(copy);
+      return project(copy, account.settings.exclude);
     });
   }
 
@@ -450,7 +471,7 @@ export class LocalStore {
       copy.touched = now;
       this.save(accounts);
     }
-    return { folder, exclude: projectRules(account.settings.exclude, copy.exclude, copy.ignore), copy };
+    return { folder, exclude: projectRules(copy.rules ?? account.settings.exclude, copy.exclude, copy.ignore), copy };
   }
 
   folder(owner: string, root: string, id: string): string {
