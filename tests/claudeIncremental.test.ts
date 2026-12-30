@@ -55,6 +55,25 @@ describe("读 Claude 会话：接着上次读到的地方读", () => {
     }
   });
 
+  it("keeps the session's folder when its shell only changed directory, read whole or in pieces", () => {
+    const at2 = (dir: string, second: number) =>
+      JSON.stringify({ type: "user", cwd: dir, timestamp: at(second), message: { role: "user", content: "继续" } });
+    // The transcript sits under the folder the session was started in; `cd HVAC/Service` names another in its records.
+    const lines = [at2("E:/old", 0), at2("E:/proj", 1), at2("E:/proj/HVAC", 2), at2("E:/proj/HVAC/Service", 3), at2("E:/proj", 4), at2("E:/proj/HVAC", 5)];
+    const home = "E--proj";
+    expect(parseClaudeJsonl("s.jsonl", lines.join("\n"), at(9), home)?.cwd).toBe("E:/proj");
+    for (let cut = 0; cut <= lines.length; cut++) {
+      const reader = claudeTranscriptReader("s.jsonl", home);
+      reader.feed(lines.slice(0, cut).join("\n") + "\n");
+      reader.fork().feed("x\n");
+      reader.feed(lines.slice(cut).join("\n"));
+      expect(reader.result(at(9))?.cwd).toBe("E:/proj");
+    }
+    // Before any record names the transcript's own folder, and when that folder is not known, the latest one stands.
+    expect(parseClaudeJsonl("s.jsonl", lines.slice(0, 1).join("\n"), at(9), home)?.cwd).toBe("E:/old");
+    expect(parseClaudeJsonl("s.jsonl", lines.join("\n"), at(9))?.cwd).toBe("E:/proj/HVAC");
+  });
+
   it("follows the session to the folder it moved to, read whole or in pieces", () => {
     // A fork starts with its parent's records, in the parent's folder; then the desktop app moved it to another one.
     const moved = [
