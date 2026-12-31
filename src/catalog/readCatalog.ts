@@ -96,7 +96,7 @@ function readClaudeGrowing(filePath: string, size: number, updatedAt: string, be
     if (!grown) progress = undefined;
   }
   const start = progress?.offset ?? 0;
-  const reader = progress?.reader ?? claudeTranscriptReader(path.basename(filePath));
+  const reader = progress?.reader ?? claudeTranscriptReader(path.basename(filePath), path.basename(path.dirname(filePath)));
   const added = readBytes(filePath, start, size);
   // Only whole records are read for good. A newline byte never occurs inside a UTF-8 character, so cutting there is safe.
   const end = added.lastIndexOf(0x0a) + 1;

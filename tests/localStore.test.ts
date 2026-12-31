@@ -193,6 +193,27 @@ describe("account-owned local workspaces", () => {
     expect(next["many/f1"]).toBe(first["many/f1"]);
   });
 
+  it("keeps exclusion rules per project, the account's old list standing only until a project saves its own", async () => {
+    store.settings(owner, root, { exclude: ["*.log"] });
+    const old = project();
+    const fresh = store.create(owner, root, "fresh", undefined, undefined, ["tmp"]);
+    expect(store.view(owner, root).projects.map((p) => p.rules)).toEqual([["*.log"], ["tmp"]]);
+    for (const p of [old, fresh]) {
+      writeFileSync(path.join(p.path, "a.log"), "a");
+      mkdirSync(path.join(p.path, "tmp"));
+      writeFileSync(path.join(p.path, "tmp", "b.txt"), "b");
+    }
+    expect(Object.keys(await store.manifest(owner, root, old.id))).toEqual(["tmp/b.txt"]);
+    expect(Object.keys(await store.manifest(owner, root, fresh.id))).toEqual(["a.log"]);
+    // An empty list of its own is a choice, not a way back to the account's.
+    expect(store.setRules(owner, root, old.id, []).rules).toBeUndefined();
+    expect(Object.keys(await store.manifest(owner, root, old.id)).sort()).toEqual(["a.log", "tmp/b.txt"]);
+    expect(store.setRules(owner, root, old.id, ["tmp", "tmp"]).rules).toEqual(["tmp"]);
+    expect(() => store.setRules(owner, root, old.id, [0])).toThrow("local_invalid");
+    expect(() => store.setRules(owner, root, old.id, Array(101).fill("x"))).toThrow("local_invalid");
+    expect(() => store.create(owner, root, "bad", undefined, undefined, "tmp")).toThrow("local_invalid");
+  });
+
   it("leaves a project's excluded folders out, tied to its root", async () => {
     const p = project();
     await store.write(owner, root, p.id, "assets/a.bin", null, text("a"));

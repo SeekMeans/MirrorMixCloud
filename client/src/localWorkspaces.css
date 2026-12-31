@@ -181,6 +181,12 @@
 .local-project-machine::after { content: "/"; margin-left: 8px; color: var(--faint); }
 .local-project-head .switch { flex: none; }
 /* Red at rest too: it removes the project and its copy on MMC, and should not pass for an ordinary control. */
+.local-project-edit { flex: none; width: 30px; height: 30px; color: var(--muted); }
+/* The rules dialog is drawn outside `.local-workspaces`, so its field is styled by its own class. */
+.local-rules { display: grid; gap: 6px; font-size: 13.5px; }
+.local-rules textarea { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); font: inherit; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; resize: vertical; }
+.local-rules textarea:focus { outline: 0; border-color: var(--signal); box-shadow: 0 0 0 3px var(--signal-soft); }
+.local-rules-hint { margin: 8px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
 .local-project-remove { flex: none; width: 30px; height: 30px; color: var(--local-danger); }
 .local-project-remove:hover:not(:disabled) { color: var(--local-danger); background: color-mix(in srgb, var(--local-danger) 12%, transparent); }
 .local-project .local-row > span { color: var(--muted); font-size: 13px; }

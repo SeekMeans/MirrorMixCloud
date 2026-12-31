@@ -2,6 +2,11 @@ export interface LocalSettings {
   enabled: boolean;
   mode: "persistent" | "temporary" | "ondemand" | "remote";
   auto: boolean;
+  /**
+   * The account-wide exclusion rules of before 2026-12-30. The page no longer edits them: rules belong to each
+   * project (`LocalProject.rules`). They still stand for a project that has never saved rules of its own, and
+   * are what the page proposes for a new project.
+   */
   exclude: string[];
   hours: number;
 }
@@ -21,9 +26,15 @@ export interface LocalProject {
   mirror?: string | null;
   /**
    * Folders of this project left out of sync, as paths from its root (`docs`, `assets/raw`). The page lists the
-   * project's top-level folders with a switch each; the account's own rules (`LocalSettings.exclude`) apply on top.
+   * project's top-level folders with a switch each; the project's own rules (`rules`) apply on top.
    */
   exclude?: string[];
+  /**
+   * The project's own exclusion rules, as typed (`*.log`, `tmp`, `data/private`): asked for when the project is
+   * added and changed with the edit button on its card. A project from before rules were per project (2026-12-30)
+   * shows the account's old list (`LocalSettings.exclude`) here until its own is saved.
+   */
+  rules?: string[];
   /**
    * The rules of the folder's own `.gitignore` files, as `ignoreRules` writes them. The computer that syncs the
    * project reads them from its folder before each pass and sends them here, so MMC's listing leaves out the same
@@ -297,15 +308,26 @@ export function manifestText(manifest: Record<string, string>): string {
 }
 
 /**
- * The rules in force for one project: the account's, then the project's own folders tied to its root, then what
- * its `.gitignore` files say (`ignore`, left out for a reader that does not know those rules).
+ * The rules in force for one project: its own typed rules (`LocalProject.rules`), then its switched-off folders
+ * tied to its root, then what its `.gitignore` files say (`ignore`, left out for a reader that does not know those).
  */
-export function projectRules(account: string[], project?: string[], ignore?: string[]): string[] {
-  if (!project?.length && !ignore?.length) return account;
-  return [...account, ...(project ?? []).map((folder) => "/" + folder), ...(ignore ?? [])];
+export function projectRules(rules: string[], project?: string[], ignore?: string[]): string[] {
+  if (!project?.length && !ignore?.length) return rules;
+  return [...rules, ...(project ?? []).map((folder) => "/" + folder), ...(ignore ?? [])];
 }
 
 /** Whether `name` at the project's root is left out by the built-in list (`.git`, `node_modules`, secrets). */
+/** What someone typed into a rules box, one rule per comma or line. */
+export function parseRules(text: string): string[] {
+  return text.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean);
+}
+
+/** Whether `rules` is a list a project may keep: at most 100 rules of at most 255 characters. */
+export function validRules(rules: unknown): rules is string[] {
+  return Array.isArray(rules) && rules.length <= 100 &&
+    rules.every((rule) => typeof rule === "string" && rule.length <= 255 && !/[\x00-\x1f]/.test(rule));
+}
+
 export function alwaysExcluded(name: string): boolean {
   return excluded(name, []);
 }

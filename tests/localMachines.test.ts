@@ -64,7 +64,7 @@ describe("the account's computers (执行机)", () => {
     expect(routes).toContain('url.pathname === "/api/local/machines" && method === "POST"');
     expect(routes).toMatch(/for \(const id of this\.store\.dropMachine\(owner, root, machine\[1\]\)\) \{\s+this\.store\.remove\(owner, root, id\);/);
     expect(routes).toContain("if (view.settings.enabled && !removed) this.devices.report(scope, view, browserId, body);");
-    expect(routes).toContain("return this.store.create(owner, root, body?.name, mode, browserId);");
+    expect(routes).toContain("return this.store.create(owner, root, body?.name, mode, browserId, body?.rules);");
   });
 });
 

@@ -242,6 +242,10 @@ type LastRecord = "human" | "assistant_text" | "tool_only" | "interrupted" | "lo
 /** Everything reading a transcript carries from one record to the next. */
 interface ReadState {
   cwd: string;
+  /** The name of the folder under `~/.claude/projects` the transcript is kept in, lower-cased; "" when not known. */
+  home: string;
+  /** Whether `cwd` is a folder Claude Code would keep the transcript under `home` for. */
+  anchored: boolean;
   customTitle: string;
   clearedFrom: string[];
   messages: TranscriptMessage[];
@@ -263,9 +267,16 @@ interface ReadState {
   model: string;
 }
 
-function freshState(): ReadState {
+/** The name Claude Code gives a folder's transcripts directory, as `encodeClaudeProject` does for a resolved path. */
+function projectName(cwd: string): string {
+  return cwd.replace(/[\\/]+$/, "").replace(/[^a-zA-Z0-9]/g, "-").toLowerCase();
+}
+
+function freshState(home = ""): ReadState {
   return {
     cwd: "",
+    home: home.toLowerCase(),
+    anchored: false,
     customTitle: "",
     clearedFrom: [],
     messages: [],
@@ -331,18 +342,19 @@ function readerOver(fileName: string, state: ReadState): ClaudeTranscriptReader 
   };
 }
 
-export function claudeTranscriptReader(fileName: string): ClaudeTranscriptReader {
-  return readerOver(fileName, freshState());
+/** `projectDir` is the name of the folder the transcript sits in, which tells the session's folder from a `cd`. */
+export function claudeTranscriptReader(fileName: string, projectDir = ""): ClaudeTranscriptReader {
+  return readerOver(fileName, freshState(projectDir));
 }
 
-export function parseClaudeJsonl(fileName: string, content: string, updatedAt: string): ParsedSession | null {
-  const reader = claudeTranscriptReader(fileName);
+export function parseClaudeJsonl(fileName: string, content: string, updatedAt: string, projectDir = ""): ParsedSession | null {
+  const reader = claudeTranscriptReader(fileName, projectDir);
   reader.feed(content);
   return reader.result(updatedAt);
 }
 
 function readRecords(state: ReadState, fileName: string, content: string): void {
-  let { cwd, customTitle, last, interruptedAt, lastActivity, contextTokens, lastReplyAt, cutOffAt, localCommandAt, sawHuman, index, stream, round, plan, model } = state;
+  let { cwd, anchored, customTitle, last, interruptedAt, lastActivity, contextTokens, lastReplyAt, cutOffAt, localCommandAt, sawHuman, index, stream, round, plan, model } = state;
   const { clearedFrom, messages, calls } = state;
 
   const closeRound = () => {
@@ -375,7 +387,17 @@ function readRecords(state: ReadState, fileName: string, content: string): void 
     // the transcript under the latest folder and resumes it there, and grouping by a first folder that has since been
     // renamed or deleted dropped the session from the list. A sub-agent's record may name its own worktree, so only
     // the main thread counts.
-    if (typeof record.cwd === "string" && record.cwd && record.isSidechain !== true) cwd = record.cwd;
+    //
+    // But a `cd` in the session's own shell also changes the folder its records name, while the transcript stays
+    // where it is: a session that had moved into `HVAC/Service` showed only that folder in the file browser and was
+    // resumed there, under another transcripts directory. So once a record names a folder whose transcripts
+    // directory is the one this file is in (`home`), only such folders count; until then, and when the directory is
+    // not known, the latest one stands as before.
+    if (typeof record.cwd === "string" && record.cwd && record.isSidechain !== true) {
+      const fits = !!state.home && projectName(record.cwd) === state.home;
+      if (fits || !anchored) cwd = record.cwd;
+      if (fits) anchored = true;
+    }
     if (record.type === "custom-title" && typeof record.customTitle === "string" && record.customTitle.trim()) {
       customTitle = record.customTitle.trim();
     }
@@ -571,7 +593,7 @@ function readRecords(state: ReadState, fileName: string, content: string): void 
     }
   }
 
-  Object.assign(state, { cwd, customTitle, last, interruptedAt, lastActivity, contextTokens, lastReplyAt, cutOffAt, localCommandAt, sawHuman, index, stream, round, plan, model });
+  Object.assign(state, { cwd, anchored, customTitle, last, interruptedAt, lastActivity, contextTokens, lastReplyAt, cutOffAt, localCommandAt, sawHuman, index, stream, round, plan, model });
 }
 
 /**
