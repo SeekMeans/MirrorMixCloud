@@ -167,6 +167,14 @@ interface Runtime {
   rolloverCheckedAt?: number;
   /** The cut-off round (ParsedSession.cutOffAt) MirrorMixCloud already asked this session to carry on. */
   continuedFor?: string;
+  /**
+   * Where getting this session out of a stuck request stands (see `recoverStalledRequests`): its CLI was started
+   * again and `/compact` is to be sent once it can take it, or the compaction was sent and the work is to be carried
+   * on once it is over. `at` is when that step began, so a step that never comes to anything is given up.
+   */
+  stallRecovery?: { stage: "compact" | "continue"; at: number };
+  /** When MirrorMixCloud last started this session's CLI again over a stuck request; it does so at most this often. */
+  stallRecoveredAt?: number;
   filePath?: string;
   buffer: string;
   mirror: ScreenMirror;
@@ -474,6 +482,20 @@ const CODEX_FRESH_MS = 20_000;
 const CODEX_CONTEXTS_MS = 5_000;
 /** A resumed session is asked to carry on only this soon after it was started again. */
 const CUT_OFF_WINDOW_MS = 10 * 60_000;
+/**
+ * A Claude request stuck in timeouts: by the owner's decision (2026-12-31) a session whose CLI has sent this many
+ * requests for one reply over this long with nothing back has its CLI killed and started again, is compacted, and is
+ * asked to carry on. Seen 2026-12-31 on a 360k-token session: a new try every five to six minutes for over half an
+ * hour, nothing ever answered, and Esc on the page did not get it out. One slow answer is a single request, and
+ * retries after an overloaded API answer within minutes, so neither comes near this.
+ */
+const STALL_MIN_ATTEMPTS = 3;
+const STALL_AFTER_MS = 10 * 60_000;
+/** A session that sticks again this soon after being got out is left to the person, so a lasting outage is no loop. */
+const STALL_RECOVERY_GAP_MS = 30 * 60_000;
+/** How long a recovery step may wait (the new CLI to be ready, the compaction to end) before it is given up. */
+const STALL_STEP_MS = 15 * 60_000;
+export const STALL_CONTINUE_TEXT = "（MirrorMixCloud 自动继续）上一轮请求一直超时没有回复，已重启并压缩了会话，请接着把没做完的做完。";
 /** The resume's own closing reply may carry a time a little before the process start was noted. */
 const CUT_OFF_SLACK_MS = 5_000;
 /** A fresh Codex process can need extra time to start and write its first user message. */
@@ -2757,6 +2779,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         const stored = readSession("claude", runtime.filePath);
         const cutOffAt = stored?.cutOffAt;
         if (!cutOffAt || runtime.continuedFor === cutOffAt) continue;
+        // Got out of a stuck request: that carries on by itself once the session is compacted.
+        if (runtime.stallRecovery) continue;
         if (Date.parse(cutOffAt) < runtime.ptyStartedAt - CUT_OFF_SLACK_MS) continue;
         if (runtime.echo || runtime.pendingTurn || runtime.webFollowUps?.length || runtime.sendingWebFollowUp || runtime.compactingSince !== undefined) {
           noteContinue(runtime, "busy");
@@ -2776,6 +2800,110 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       } catch (error) {
         // One session that cannot be read must not keep the others from being looked at.
         noteContinue(runtime, `error: ${error instanceof Error ? error.message : "unknown"}`);
+      }
+    }
+  };
+
+  /** What getting a session out of a stuck request did, written down for each step so it can be traced. */
+  const noteStall = (runtime: Runtime, note: string, extra: Record<string, unknown> = {}) => {
+    console.warn(`[claude] ${runtime.id} stuck request: ${note}`);
+    if (!options.messageLogDir) return;
+    try {
+      appendFileSync(
+        path.join(options.messageLogDir, "stalled-requests.log"),
+        JSON.stringify({ at: new Date().toISOString(), id: runtime.id, note, ...extra }) + "\n",
+      );
+    } catch {
+      /* a note that cannot be written changes nothing */
+    }
+  };
+
+  /**
+   * By the owner's decision (2026-12-31): a Claude request stuck in timeouts and retries (`apiStall`, see
+   * STALL_MIN_ATTEMPTS) is not waited out. Its CLI is killed and the session resumed in a new one, which closes the
+   * stuck round; once that CLI can take input it is sent `/compact`, since the size of the context is what kept the
+   * request from being answered; once the compaction is over it is asked to carry on, unless a message of the
+   * person's is already queued to go then.
+   */
+  const recoverStalledRequests = () => {
+    const now = Date.now();
+    for (const runtime of runtimes.values()) {
+      try {
+        if (runtime.tool !== "claude" || !runtime.pty || runtime.status !== "running" || runtime.inbox || !runtime.filePath) continue;
+        const recovery = runtime.stallRecovery;
+        if (recovery) {
+          if (now - recovery.at > STALL_STEP_MS) {
+            noteStall(runtime, `gave up waiting to ${recovery.stage}`);
+            runtime.stallRecovery = undefined;
+            continue;
+          }
+          if (recovery.stage === "compact") {
+            const lines = runtime.mirror.lines();
+            const ready = runtime.mirror.allowsInput() && !screenBusy(lines) && !readScreenPrompt(lines) && !asksForTrust(lines) && inputBoxEmpty(lines);
+            if (!ready || runtime.sendingWebFollowUp || now - (runtime.ptyStartedAt ?? now) < 3_000) continue;
+            const terminal = runtime.pty;
+            runtime.compactingSince = now;
+            runtime.stallRecovery = { stage: "continue", at: now };
+            noteStall(runtime, "compacting");
+            terminal.write(`/compact ${AUTO_COMPACT_NOTE}`);
+            // Enter on its own, once the line is in: typed with the text, it can be taken as part of a paste.
+            const enter = setTimeout(() => {
+              timers.delete(enter);
+              if (runtime.pty === terminal) terminal.write("\r");
+            }, 500);
+            timers.add(enter);
+            emit(runtime.tool, runtime.id);
+            continue;
+          }
+          // The compaction's end is noticed by compactAfterReply, which clears compactingSince.
+          if (runtime.compactingSince !== undefined || runtime.sendingWebFollowUp) continue;
+          runtime.stallRecovery = undefined;
+          // The round the new CLI closed on resuming is carried on here, not a second time by continueCutOff.
+          const closed = readSession("claude", runtime.filePath)?.cutOffAt;
+          if (closed) runtime.continuedFor = closed;
+          if (runtime.webFollowUps?.length) {
+            noteStall(runtime, "compacted; the person's queued message goes next");
+            continue;
+          }
+          noteStall(runtime, "compacted; carrying on");
+          const { tool, id } = runtime;
+          const carryOn = () => send(tool, id, STALL_CONTINUE_TEXT);
+          void (messageLog ? messageLog.send(tool, id, STALL_CONTINUE_TEXT, "send", carryOn) : carryOn()).catch((error: unknown) => {
+            noteStall(runtime, `could not carry on: ${error instanceof Error ? error.message : "unknown"}`);
+          });
+          continue;
+        }
+        if (runtime.compactingSince !== undefined) continue;
+        const stall = readSession("claude", runtime.filePath)?.apiStall;
+        if (!stall || stall.attempts < STALL_MIN_ATTEMPTS) continue;
+        const since = Date.parse(stall.since);
+        if (!Number.isFinite(since) || now - since < STALL_AFTER_MS) continue;
+        // Only a request this very CLI sent: one left by an earlier process is closed when this one resumed it.
+        if (runtime.ptyStartedAt && since < runtime.ptyStartedAt - CUT_OFF_SLACK_MS) continue;
+        if (runtime.stallRecoveredAt !== undefined && now - runtime.stallRecoveredAt < STALL_RECOVERY_GAP_MS) continue;
+        let next: PtyLike;
+        try {
+          next = launch(runtime.tool, runtime.cwd, runtime.resume ?? runtime.id);
+        } catch (error) {
+          noteStall(runtime, `could not start the CLI again: ${error instanceof Error ? error.message : "unknown"}`);
+          runtime.stallRecoveredAt = now;
+          continue;
+        }
+        noteStall(runtime, "restarting the CLI", { since: stall.since, attempts: stall.attempts });
+        runtime.stallRecoveredAt = now;
+        const old = runtime.pty;
+        // The request it was waiting on went with the old process: nothing it sent is still to be answered.
+        runtime.echo = undefined;
+        runtime.pendingTurn = false;
+        runtime.buffer = "";
+        runtime.mirror = createScreenMirror();
+        attach(runtime, next);
+        old.kill();
+        runtime.stallRecovery = { stage: "compact", at: now };
+        emit(runtime.tool, runtime.id);
+      } catch (error) {
+        // One session that cannot be read must not keep the others from being looked at.
+        noteStall(runtime, `error: ${error instanceof Error ? error.message : "unknown"}`);
       }
     }
   };
@@ -2826,6 +2954,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
 
   const continueTimer = setInterval(() => {
     continueCutOff();
+    recoverStalledRequests();
     compactAfterReply();
     noticeTurnEnds();
   }, Math.min(pollMs, 2_000));

@@ -258,6 +258,12 @@ interface ReadState {
   lastReplyAt: string;
   cutOffAt: string;
   localCommandAt: string;
+  /**
+   * Requests Claude Code sent for the main thread (`api-request` records) since the last reply came, and when the
+   * first of them went. Several with no reply between them is a request the API keeps failing to answer.
+   */
+  apiAttempts: number;
+  apiAttemptSince: string;
   sawHuman: boolean;
   index: number;
   stream: string;
@@ -287,6 +293,8 @@ function freshState(home = ""): ReadState {
     lastReplyAt: "",
     cutOffAt: "",
     localCommandAt: "",
+    apiAttempts: 0,
+    apiAttemptSince: "",
     sawHuman: false,
     index: 0,
     stream: "",
@@ -414,6 +422,16 @@ function readRecords(state: ReadState, fileName: string, content: string): void 
     const timestamp = typeof record.timestamp === "string" ? record.timestamp : "";
     // Sub-agent records belong to their own transcript; only the call that started them shows here.
     const sidechain = record.isSidechain === true;
+    // Each try at the main thread's next reply, a retry after a timeout included. Requests of its own (a title, a
+    // compaction) carry another querySource and say nothing about whether the conversation is answered.
+    if (record.type === "api-request" && !sidechain) {
+      if (record.querySource === undefined || record.querySource === "repl_main_thread") {
+        if (!state.apiAttempts) state.apiAttemptSince = timestamp;
+        state.apiAttempts += 1;
+      }
+      continue;
+    }
+    if (record.type === "assistant" && !sidechain) state.apiAttempts = 0;
     // Claude Code 2.1 writes local slash-command output (`/compact`, `/clear`, `/model`…) and compaction boundaries as `type: "system"`.
     if (record.type === "system" && !sidechain) {
       if (record.subtype === "local_command") {
@@ -426,6 +444,7 @@ function readRecords(state: ReadState, fileName: string, content: string): void 
         }
         closeRound();
         last = "local_command";
+        state.apiAttempts = 0;
         continue;
       }
       if (record.subtype === "compact_boundary") {
@@ -490,6 +509,7 @@ function readRecords(state: ReadState, fileName: string, content: string): void 
         if (round && timestamp) round.endedAt = timestamp;
         closeRound();
         last = "local_command";
+        state.apiAttempts = 0;
         continue;
       }
       if (extracted.text && isInterruptMarker(extracted.text)) {
@@ -498,6 +518,7 @@ function readRecords(state: ReadState, fileName: string, content: string): void 
         closeRound();
         last = "interrupted";
         interruptedAt = messages.length;
+        state.apiAttempts = 0;
       } else if (extracted.text) {
         // A message typed while the AI is mid-round rides along with tool results; it does not start a new round.
         if (!extracted.hasToolResult) {
@@ -653,6 +674,7 @@ function finishRead(state: ReadState, fileName: string, updatedAt: string): Pars
     ...(contextTokens !== undefined ? { contextTokens } : {}),
     ...(lastReplyAt ? { lastReplyAt } : {}),
     ...(cutOffAt ? { cutOffAt } : {}),
+    ...(!turnComplete && state.apiAttempts && state.apiAttemptSince ? { apiStall: { since: state.apiAttemptSince, attempts: state.apiAttempts } } : {}),
     ...(clearedFrom.length ? { clearedFrom: [...clearedFrom] } : {}),
     ...(localCommandAt ? { localCommandAt } : {}),
   };

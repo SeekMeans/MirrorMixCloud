@@ -122,6 +122,12 @@ export interface ParsedSession {
    */
   cutOffAt?: string;
   /**
+   * Claude Code, while a round is open: the requests it sent for the reply since the last one came, and when the
+   * first went. Many over a long time with nothing back is a request stuck in timeouts and retries; MirrorMixCloud
+   * then starts the CLI again and compacts the session (see `recoverStalledRequests` in supervisor.ts).
+   */
+  apiStall?: { since: string; attempts: number };
+  /**
    * Claude Code: the sessions this one was started from by `/clear` or `/compact` rollover (`derived-from`).
    * Claude Code writes the new session into a new transcript that keeps the old title, so the list folds the two into one.
    */
