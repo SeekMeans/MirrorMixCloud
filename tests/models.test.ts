@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { modelOffered } from "../client/src/Models";
 import { createModelStore } from "../src/models/modelStore";
 import { plainBox } from "../src/settings/secrets";
 import { createWorkflowEngine, type ModelRequest } from "../src/workflow/engine";
@@ -29,6 +30,38 @@ describe("model store", () => {
     expect(() => store.save({ name: "a", baseUrl: "https://a", model: "" })).toThrow("model_required");
     store.save({ name: "a", baseUrl: "https://a", model: "m" });
     expect(() => store.save({ name: "a", baseUrl: "https://b", model: "m" })).toThrow("name_taken");
+  });
+
+  it("lists what a service offers, before saving or with the saved key, which goes to no other service", async () => {
+    const calls: [string, string | undefined][] = [];
+    let answer = () => new Response(JSON.stringify({ data: [{ id: "b" }, { id: "a" }, { id: "b" }, {}] }));
+    const fake = (async (url: string, init: RequestInit) => {
+      calls.push([url, (init.headers as Record<string, string>).authorization]);
+      return answer();
+    }) as unknown as typeof fetch;
+    const store = createModelStore(fileIn(), plainBox(), fake);
+    expect(await store.available({ baseUrl: "https://x.test/v1/", apiKey: "typed" })).toEqual(["a", "b"]);
+    const { id } = store.save({ name: "x", baseUrl: "https://x.test/v1", model: "a", apiKey: "saved" });
+    await store.available({ id, baseUrl: "https://x.test/v2", apiKey: "" });
+    await store.available({ id, baseUrl: "https://other.test/v1", apiKey: "" });
+    expect(calls).toEqual([
+      ["https://x.test/v1/models", "Bearer typed"],
+      ["https://x.test/v2/models", "Bearer saved"],
+      ["https://other.test/v1/models", undefined],
+    ]);
+    answer = () => new Response("{}", { status: 401 });
+    await expect(store.available({ baseUrl: "https://x.test/v1", apiKey: "bad" })).rejects.toThrow("API Key 不对");
+    answer = () => new Response("<html>", { status: 404 });
+    await expect(store.available({ baseUrl: "https://x.test/v1" })).rejects.toThrow("不提供模型列表");
+    await expect(store.available({ baseUrl: "file:///c:/x" })).rejects.toThrow("bad_url");
+  });
+
+  it("empties a suggested model the service does not have, but keeps a saved or typed one", () => {
+    const suggested = { provider: "deepseek", model: "deepseek-chat" };
+    expect(modelOffered(suggested, ["deepseek-new"])).toBe("");
+    expect(modelOffered(suggested, ["deepseek-chat"])).toBe("deepseek-chat");
+    expect(modelOffered({ ...suggested, id: "1" }, ["deepseek-new"])).toBe("deepseek-chat");
+    expect(modelOffered({ ...suggested, model: "mine" }, ["deepseek-new"])).toBe("mine");
   });
 
   it("calls the chat-completions endpoint with the key and returns the reply", async () => {

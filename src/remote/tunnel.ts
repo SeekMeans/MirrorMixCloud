@@ -6,7 +6,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { posixSeal, posixUnseal } from "../settings/secrets";
 import { readServerConfig } from "../settings/serverConfig";
-import type { WechatBinding } from "../shared/types";
+import type { WechatAccount, WechatBinding } from "../shared/types";
 
 /**
  * Reaching this desk from outside: MirrorMixCloud runs frpc, which keeps a tunnel open to the frps on your server.
@@ -130,8 +130,10 @@ export interface RemoteBinding {
    * forwarding server says so (OneMgr puts its WeChat plugin there once the mini program's keys are set).
    */
   wechatAvailable: boolean;
+  /** Every WeChat account bound to this address, the first bound first. `nickname` and `boundAt` are the last one's. */
+  wechats: WechatAccount[];
   nickname: string;
-  /** When the WeChat account was bound (s since 1970). Changes when another account binds instead. */
+  /** When the last WeChat account was bound (s since 1970). */
   boundAt?: number;
   /** DNSMgr could not be reached, turned the last request down, or said the token no longer works. */
   error?: string;
@@ -194,13 +196,30 @@ export interface RemoteUpdate extends Partial<RemoteConfig> {
   accessPassword?: string;
 }
 
+/** A bound WeChat account as kept on disk: which picture it has, not the picture. */
+interface StoredAccount extends WechatAccount {
+  avatarHash?: string;
+}
+
+export interface WechatAvatar {
+  type: string;
+  data: Buffer;
+}
+
+/** OneMgr's id for a WeChat account, the hash it names a picture by, and the picture as it sends it. */
+const WECHAT_ID = /^u_[0-9a-f]{1,32}$/;
+const AVATAR_HASH = /^[0-9a-f]{8,64}$/;
+const AVATAR_DATA = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/;
+/** OneMgr gives this many pictures in one answer. */
+const AVATARS_ONCE = 10;
+
 interface Stored extends RemoteConfig {
   /** The token, encrypted for this Windows account. */
   sealedToken: string;
   /** The access password as "scrypt:<salt>:<hash>"; the password itself is never kept. */
   accessHash?: string;
-  /** The WeChat account bound to the address, as DNSMgr last said. */
-  wechat?: { bound: boolean; nickname: string; boundAt?: number; available?: boolean };
+  /** The WeChat accounts bound to the address, as DNSMgr last said. Saved before there could be several: no `accounts`. */
+  wechat?: { bound: boolean; nickname: string; boundAt?: number; accounts?: StoredAccount[]; available?: boolean };
   /** DNSMgr said the saved token no longer works (reset, bound by another PC, or the address taken back). */
   tokenDead?: string;
   /** Applications sent from this PC. */
@@ -625,9 +644,14 @@ export interface Tunnel {
   refreshUsers?(): Promise<void>;
   /** Each user's address, by slug. */
   userAddresses?(): Record<string, UserAddress>;
-  /** 用户管理: the WeChat account bound to one user's own address, as DNSMgr says now. */
+  /** 用户管理: the WeChat accounts bound to one user's own address, as DNSMgr says now. */
   userWechat?(slug: string): Promise<WechatBinding>;
-  userWechatUnbind?(slug: string): Promise<void>;
+  /** Unlinks the account with this `id`; without one, the only account of a server that keeps one per address. */
+  userWechatUnbind?(slug: string, id?: string): Promise<void>;
+  /** The same for this PC's own address. */
+  wechatUnbind?(id?: string): Promise<RemoteView>;
+  /** The picture of a bound WeChat account by its hash, when it was fetched. */
+  wechatAvatar?(hash: string): WechatAvatar | null;
   /** 用户管理: a mini program code that binds a WeChat account to one user's own address when scanned. */
   userBindCode?(slug: string): Promise<BindCode>;
   /** Binds this PC to an approved address with its subdomain and connection token; DNSMgr refuses while another PC is connected to it. */
@@ -931,6 +955,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
         bound,
         slug: stored.subdomain,
         wechat: Boolean(bound && wechat?.bound),
+        wechats: bound ? storedAccounts().map(shownAccount) : [],
         wechatAvailable: Boolean(bound && (!stored.customDomain || wechat?.available)),
         nickname: bound ? wechat?.nickname ?? "" : "",
         ...(bound && wechat?.boundAt ? { boundAt: wechat.boundAt } : {}),
@@ -1152,6 +1177,57 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     return suffix + (shown.port ? `:${shown.port}` : "");
   };
 
+  /**
+   * Pictures of bound WeChat accounts, by the hash the server names them by: null when it had none to give. Kept in
+   * memory only; after a restart the next answer asks for them once more.
+   */
+  const avatars = new Map<string, WechatAvatar | null>();
+  const storedAccounts = (): StoredAccount[] => {
+    const { wechat } = stored;
+    if (wechat?.accounts) return wechat.accounts;
+    return wechat?.bound ? [{ nickname: wechat.nickname, ...(wechat.boundAt ? { boundAt: wechat.boundAt } : {}) }] : [];
+  };
+  const shownAccount = ({ avatarHash, ...account }: StoredAccount): WechatAccount =>
+    avatarHash && avatars.get(avatarHash) ? { ...account, avatarUrl: `/api/wechat-avatar/${avatarHash}` } : account;
+
+  /** The WeChat accounts in a DNSMgr's answer (bind or status), the first bound first. */
+  const accountsIn = (body: Record<string, unknown>): StoredAccount[] => {
+    const at = (value: unknown) => (typeof value === "number" ? { boundAt: value } : {});
+    if (Array.isArray(body.wechats)) {
+      return (body.wechats as Array<Record<string, unknown> | null>).flatMap((item) => {
+        const id = text(item?.id);
+        if (!WECHAT_ID.test(id)) return [];
+        const hash = text(item?.avatar_hash);
+        return [{ id, nickname: text(item?.nickname), ...at(item?.bound_at), ...(AVATAR_HASH.test(hash) ? { avatarHash: hash } : {}) }];
+      });
+    }
+    if (body.bound !== true) return [];
+    // A server that keeps one account per address says it in the answer itself.
+    const avatar = text(body.avatar_url) || text(body.avatar);
+    const url = avatar && URL.canParse(avatar, apiNow()) ? new URL(avatar, apiNow()) : null;
+    const safe = url && ["https:", "http:"].includes(url.protocol) && !url.username && !url.password;
+    return [{ nickname: text(body.nickname), ...(safe ? { avatarUrl: url.href } : {}), ...at(body.bound_at) }];
+  };
+
+  /** Asks for the pictures not fetched yet. Going without one is no reason to report anything: the next answer asks again. */
+  const fetchAvatars = async (accounts: StoredAccount[], slug: string, token: string, api: string) => {
+    const missing = accounts.filter((item) => item.id && item.avatarHash && !avatars.has(item.avatarHash)).slice(0, AVATARS_ONCE);
+    if (!missing.length) return;
+    try {
+      const { status: code, body } = await post(`${api}/api/site/status`, { slug, token, avatars: missing.map((item) => item.id) });
+      if (code !== 200 || !Array.isArray(body.wechats)) return;
+      if (avatars.size > 500) avatars.clear();
+      const sent = body.wechats as Array<Record<string, unknown> | null>;
+      for (const { id, avatarHash } of missing) {
+        const item = sent.find((candidate) => candidate?.id === id);
+        const picture = AVATAR_DATA.exec(text(item?.avatar));
+        avatars.set(avatarHash!, picture && item?.avatar_hash === avatarHash ? { type: picture[1], data: Buffer.from(picture[2], "base64") } : null);
+      }
+    } catch {
+      /* the next answer asks again */
+    }
+  };
+
   /** The frps in a DNSMgr's `tunnel` (bind or status); undefined when it names none. */
   const frpsOf = (value: unknown): { server: string; serverPort: number } | undefined => {
     const server = (value as { server?: { host?: unknown; port?: unknown } } | undefined)?.server;
@@ -1175,6 +1251,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
         bound: body.bound === true,
         nickname: text(body.nickname),
         ...(typeof body.bound_at === "number" ? { boundAt: body.bound_at } : {}),
+        accounts: accountsIn(body),
         ...(body.wechat === true ? { available: true } : {}),
       },
     };
@@ -1205,6 +1282,9 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     } else {
       status = { ...status, url: urlOf(stored) };
     }
+    // Not waited for: the page reads the view every 2 s, and shows them once they are here.
+    const current = currentToken();
+    if (current) void fetchAvatars(storedAccounts(), stored.subdomain, current, apiNow());
   };
 
   /** DNSMgr says the token no longer works: stop, keep the subdomain so binding again is one click. */
@@ -1490,38 +1570,56 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
 
   const userWechat = (slug: string): Promise<WechatBinding> =>
     serial(async () => {
-      const { answer } = await callNode("/api/site/status", { slug, token: userToken(slug) }, userApi(slug));
+      const { answer, api } = await callNode("/api/site/status", { slug, token: userToken(slug) }, userApi(slug));
       if (answer.status === 401) throw new RemoteError("token", text(answer.body.message) || "你的地址的连接口令已经失效，请联系管理员。");
       if (answer.status !== 200) throw new RemoteError(text(answer.body.error) || "status_failed", text(answer.body.message));
-      if (answer.body.bound !== true) {
-        return { bound: false, nickname: "", ...(answer.body.wechat === false ? { available: false } : {}) };
-      }
-      const avatar = text(answer.body.avatar_url) || text(answer.body.avatar);
-      const url = avatar && URL.canParse(avatar, apiNow()) ? new URL(avatar, apiNow()) : null;
-      return {
-        bound: true,
-        nickname: text(answer.body.nickname),
-        ...(url && ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? { avatarUrl: url.href } : {}),
-        ...(typeof answer.body.bound_at === "number" ? { boundAt: answer.body.bound_at } : {}),
-      };
+      const found = accountsIn(answer.body);
+      const last = found.at(-1);
+      if (!last) return { bound: false, nickname: "", accounts: [], ...(answer.body.wechat === false ? { available: false } : {}) };
+      // Waited for here: this page asks once, not every 2 s.
+      await fetchAvatars(found, slug, userToken(slug), api);
+      const { id: _id, ...latest } = shownAccount(last);
+      return { bound: true, ...latest, accounts: found.map(shownAccount) };
     });
 
-  const userWechatUnbind = (slug: string): Promise<void> =>
-    serial(async () => {
-      const token = userToken(slug);
-      try {
-        const { answer, api } = await callNode("/api/site/unbind-wechat", { slug, token }, userApi(slug));
-        if (answer.status === 404 || answer.status === 405) throw new RemoteError("wechat_unbind_unavailable");
-        if (answer.status === 401) throw new RemoteError("token", text(answer.body.message));
-        if (answer.status !== 204 && (answer.status !== 200 || answer.body.error)) {
-          throw new RemoteError(text(answer.body.error) || "wechat_unbind_failed", text(answer.body.message));
+  /** Unlinks one WeChat account from an address and checks that it is gone. Answers with how the address stands then. */
+  const unbindWechat = async (slug: string, token: string, from: string, id?: string) => {
+    if (id !== undefined && !WECHAT_ID.test(id)) throw new RemoteError("bad_request");
+    try {
+      if (id === undefined) {
+        // Without an id the server unlinks every account. That is meant only for one that keeps a single account, and
+        // the server may have been updated since the page was drawn.
+        const now = await callNode("/api/site/status", { slug, token }, from);
+        if (accountsIn(now.answer.body).some((item) => item.id)) {
+          throw new RemoteError("wechat_unbind_failed", "绑定的微信刚变过。关掉这个框，看一下现在的列表再解绑。");
         }
-        const status = await call("/api/site/status", { slug, token }, api);
-        if (status.status !== 200 || status.body.bound !== false) throw new RemoteError("wechat_unbind_failed");
-      } catch (error) {
-        if (error instanceof RemoteError && error.code === "api_outdated") throw new RemoteError("wechat_unbind_unavailable");
-        throw error;
       }
+      const { answer, api } = await callNode("/api/site/unbind-wechat", { slug, token, ...(id ? { id } : {}) }, from);
+      if (answer.status === 404 || answer.status === 405) throw new RemoteError("wechat_unbind_unavailable");
+      if (answer.status === 401) throw new RemoteError("token", text(answer.body.message));
+      if (answer.status !== 204 && (answer.status !== 200 || answer.body.error)) {
+        throw new RemoteError(text(answer.body.error) || "wechat_unbind_failed", text(answer.body.message));
+      }
+      const status = await call("/api/site/status", { slug, token }, api);
+      const left = accountsIn(status.body);
+      if (status.status !== 200 || (id ? left.some((item) => item.id === id) : left.length > 0)) throw new RemoteError("wechat_unbind_failed");
+      return { body: status.body, api };
+    } catch (error) {
+      if (error instanceof RemoteError && error.code === "api_outdated") throw new RemoteError("wechat_unbind_unavailable");
+      throw error;
+    }
+  };
+
+  const userWechatUnbind = (slug: string, id?: string): Promise<void> =>
+    serial(async () => void (await unbindWechat(slug, userToken(slug), userApi(slug), id)));
+
+  const wechatUnbind = (id?: string): Promise<RemoteView> =>
+    serial(async () => {
+      const token = currentToken();
+      if (!bound() || !token) throw new RemoteError("not_bound", "先用域名标识和连接口令绑定这台电脑。");
+      const { body, api } = await unbindWechat(stored.subdomain, token, apiNow(), id);
+      absorbPc(body, api);
+      return view();
     });
 
   // The same code this PC's own address gets, asked for with the user's address and token instead.
@@ -1859,6 +1957,8 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     bindCode,
     userWechat,
     userWechatUnbind,
+    wechatUnbind,
+    wechatAvatar: (hash) => avatars.get(hash) ?? null,
     userBindCode,
     setUsers,
     refreshUsers,

@@ -1,3 +1,6 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { WechatAccounts, bindLabel, newlyBound } from "../client/src/WechatAccounts";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,7 +15,9 @@ import { createApp, listenLocal } from "../src/server/app";
  * goes to whoever shows that key. Binding takes the subdomain and token and never changes the token.
  */
 function fakeDnsMgr(supportsWechatUnlink = true, site: { suffix: string; frps: string; frpsPort: number; wechat?: boolean } = { suffix: "mm.example.com", frps: "hk.example.com", frpsPort: 7000 }) {
-  type App = { slug: string; key: string; status: string; message: string; token: string; wechat: boolean; nickname: string; avatarUrl?: string; boundAt?: number };
+  // OneMgr's 微信申请 1.4: `wechats` is every account bound. Before it, an address had one, told in the answer itself.
+  type Wechat = { id: string; nickname: string; bound_at: number; avatar_hash: string; avatar: string };
+  type App = { slug: string; key: string; status: string; message: string; token: string; wechat: boolean; nickname: string; avatarUrl?: string; boundAt?: number; wechats?: Wechat[] };
   const apps: App[] = [];
   const connected = new Set<string>();
   const calls: Array<{ route: string; body: Record<string, unknown>; host: string }> = [];
@@ -21,7 +26,7 @@ function fakeDnsMgr(supportsWechatUnlink = true, site: { suffix: string; frps: s
   const reply = (status: number, body: Record<string, unknown>): ApiResponse => ({ status, body });
   // Moved to another forwarding server at review (OneMgr 2.1.0): slug → that server's api.
   const moved = new Map<string, string>();
-  const pcView = (app: App) => ({
+  const pcView = (app: App, avatars: unknown = []) => ({
     slug: app.slug,
     status: app.status,
     url: `https://${app.slug}.${site.suffix}`,
@@ -32,6 +37,12 @@ function fakeDnsMgr(supportsWechatUnlink = true, site: { suffix: string; frps: s
     bound_at: app.boundAt ?? null,
     // OneMgr says whether the forwarding server has its WeChat plugin; the shared service says nothing.
     ...(site.wechat === undefined ? {} : { wechat: site.wechat }),
+    ...(app.wechats && {
+      bound: app.wechats.length > 0,
+      nickname: app.wechats.at(-1)?.nickname ?? "",
+      bound_at: app.wechats.at(-1)?.bound_at ?? null,
+      wechats: app.wechats.map(({ avatar, ...item }) => ({ ...item, ...((avatars as string[]).includes(item.id) ? { avatar } : {}) })),
+    }),
   });
   const post = async (url: string, raw: unknown): Promise<ApiResponse> => {
     const { host, pathname: route } = new URL(url);
@@ -64,10 +75,14 @@ function fakeDnsMgr(supportsWechatUnlink = true, site: { suffix: string; frps: s
     if (!app || app.status !== "ready" || !app.token || app.token !== body.token) {
       return reply(401, { error: "token", message: "连接口令已经失效（被管理员重置，或地址被收回）。拿到新口令后重新绑定" });
     }
-    if (route === "/api/site/status") return reply(200, pcView(app));
+    if (route === "/api/site/status") return reply(200, pcView(app, body.avatars));
     if (route === "/api/site/bind-code") return reply(200, { ticket: "Abcdefgh23456789", expires_in: 600, page: "pages/home/home", image: "iVBORw0KGgo=" });
     if (route === "/api/site/unbind-wechat") {
       if (!supportsWechatUnlink) return reply(401, { error: "login_required" });
+      if (app.wechats) {
+        app.wechats = app.wechats.filter((item) => body.id !== undefined && item.id !== body.id);
+        return reply(200, pcView(app));
+      }
       Object.assign(app, { wechat: false, nickname: "", avatarUrl: undefined, boundAt: undefined });
       return reply(200, { bound: false });
     }
@@ -636,7 +651,8 @@ describe("a 用户管理 user's address", () => {
     expect(await tunnel.userWechat!("alice")).toMatchObject({ bound: false });
     const avatarUrl = "https://avatar.example.com/alice.jpg";
     for (const app of dns.apps) if (app.slug === "alice") Object.assign(app, { wechat: true, nickname: "小艾", avatarUrl, boundAt: 1700000001 });
-    expect(await tunnel.userWechat!("alice")).toEqual({ bound: true, nickname: "小艾", avatarUrl, boundAt: 1700000001 });
+    const account = { nickname: "小艾", avatarUrl, boundAt: 1700000001 };
+    expect(await tunnel.userWechat!("alice")).toEqual({ bound: true, ...account, accounts: [account] });
     // Another user's address is not hers to bind.
     await expect(tunnel.userBindCode!("bob")).rejects.toMatchObject({ code: "no_address" });
     await tunnel.userWechatUnbind!("alice");
@@ -644,8 +660,81 @@ describe("a 用户管理 user's address", () => {
       { host: "dns.test", route: "/api/site/unbind-wechat", body: { slug: "alice", token: dns.tokenOf("alice") } },
       { host: "dns.test", route: "/api/site/status", body: { slug: "alice", token: dns.tokenOf("alice") } },
     ]);
-    expect(await tunnel.userWechat!("alice")).toEqual({ bound: false, nickname: "" });
+    expect(await tunnel.userWechat!("alice")).toEqual({ bound: false, nickname: "", accounts: [] });
     tunnel.dispose();
+  });
+
+  describe("several WeChat accounts on one address", () => {
+    const png = Buffer.from("89504e470d0a1a0a", "hex");
+    const wechat = (n: number, nickname: string, avatar = `data:image/png;base64,${png.toString("base64")}`) =>
+      ({ id: `u_${n}`, nickname, bound_at: 1700000000 + n, avatar_hash: `aaaaaaaaaaa${n}`, avatar });
+
+    it("lists this PC's, fetches each picture once, and unlinks only the one named", async () => {
+      const { dir, tunnel, dns } = setup();
+      await tunnel.apply("office");
+      dns.approve("office");
+      await tunnel.refresh();
+      expect(tunnel.view().binding.wechats).toEqual([]);
+      const [office] = dns.apps;
+      // The second one's picture is not one.
+      office.wechats = [wechat(1, "小明"), wechat(2, "小红", "data:text/html;base64,PGI+"), wechat(3, "小刚")];
+      const before = dns.calls.length;
+      expect((await tunnel.refresh()).binding).toMatchObject({ wechat: true, nickname: "小刚", boundAt: 1700000003 });
+      await tick();
+      const url = (n: number) => ({ avatarUrl: `/api/wechat-avatar/aaaaaaaaaaa${n}` });
+      expect(tunnel.view().binding.wechats).toEqual([
+        { id: "u_1", nickname: "小明", boundAt: 1700000001, ...url(1) },
+        { id: "u_2", nickname: "小红", boundAt: 1700000002 },
+        { id: "u_3", nickname: "小刚", boundAt: 1700000003, ...url(3) },
+      ]);
+      expect(tunnel.wechatAvatar!("aaaaaaaaaaa1")).toEqual({ type: "image/png", data: png });
+      expect(tunnel.wechatAvatar!("aaaaaaaaaaa2")).toBeNull();
+      await tunnel.refresh();
+      await tick();
+      expect(dns.calls.slice(before).map((call) => call.body.avatars)).toEqual([undefined, ["u_1", "u_2", "u_3"], undefined]);
+
+      expect((await tunnel.wechatUnbind!("u_3")).binding).toMatchObject({ wechat: true, nickname: "小红", wechats: [{ id: "u_1" }, { id: "u_2" }] });
+      expect(dns.calls.at(-2)).toMatchObject({ route: "/api/site/unbind-wechat", body: { slug: "office", id: "u_3" } });
+      // Without an id the server would unlink everybody: refused once there can be several.
+      await expect(tunnel.wechatUnbind!()).rejects.toMatchObject({ code: "wechat_unbind_failed" });
+      await expect(tunnel.wechatUnbind!("everyone")).rejects.toMatchObject({ code: "bad_request" });
+      expect(office.wechats).toHaveLength(2);
+      tunnel.dispose();
+
+      // Kept for the next start, without the pictures.
+      const saved = JSON.parse(readFileSync(path.join(dir, "remote.json"), "utf8"));
+      expect(saved.wechat.accounts[0]).toEqual({ id: "u_1", nickname: "小明", boundAt: 1700000001, avatarHash: "aaaaaaaaaaa1" });
+      const again = setup(dir, dns);
+      expect(again.tunnel.view().binding.wechats.map((item) => item.nickname)).toEqual(["小明", "小红"]);
+      again.tunnel.dispose();
+      // Saved before there could be several.
+      delete saved.wechat.accounts;
+      writeFileSync(path.join(dir, "remote.json"), JSON.stringify(saved));
+      const older = setup(dir, dns);
+      expect(older.tunnel.view().binding.wechats).toEqual([{ nickname: "小红", boundAt: 1700000002 }]);
+      older.tunnel.dispose();
+    });
+
+    it("lists a user's own with the pictures already there, and unlinks one", async () => {
+      const { tunnel, dns } = setup();
+      await tunnel.apply("alice", { forUser: true });
+      dns.approve("alice");
+      await tunnel.refresh();
+      dns.apps[0].wechats = [wechat(1, "小艾"), wechat(2, "小艾的另一个")];
+      expect(await tunnel.userWechat!("alice")).toEqual({
+        bound: true,
+        nickname: "小艾的另一个",
+        boundAt: 1700000002,
+        avatarUrl: "/api/wechat-avatar/aaaaaaaaaaa2",
+        accounts: [
+          { id: "u_1", nickname: "小艾", boundAt: 1700000001, avatarUrl: "/api/wechat-avatar/aaaaaaaaaaa1" },
+          { id: "u_2", nickname: "小艾的另一个", boundAt: 1700000002, avatarUrl: "/api/wechat-avatar/aaaaaaaaaaa2" },
+        ],
+      });
+      await tunnel.userWechatUnbind!("alice", "u_1");
+      expect((await tunnel.userWechat!("alice")).accounts.map((item) => item.id)).toEqual(["u_2"]);
+      tunnel.dispose();
+    });
   });
 
   it("keeps the binding when DNSMgr does not expose WeChat unlinking", async () => {
@@ -657,7 +746,7 @@ describe("a 用户管理 user's address", () => {
       const [alice] = dns.apps;
       Object.assign(alice, { wechat: true, nickname: "小艾" });
       await expect(tunnel.userWechatUnbind!("alice")).rejects.toMatchObject({ code: "wechat_unbind_unavailable" });
-      expect(await tunnel.userWechat!("alice")).toEqual({ bound: true, nickname: "小艾" });
+      expect(await tunnel.userWechat!("alice")).toEqual({ bound: true, nickname: "小艾", accounts: [{ nickname: "小艾" }] });
     } finally {
       tunnel.dispose();
     }
@@ -778,8 +867,8 @@ describe("a 用户管理 user's address on a forwarding server of its own", () =
     await tunnel.refresh();
     expect((await tunnel.userBindCode!("alice")).ticket).toBe("Abcdefgh23456789");
     expect(one.calls.at(-1)).toMatchObject({ host: "api.xjp.example.com:5443", route: "/api/site/bind-code" });
-    expect(await tunnel.userWechat!("alice")).toEqual({ bound: false, nickname: "" });
-    expect(await tunnel.userWechat!("bob")).toEqual({ bound: false, nickname: "", available: false });
+    expect(await tunnel.userWechat!("alice")).toEqual({ bound: false, nickname: "", accounts: [] });
+    expect(await tunnel.userWechat!("bob")).toEqual({ bound: false, nickname: "", accounts: [], available: false });
     expect(one.calls.at(-1)).toMatchObject({ host: "api.wm.example.com:5443", route: "/api/site/status" });
     tunnel.dispose();
   });
@@ -1062,5 +1151,34 @@ describe("the 绑定微信 dialog", () => {
       expect(names).not.toContain("onClose");
     }
     expect(dialog).toContain("latest.current.check()");
+  });
+
+  it("takes only an account bound since it opened as the one that scanned", () => {
+    const at = (id: string, boundAt: number) => ({ id, nickname: id, boundAt });
+    const [a, b, c] = [at("a", 1), at("b", 2), at("c", 3)];
+    expect(newlyBound([], [])).toBeNull();
+    expect(newlyBound([], [a])).toBe(a);
+    expect(newlyBound([a, b], [a, b, c])).toBe(c);
+    // The last one was unlinked elsewhere meanwhile: nobody scanned.
+    expect(newlyBound([a, b], [a])).toBeNull();
+    // The same account scanned again.
+    expect(newlyBound([a, b], [b, at("a", 4)])).toEqual(at("a", 4));
+  });
+});
+
+describe("the bound WeChat accounts", () => {
+  it("shows each with its own 解绑, and says when another would replace the one there is", () => {
+    const html = renderToStaticMarkup(createElement(WechatAccounts, {
+      accounts: [{ id: "u_1", nickname: "小明", avatarUrl: "/api/wechat-avatar/aa" }, { id: "u_2", nickname: "" }],
+      unbind: async () => undefined,
+    }));
+    expect(html).toContain('aria-label="解绑 小明"');
+    expect(html).toContain('src="/api/wechat-avatar/aa"');
+    expect(html).toContain("没有昵称的微信");
+    expect(html.match(/>解绑<\/button>/g)).toHaveLength(2);
+    expect(bindLabel([])).toBe("绑定微信");
+    expect(bindLabel([{ id: "u_1", nickname: "小明" }])).toBe("再绑一个微信");
+    // A server from before several accounts names none.
+    expect(bindLabel([{ nickname: "小明" }])).toBe("换一个微信");
   });
 });

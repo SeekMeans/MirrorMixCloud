@@ -1,2 +1,4 @@
 *.sh text eol=lf
 deploy/** text eol=lf
+# Other people's skills, installed exactly as they were published.
+skills-library/** -text

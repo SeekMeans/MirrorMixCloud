@@ -206,11 +206,26 @@ export interface LaunchRequest {
   cwd: string;
 }
 
+/** One WeChat account bound to an address. An address can have several. */
+export interface WechatAccount {
+  /**
+   * The forwarding server's own id for it, named to unlink just this one. Missing when that server still keeps a single
+   * account per address: binding another there replaces it.
+   */
+  id?: string;
+  nickname: string;
+  avatarUrl?: string;
+  boundAt?: number;
+}
+
+/** The WeChat accounts bound to an address. Beside `accounts`, the fields describe the one bound last. */
 export interface WechatBinding {
   bound: boolean;
   nickname: string;
   avatarUrl?: string;
   boundAt?: number;
+  /** All of them, the first bound first. */
+  accounts: WechatAccount[];
   /** False when the server the address is on cannot bind WeChat: the page offers nothing then. */
   available?: boolean;
 }

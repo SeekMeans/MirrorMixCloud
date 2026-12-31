@@ -1,0 +1,301 @@
+{
+  "groups": [
+    {
+      "id": "flow",
+      "zh": "开发流程",
+      "en": "Development workflow",
+      "zhLead": "Superpowers 的一整套：先想清楚，再写计划、写代码、检查。它们会互相调用，建议一起装。",
+      "enLead": "The Superpowers set: think it through, plan, build, check. They call one another, so install them together."
+    },
+    {
+      "id": "design",
+      "zh": "界面设计与前端",
+      "en": "Interface design and front end",
+      "zhLead": "做网页和界面时用，减少千篇一律的样子，避开常见的性能问题。",
+      "enLead": "For web pages and interfaces: less generic looks, fewer performance mistakes."
+    },
+    {
+      "id": "talk",
+      "zh": "想法与交接",
+      "en": "Ideas and handoff",
+      "zhLead": "动手前把需求问清楚，换会话时把进度交代清楚。",
+      "enLead": "Pin the request down before starting, and pass on progress between sessions."
+    },
+    {
+      "id": "writing",
+      "zh": "写作",
+      "en": "Writing",
+      "zhLead": "改文章、写内部沟通材料。",
+      "enLead": "Editing prose and writing internal updates."
+    },
+    {
+      "id": "build",
+      "zh": "测试与扩展",
+      "en": "Testing and extending",
+      "zhLead": "测试网页，编写新的 skill 和 MCP 服务。",
+      "enLead": "Test web apps, write new skills and MCP servers."
+    }
+  ],
+  "skills": [
+    {
+      "id": "brainstorming",
+      "group": "flow",
+      "zh": "动手前先一起梳理需求和方案",
+      "en": "Work out the request and the design before building",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/brainstorming",
+      "license": "MIT"
+    },
+    {
+      "id": "writing-plans",
+      "group": "flow",
+      "zh": "把需求拆成一步步可执行的计划",
+      "en": "Turn a spec into a step-by-step plan",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/writing-plans",
+      "license": "MIT"
+    },
+    {
+      "id": "executing-plans",
+      "group": "flow",
+      "zh": "按写好的计划逐步执行，分段检查",
+      "en": "Carry out a written plan with checkpoints",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/executing-plans",
+      "license": "MIT"
+    },
+    {
+      "id": "subagent-driven-development",
+      "group": "flow",
+      "zh": "每个任务交给一个新的子代理做，再评审",
+      "en": "Give each task to a fresh subagent, then review it",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/subagent-driven-development",
+      "license": "MIT"
+    },
+    {
+      "id": "dispatching-parallel-agents",
+      "group": "flow",
+      "zh": "几件互不相关的事分给多个代理同时做",
+      "en": "Hand independent tasks to several agents at once",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/dispatching-parallel-agents",
+      "license": "MIT"
+    },
+    {
+      "id": "test-driven-development",
+      "group": "flow",
+      "zh": "先写失败的测试，再写代码",
+      "en": "Write the failing test first, then the code",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/test-driven-development",
+      "license": "MIT"
+    },
+    {
+      "id": "systematic-debugging",
+      "group": "flow",
+      "zh": "遇到 bug 先找根本原因，再动手改",
+      "en": "Find a bug's root cause before fixing it",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/systematic-debugging",
+      "license": "MIT"
+    },
+    {
+      "id": "verification-before-completion",
+      "group": "flow",
+      "zh": "说“完成”之前先运行检查，拿出证据",
+      "en": "Run the checks and show evidence before saying done",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/verification-before-completion",
+      "license": "MIT"
+    },
+    {
+      "id": "requesting-code-review",
+      "group": "flow",
+      "zh": "完成一段工作后请另一个代理评审",
+      "en": "Ask another agent to review finished work",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/requesting-code-review",
+      "license": "MIT"
+    },
+    {
+      "id": "receiving-code-review",
+      "group": "flow",
+      "zh": "收到评审意见先核实，再决定改不改",
+      "en": "Verify review comments before acting on them",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/receiving-code-review",
+      "license": "MIT"
+    },
+    {
+      "id": "using-git-worktrees",
+      "group": "flow",
+      "zh": "用 git worktree 隔离正在做的功能",
+      "en": "Keep a feature apart in its own git worktree",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/using-git-worktrees",
+      "license": "MIT"
+    },
+    {
+      "id": "finishing-a-development-branch",
+      "group": "flow",
+      "zh": "做完后选择合并、提 PR 还是保留",
+      "en": "Decide how finished work goes in: merge, PR or keep",
+      "repo": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "path": "skills/finishing-a-development-branch",
+      "license": "MIT"
+    },
+    {
+      "id": "frontend-design",
+      "group": "design",
+      "zh": "做有设计感、不像模板的网页和界面",
+      "en": "Distinctive pages and interfaces that do not look like a template",
+      "repo": "anthropics/skills",
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "path": "skills/frontend-design",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "web-design-guidelines",
+      "group": "design",
+      "zh": "按网页界面规范检查可用性和无障碍",
+      "en": "Check a UI against web interface guidelines",
+      "repo": "vercel-labs/agent-skills",
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "path": "skills/web-design-guidelines",
+      "license": "MIT"
+    },
+    {
+      "id": "react-best-practices",
+      "group": "design",
+      "zh": "React 和 Next.js 的性能写法，几十条规则",
+      "en": "Performance rules for React and Next.js",
+      "repo": "vercel-labs/agent-skills",
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "path": "skills/react-best-practices",
+      "license": "MIT"
+    },
+    {
+      "id": "composition-patterns",
+      "group": "design",
+      "zh": "React 组件怎么拆分和组合",
+      "en": "How to split and compose React components",
+      "repo": "vercel-labs/agent-skills",
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "path": "skills/composition-patterns",
+      "license": "MIT"
+    },
+    {
+      "id": "theme-factory",
+      "group": "design",
+      "zh": "给网页、文档、幻灯片套用成套的配色和字体",
+      "en": "Apply a matching set of colours and fonts to pages, docs and slides",
+      "repo": "anthropics/skills",
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "path": "skills/theme-factory",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "web-artifacts-builder",
+      "group": "design",
+      "zh": "用 React、Tailwind 做成单个 HTML 文件的小应用",
+      "en": "Build small React and Tailwind apps as one HTML file",
+      "repo": "anthropics/skills",
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "path": "skills/web-artifacts-builder",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "grilling",
+      "group": "talk",
+      "zh": "就你的方案不断追问，直到没有含糊的地方",
+      "en": "Question your plan until nothing is vague",
+      "repo": "mattpocock/skills",
+      "commit": "558baad362af1352fb24c7998d758ba15ed8d581",
+      "path": "skills/productivity/grilling",
+      "license": "MIT"
+    },
+    {
+      "id": "prototype",
+      "group": "talk",
+      "zh": "先做个用完就扔的原型，验证想法",
+      "en": "Build a throwaway prototype to test an idea",
+      "repo": "mattpocock/skills",
+      "commit": "558baad362af1352fb24c7998d758ba15ed8d581",
+      "path": "skills/engineering/prototype",
+      "license": "MIT"
+    },
+    {
+      "id": "handoff",
+      "group": "talk",
+      "zh": "把当前对话整理成交接文档，换个会话接着做",
+      "en": "Write the conversation up so another session can carry on",
+      "repo": "mattpocock/skills",
+      "commit": "558baad362af1352fb24c7998d758ba15ed8d581",
+      "path": "skills/productivity/handoff",
+      "license": "MIT"
+    },
+    {
+      "id": "humanizer-zh",
+      "group": "writing",
+      "zh": "去掉中文文章里的 AI 腔",
+      "en": "Remove the AI tone from Chinese prose",
+      "repo": "op7418/Humanizer-zh",
+      "commit": "f4518a8eab97b8bfebc66a89d34320a89bef6930",
+      "path": "",
+      "license": "MIT"
+    },
+    {
+      "id": "internal-comms",
+      "group": "writing",
+      "zh": "写周报、项目进展、事故报告、常见问题",
+      "en": "Status reports, project updates, incident reports, FAQs",
+      "repo": "anthropics/skills",
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "path": "skills/internal-comms",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "webapp-testing",
+      "group": "build",
+      "zh": "用 Playwright 打开本地网页，点击、截图、看日志",
+      "en": "Drive a local web app with Playwright: click, screenshot, read logs",
+      "repo": "anthropics/skills",
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "path": "skills/webapp-testing",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "skill-creator",
+      "group": "build",
+      "zh": "编写、改进和测试你自己的 skill",
+      "en": "Write, improve and test skills of your own",
+      "repo": "anthropics/skills",
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "path": "skills/skill-creator",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "mcp-builder",
+      "group": "build",
+      "zh": "编写 MCP 服务，让 AI 连接外部系统",
+      "en": "Write MCP servers that connect AI to other systems",
+      "repo": "anthropics/skills",
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "path": "skills/mcp-builder",
+      "license": "Apache-2.0"
+    }
+  ]
+}

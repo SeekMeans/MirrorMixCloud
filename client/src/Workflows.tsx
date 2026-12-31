@@ -11,6 +11,7 @@ import {
   type WorkflowFile,
   type WorkflowInput,
   type WorkflowRun,
+  type WorkflowSkill,
   type WorkflowStep,
 } from "./api";
 import { BackIcon, ChevronIcon, CloseIcon, ConsoleIcon, DownIcon, FlowIcon, FolderIcon, ModelIcon, PlayIcon, PlusIcon, Spinner, StopIcon, TrashIcon, UpIcon } from "./icons";
@@ -29,10 +30,18 @@ import {
   moveStep,
   OPS,
   opWord,
+  outputsBefore,
+  outputsOf,
+  pathProblem,
   removeStep,
+  renameOutput,
+  renameStep,
   summarize,
+  takesReply,
+  toggleReply,
   updateStep,
   type Slot,
+  type StepOutput,
 } from "./workflowSteps";
 
 type Draft = Omit<Workflow, "id" | "createdAt" | "updatedAt" | "folder"> & { id?: string };
@@ -89,17 +98,6 @@ const SEP = String.fromCharCode(92);
 const START = "__start";
 
 const INPUT_TYPE_WORD: Record<WorkflowInput["type"], string> = { text: "文本", int: "整数", bool: "是/否", enum: "选项" };
-
-/** Files earlier steps leave in the folder, to tick as what a step reads. */
-function filesBefore(steps: WorkflowStep[], id: string): { path: string; from: string; note: string }[] {
-  const out: { path: string; from: string; note: string }[] = [];
-  for (const step of before(steps, id).earlier) {
-    if (step.kind === "ai") for (const file of step.writes ?? []) out.push({ path: file.path, from: step.name, note: file.note });
-    if (step.kind === "model" && step.saveAs) out.push({ path: step.saveAs, from: step.name, note: "" });
-  }
-  const seen = new Set<string>();
-  return out.filter((file) => (seen.has(file.path) ? false : (seen.add(file.path), true)));
-}
 
 function when(iso?: string): string {
   if (!iso) return "";
@@ -218,21 +216,28 @@ function Blocks({
  * What can be added, in two rows: an AI tool picked by name (the node is that tool), or a node of its own kind
  * (a model called through its API, a command, a condition, a loop).
  */
-/** On a card: the files a step reads and leaves, the handoff between tools at a glance. */
+/** On a card: an AI step's skills and the files a step reads and leaves, the handoff between tools at a glance. */
 function FileChips({ step }: { step: WorkflowStep }) {
-  const reads = (step.kind === "ai" || step.kind === "model" ? (step.reads ?? []) : []).filter((file) => file.trim());
-  const writes = (step.kind === "ai" ? (step.writes ?? []).map((file) => file.path) : step.kind === "model" && step.saveAs ? [step.saveAs] : []).filter((file) => file.trim());
-  if (!reads.length && !writes.length) return null;
+  const reads = (step.kind === "if" || step.kind === "loop" ? [] : (step.reads ?? [])).filter((file) => file.trim());
+  const writes = outputsOf(step).map((file) => file.path);
+  const skills = step.kind === "ai" ? (step.skills ?? []) : [];
+  if (!reads.length && !writes.length && !skills.length) return null;
   return (
     <span className="flow-card-files">
+      {skills.map((name) => (
+        <span key={`s${name}`} className="flow-file-chip is-read" title={`使用 skill ${name}`}>
+          <span aria-hidden="true">✦</span>
+          {name}
+        </span>
+      ))}
       {reads.map((file) => (
-        <span key={`r${file}`} className="flow-file-chip is-read" title={`读取 ${file}`}>
+        <span key={`r${file}`} className="flow-file-chip is-read" title={`输入 ${file}`}>
           <span aria-hidden="true">↘</span>
           {file}
         </span>
       ))}
       {writes.map((file) => (
-        <span key={`w${file}`} className="flow-file-chip is-write" title={`产出 ${file}`}>
+        <span key={`w${file}`} className="flow-file-chip is-write" title={`输出 ${file}`}>
           <span aria-hidden="true">↗</span>
           {file}
         </span>
@@ -293,11 +298,14 @@ function AddMenu({ onPick, compact }: { onPick: (kind: WorkflowStep["kind"], too
 
 // ---------------- Step settings ----------------
 
-function Refs({ names, inLoop, onPick }: { names: string[]; inLoop: boolean; onPick: (ref: string) => void }) {
+/** `files`: earlier steps' files whose text can be put in the place of a reference. */
+function Refs({ names, files = [], inLoop, onPick }: { names: string[]; files?: string[]; inLoop: boolean; onPick: (ref: string) => void }) {
   const { inputKeys } = useContext(FlowContext);
   const refs = [
     ...(inputKeys.length ? inputKeys.map((key) => `输入.${key}`) : ["输入"]),
     ...names.map((name) => `${name}.输出`),
+    // A path with a reference of its own cannot sit inside another one.
+    ...files.filter((file) => !/[{}]/.test(file)).map((file) => `文件.${file}`),
     ...(inLoop ? ["循环.当前项", "循环.次数"] : []),
   ];
   return (
@@ -326,7 +334,7 @@ function useInsert(value: string, set: (next: string) => void) {
   return { box, insert };
 }
 
-function ConditionFields({ rule, onChange, names, inLoop }: { rule: WorkflowCondition; onChange: (rule: WorkflowCondition) => void; names: string[]; inLoop: boolean }) {
+function ConditionFields({ rule, onChange, names, files, inLoop }: { rule: WorkflowCondition; onChange: (rule: WorkflowCondition) => void; names: string[]; files: string[]; inLoop: boolean }) {
   const { box, insert } = useInsert(rule.source, (source) => onChange({ ...rule, source }));
   const noValue = rule.op === "empty" || rule.op === "not_empty";
   return (
@@ -334,7 +342,7 @@ function ConditionFields({ rule, onChange, names, inLoop }: { rule: WorkflowCond
       <label className="flow-field">
         <span>检查的内容</span>
         <input ref={box} value={rule.source} placeholder="如 {{测试.退出码}}" onChange={(event) => onChange({ ...rule, source: event.target.value })} />
-        <Refs names={names} inLoop={inLoop} onPick={insert} />
+        <Refs names={names} files={files} inLoop={inLoop} onPick={insert} />
       </label>
       <div className="flow-field-row">
         <label className="flow-field">
@@ -355,22 +363,33 @@ function ConditionFields({ rule, onChange, names, inLoop }: { rule: WorkflowCond
 function StepSettings({
   step,
   steps,
+  flowId,
   tools,
   workspace,
   catalog,
   models,
   onChange,
+  onRenameOutput,
+  onRenameStep,
 }: {
   step: WorkflowStep;
   steps: WorkflowStep[];
+  /** None while the workflow has not been saved. */
+  flowId?: string;
   tools: ToolId[];
   workspace: string;
   catalog: Catalog | null;
   models: ModelView[] | null;
   onChange: (step: WorkflowStep) => void;
+  /** An output's path, or the step's name, was changed and left: what refers to it in later steps goes along. */
+  onRenameOutput: (from: string, to: string) => void;
+  onRenameStep: (from: string, to: string) => void;
 }) {
   const { earlier, inLoop } = before(steps, step.id);
-  const names = earlier.map((item) => item.name);
+  const outputs = outputsBefore(steps, step.id);
+  const names = outputs.map((item) => item.name);
+  const files = outputs.flatMap((item) => item.files.map((file) => file.path));
+  const nameWas = useRef(step.name);
   const clash = flatten(steps).some((item) => item.id !== step.id && item.name === step.name);
   const main = step.kind === "ai" || step.kind === "model" ? step.prompt : step.kind === "command" ? step.command : "";
   const { box, insert } = useInsert(main, (next) =>
@@ -391,7 +410,13 @@ function StepSettings({
     <div className="flow-settings">
       <label className="flow-field">
         <span>名称</span>
-        <input value={step.name} maxLength={40} onChange={(event) => onChange({ ...step, name: event.target.value })} />
+        <input
+          value={step.name}
+          maxLength={40}
+          onFocus={() => (nameWas.current = step.name)}
+          onChange={(event) => onChange({ ...step, name: event.target.value })}
+          onBlur={() => onRenameStep(nameWas.current, step.name)}
+        />
         {clash && <em className="flow-warn">和另一步重名了，引用时会分不清</em>}
         {!clash && step.kind !== "if" && step.kind !== "loop" && <em className="flow-hint">后面的步骤用 {`{{${step.name}.输出}}`} 拿到它的结果</em>}
       </label>
@@ -431,13 +456,21 @@ function StepSettings({
             <Refs names={names} inLoop={inLoop} onPick={insert} />
             <em className="flow-hint">想让后面按字段取值，就让它回复 JSON，再用 {"{{名称.字段}}"}。</em>
           </label>
-          <ReadsField
-            available={filesBefore(steps, step.id)}
+          <SkillsField tool={step.tool} flowId={flowId} value={step.skills ?? []} onChange={(skills) => onChange({ ...step, skills })} />
+          <InputsField
+            outputs={outputs}
             value={step.reads ?? []}
-            hint="开始前让它先读这些文件。前面步骤写出的文件会列在这里。"
+            hint="勾选的文件，它会在开始前先读；勾选回复，会在提示词末尾加上引用。"
             onChange={(reads) => onChange({ ...step, reads })}
+            prompt={step.prompt}
+            onPrompt={(prompt) => onChange({ ...step, prompt })}
           />
-          <WritesField value={step.writes ?? []} onChange={(writes) => onChange({ ...step, writes })} />
+          <WritesField
+            value={step.writes ?? []}
+            hint="它会被要求把结果写进这些文件，没写出来这一步就算失败。路径相对工作流文件夹。"
+            onChange={(writes) => onChange({ ...step, writes })}
+            onRename={onRenameOutput}
+          />
         </>
       )}
 
@@ -490,16 +523,18 @@ function StepSettings({
             <input type="checkbox" checked={step.json === true} onChange={(event) => onChange({ ...step, json: event.target.checked })} />
             要求回复 JSON（后面用 {`{{${step.name}.字段}}`} 取值）
           </label>
-          <ReadsField
-            available={filesBefore(steps, step.id)}
+          <InputsField
+            outputs={outputs}
             value={step.reads ?? []}
-            hint="模型自己打不开文件，勾选的文件内容会附在提示词后面发给它。"
+            hint="模型自己打不开文件，勾选的文件内容会附在提示词后面发给它；勾选回复，会在提示词末尾加上引用。"
             onChange={(reads) => onChange({ ...step, reads })}
+            prompt={step.prompt}
+            onPrompt={(prompt) => onChange({ ...step, prompt })}
           />
           <label className="flow-field">
-            <span>回复保存为（可不填）</span>
-            <input value={step.saveAs ?? ""} placeholder="docs/评审意见.md" spellCheck={false} onChange={(event) => onChange({ ...step, saveAs: event.target.value })} />
-            <em className="flow-hint">存进工作流文件夹，后面的 AI 工具就能读到。</em>
+            <span>输出文件（可不填）</span>
+            <PathInput value={step.saveAs ?? ""} placeholder="docs/评审意见.md" onChange={(saveAs) => onChange({ ...step, saveAs })} onRename={onRenameOutput} />
+            <em className="flow-hint">它的回复会存成这个文件，后面的步骤在“输入”里可以勾选。</em>
           </label>
         </>
       )}
@@ -519,10 +554,23 @@ function StepSettings({
             <input type="checkbox" checked={step.failOnError !== false} onChange={(event) => onChange({ ...step, failOnError: event.target.checked })} />
             退出码不是 0 时停止工作流
           </label>
+          <InputsField
+            outputs={outputs}
+            value={step.reads ?? []}
+            hint="命令用到的文件，缺一个就不会开始运行。点“插入路径”把它写进命令。"
+            onChange={(reads) => onChange({ ...step, reads })}
+            onInsert={insert}
+          />
+          <WritesField
+            value={step.writes ?? []}
+            hint="命令跑完要留下的文件，没写出来这一步就算失败。路径相对工作流文件夹，和上面的“目录”无关。"
+            onChange={(writes) => onChange({ ...step, writes })}
+            onRename={onRenameOutput}
+          />
         </>
       )}
 
-      {step.kind === "if" && <ConditionFields rule={step.condition} names={names} inLoop={inLoop} onChange={(condition) => onChange({ ...step, condition })} />}
+      {step.kind === "if" && <ConditionFields rule={step.condition} names={names} files={files} inLoop={inLoop} onChange={(condition) => onChange({ ...step, condition })} />}
 
       {step.kind === "loop" && (
         <>
@@ -538,13 +586,14 @@ function StepSettings({
               <em className="flow-hint">每轮跑完检查一次，条件成立就结束。</em>
               <ConditionFields
                 rule={step.condition ?? { source: "", op: "equals", value: "0" }}
-                names={[...names, ...flatten(step.body).map((item) => item.name)]}
+                names={[...names, ...flatten(step.body).filter((item) => item.kind !== "if" && item.kind !== "loop").map((item) => item.name)]}
+                files={[...new Set([...files, ...flatten(step.body).flatMap((item) => outputsOf(item).map((file) => file.path))])]}
                 inLoop
                 onChange={(condition) => onChange({ ...step, condition })}
               />
             </>
           ) : (
-            <LoopList step={step} names={names} inLoop={inLoop} onChange={onChange} />
+            <LoopList step={step} names={names} files={files} inLoop={inLoop} onChange={onChange} />
           )}
           <label className="flow-field is-short">
             <span>{step.mode === "each" ? "最多处理几项" : "最多几轮"}</span>
@@ -564,48 +613,151 @@ function StepSettings({
 }
 
 /**
- * 读取文件: ticks for what earlier steps write, plus paths typed by hand (a file the person put in the folder).
- * Ticked files the earlier steps no longer write stay listed, so nothing is dropped without being seen.
+ * Skill: which of the tool's skills the step must use. One the tool does not have (the tool was changed, the skill
+ * removed) stays listed with a warning, as the run would stop at it.
  */
-function ReadsField({
-  available,
+function SkillsField({ tool, flowId, value, onChange }: { tool: ToolId; flowId?: string; value: string[]; onChange: (skills: string[]) => void }) {
+  const [skills, setSkills] = useState<WorkflowSkill[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let gone = false;
+    setSkills(null);
+    setFailed(false);
+    api
+      .workflowSkills(tool, flowId)
+      .then((result) => !gone && setSkills(result.skills))
+      .catch(() => !gone && setFailed(true));
+    return () => {
+      gone = true;
+    };
+  }, [tool, flowId]);
+  const find = (name: string) => skills?.find((skill) => skill.name.toLowerCase() === name.toLowerCase());
+  return (
+    <div className="flow-field" role="group" aria-label="Skill">
+      <span>Skill</span>
+      {value.length > 0 && (
+        <section className="flow-files">
+          <ul>
+            {value.map((name) => (
+              <li key={name} className="flow-file-row flow-skill-row">
+                <span className="flow-skill-text">
+                  <strong>{name}</strong>
+                  {skills && !find(name) ? (
+                    <em className="flow-warn">{toolName[tool]} 里没有这个 skill，运行到这一步会停下</em>
+                  ) : (
+                    <span title={find(name)?.description}>{find(name)?.description}</span>
+                  )}
+                </span>
+                <button type="button" className="icon-button" aria-label={`去掉 ${name}`} title="去掉" onClick={() => onChange(value.filter((item) => item !== name))}>
+                  <CloseIcon />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <Select
+        ariaLabel="添加 skill"
+        value=""
+        icon={<PlusIcon />}
+        placeholder={skills || failed ? "添加 skill" : "正在读取…"}
+        disabled={!skills || value.length >= 10}
+        searchHint="搜索 skill"
+        empty={`${toolName[tool]} 还没有可选的 skill`}
+        onChange={(name) => onChange([...value, name])}
+        options={(skills ?? [])
+          .filter((skill) => !value.some((name) => name.toLowerCase() === skill.name.toLowerCase()))
+          .sort((a, b) => Number(b.project) - Number(a.project))
+          .map((skill) => ({ value: skill.name, label: skill.name, hint: skill.description, group: skill.project ? "工作流文件夹里的" : `${toolName[tool]} 的` }))}
+      />
+      {failed ? <em className="flow-warn">读取 skill 列表失败，关掉这一步再打开试试</em> : <em className="flow-hint">选中的 skill，它会先载入再动手。不选也可以，它会自己判断要不要用。</em>}
+    </div>
+  );
+}
+
+/**
+ * 输入: what each earlier step leaves, to tick as what this one takes: its files and, where there is a prompt to put
+ * it in, its reply. Plus paths typed by hand (a file the person put in the folder). A ticked file that no earlier step
+ * writes any more stays listed, so nothing is dropped without being seen.
+ */
+function InputsField({
+  outputs,
   value,
   hint,
   onChange,
+  prompt = "",
+  onPrompt,
+  onInsert,
 }: {
-  available: { path: string; from: string; note: string }[];
+  outputs: StepOutput[];
   value: string[];
   hint: string;
   onChange: (reads: string[]) => void;
+  prompt?: string;
+  onPrompt?: (prompt: string) => void;
+  /** A command names its files itself: puts a path where the cursor is. */
+  onInsert?: (piece: string) => void;
 }) {
   const [typed, setTyped] = useState("");
-  const listed = [...available, ...value.filter((file) => !available.some((item) => item.path === file)).map((file) => ({ path: file, from: "", note: "" }))];
+  const known = new Set(outputs.flatMap((output) => output.files.map((file) => file.path)));
+  const others = value.filter((file) => !known.has(file));
+  const shown = outputs.filter((output) => onPrompt || output.files.length > 0);
   const toggle = (file: string) => onChange(value.includes(file) ? value.filter((item) => item !== file) : [...value, file]);
   const add = () => {
     const file = typed.trim();
     if (file && !value.includes(file)) onChange([...value, file]);
     setTyped("");
   };
+  const row = (file: string, note: string) => (
+    <li key={file} className="flow-file-row">
+      <label>
+        <input type="checkbox" checked={value.includes(file)} onChange={() => toggle(file)} />
+        <span className="flow-file-path" title={file}>
+          {file}
+        </span>
+        {note && (
+          <span className="flow-file-from" title={note}>
+            {note}
+          </span>
+        )}
+      </label>
+      {onInsert && (
+        <button type="button" className="link-button" onClick={() => onInsert(/[\s&()']/.test(file) ? `"${file}"` : file)}>
+          插入路径
+        </button>
+      )}
+    </li>
+  );
   return (
-    <div className="flow-field">
-      <span>读取文件</span>
-      {listed.length > 0 && (
-        <ul className="flow-files">
-          {listed.map((file) => (
-            <li key={file.path}>
-              <label className="flow-file-row">
-                <input type="checkbox" checked={value.includes(file.path)} onChange={() => toggle(file.path)} />
-                <span className="flow-file-path">{file.path}</span>
-                <span className="flow-file-from">{file.from ? `来自 ${file.from}` : "手动添加"}</span>
-              </label>
-            </li>
-          ))}
-        </ul>
+    <div className="flow-field" role="group" aria-label="输入">
+      <span>输入</span>
+      {shown.map((output) => (
+        <section key={output.id} className="flow-files">
+          <h4>{output.name}</h4>
+          <ul>
+            {output.files.map((file) => row(file.path, file.note))}
+            {onPrompt && (
+              <li className="flow-file-row">
+                <label>
+                  <input type="checkbox" checked={takesReply(prompt, output.name)} onChange={() => onPrompt(toggleReply(prompt, output.name))} />
+                  <span>{output.kind === "command" ? "命令打印的内容" : "回复的文字"}</span>
+                </label>
+              </li>
+            )}
+          </ul>
+        </section>
+      ))}
+      {others.length > 0 && (
+        <section className="flow-files">
+          <h4>其他文件</h4>
+          <ul>{others.map((file) => row(file, ""))}</ul>
+        </section>
       )}
       <span className="flow-file-add">
         <input
           value={typed}
           placeholder="其他文件，如 docs/已有说明.md"
+          aria-label="其他文件的路径"
           spellCheck={false}
           onChange={(event) => setTyped(event.target.value)}
           onKeyDown={(event) => {
@@ -624,16 +776,52 @@ function ReadsField({
   );
 }
 
-/** 产出文件: what the tool must leave in the folder; the step fails when one is not written. */
-function WritesField({ value, onChange }: { value: WorkflowFile[]; onChange: (writes: WorkflowFile[]) => void }) {
+/**
+ * The path of an output. Later steps follow a changed path once the field is left, not at each letter: half-typed,
+ * it could match another file for a moment and take over its inputs.
+ */
+function PathInput({ value, placeholder, onChange, onRename }: { value: string; placeholder: string; onChange: (path: string) => void; onRename: (from: string, to: string) => void }) {
+  const was = useRef(value);
+  const problem = pathProblem(value);
+  return (
+    <>
+      <input
+        value={value}
+        placeholder={placeholder}
+        spellCheck={false}
+        aria-label="输出文件路径"
+        aria-invalid={problem ? true : undefined}
+        onFocus={() => (was.current = value)}
+        onChange={(event) => onChange(event.target.value)}
+        onBlur={() => onRename(was.current, value)}
+      />
+      {problem && <em className="flow-warn">{problem}</em>}
+    </>
+  );
+}
+
+/** 输出文件: what the step must leave in the folder; it fails when one is not written. */
+function WritesField({
+  value,
+  hint,
+  onChange,
+  onRename,
+}: {
+  value: WorkflowFile[];
+  hint: string;
+  onChange: (writes: WorkflowFile[]) => void;
+  onRename: (from: string, to: string) => void;
+}) {
   const set = (index: number, change: Partial<WorkflowFile>) => onChange(value.map((file, at) => (at === index ? { ...file, ...change } : file)));
   return (
-    <div className="flow-field">
-      <span>产出文件</span>
+    <div className="flow-field" role="group" aria-label="输出文件">
+      <span>输出文件</span>
       {value.map((file, index) => (
         <div key={index} className="flow-write-row">
-          <input value={file.path} placeholder="docs/技术方案.md" spellCheck={false} aria-label="文件路径" onChange={(event) => set(index, { path: event.target.value })} />
-          <input value={file.note} placeholder="里面写什么，如：接口、数据结构" aria-label="文件说明" onChange={(event) => set(index, { note: event.target.value })} />
+          <div>
+            <PathInput value={file.path} placeholder="docs/技术方案.md" onChange={(path) => set(index, { path })} onRename={onRename} />
+            <input value={file.note} placeholder="里面写什么，如：接口、数据结构" aria-label="文件说明" onChange={(event) => set(index, { note: event.target.value })} />
+          </div>
           <button type="button" className="icon-button" aria-label="删掉这个文件" onClick={() => onChange(value.filter((_, at) => at !== index))}>
             <CloseIcon />
           </button>
@@ -641,20 +829,20 @@ function WritesField({ value, onChange }: { value: WorkflowFile[]; onChange: (wr
       ))}
       <button type="button" className="flow-add is-compact" onClick={() => onChange([...value, { path: "", note: "" }])}>
         <PlusIcon />
-        添加产出文件
+        添加输出文件
       </button>
-      <em className="flow-hint">它会被要求把结果写进这些文件，路径相对工作流文件夹；没写出来这一步就算失败。后面的步骤在“读取文件”里勾上就能读到。</em>
+      <em className="flow-hint">{hint}后面的步骤在“输入”里可以勾选。</em>
     </div>
   );
 }
 
-function LoopList({ step, names, inLoop, onChange }: { step: Extract<WorkflowStep, { kind: "loop" }>; names: string[]; inLoop: boolean; onChange: (step: WorkflowStep) => void }) {
+function LoopList({ step, names, files, inLoop, onChange }: { step: Extract<WorkflowStep, { kind: "loop" }>; names: string[]; files: string[]; inLoop: boolean; onChange: (step: WorkflowStep) => void }) {
   const { box, insert } = useInsert(step.list ?? "", (list) => onChange({ ...step, list }));
   return (
     <label className="flow-field">
       <span>列表（每行一项）</span>
       <textarea ref={box} rows={3} value={step.list ?? ""} placeholder="{{上一步.输出}}" onChange={(event) => onChange({ ...step, list: event.target.value })} />
-      <Refs names={names} inLoop={inLoop} onPick={insert} />
+      <Refs names={names} files={files} inLoop={inLoop} onPick={insert} />
       <em className="flow-hint">循环里的步骤用 {"{{循环.当前项}}"} 拿到这一项。</em>
     </label>
   );
@@ -1467,11 +1655,14 @@ export function Workflows({
               key={current.id}
               step={current}
               steps={draft.steps}
+              flowId={draft.id}
               tools={usable}
               workspace={folder}
               catalog={catalog}
               models={models}
               onChange={(next) => changeSteps((steps) => updateStep(steps, current.id, () => next))}
+              onRenameOutput={(from, to) => from !== to && changeSteps((steps) => renameOutput(steps, from, to))}
+              onRenameStep={(from, to) => from !== to && changeSteps((steps) => renameStep(steps, from, to))}
             />
           </div>
         </aside>

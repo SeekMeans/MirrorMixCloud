@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import type { Catalog, ScheduleJob, ToolId, ToolPrefs } from "./api";
 import { CommandTasks } from "./CommandTasks";
 import { GitManager } from "./GitManager";
-import { BackIcon, ChevronIcon, ClockIcon, CloseIcon, ConsoleIcon, GitIcon, PuzzleIcon, ServerIcon, ServicesIcon, StoreIcon } from "./icons";
+import { BackIcon, ChevronIcon, ClockIcon, CloseIcon, ConsoleIcon, GitIcon, PuzzleIcon, ServerIcon, ServicesIcon, SkillIcon, StoreIcon } from "./icons";
 import { ServiceManager } from "./ServiceManager";
+import { SkillManager } from "./SkillManager";
 import { SshPlugin } from "./SshPlugin";
 import { jobStatus, oneLine, toolName } from "./text";
 
 import { tr } from "./i18n";
-export type PluginId = "commands" | "services" | "schedules" | "ssh" | "git";
+export type PluginId = "commands" | "services" | "schedules" | "ssh" | "git" | "skills";
 
 const LAST_PLUGIN = "mirrormix.plugin";
 
@@ -148,6 +149,17 @@ export const PLUGINS: PluginInfo[] = [
       />
     ),
     wide: true,
+  },
+  {
+    id: "skills",
+    get name() {
+      return tr("Skill 管理", "Skills");
+    },
+    get lead() {
+      return tr("给 Claude、Codex、Cursor 等装上开源 skill：写计划、查 bug、做界面、改文章。也能查看、删除已有的，或从 GitHub 安装。", "Give Claude, Codex, Cursor and others open-source skills: planning, debugging, interface design, editing. See and delete the ones you have, or install from GitHub.");
+    },
+    Icon: SkillIcon,
+    render: () => <SkillManager />,
   },
 ];
 

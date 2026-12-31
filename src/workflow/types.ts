@@ -2,7 +2,7 @@ import type { ToolId } from "../shared/types";
 
 /**
  * A rule a condition or a loop checks. `source` is text with `{{…}}` references (an earlier step's output or exit
- * code); `value` is what it is compared with.
+ * code, or a file it left: `{{文件.<path>}}`); `value` is what it is compared with.
  */
 export interface WorkflowCondition {
   source: string;
@@ -50,6 +50,8 @@ export interface AiStep extends StepBase {
   tool: ToolId;
   session: string;
   prompt: string;
+  /** Skills it must use, by the name the tool knows them by (`plugin:skill` for a plugin's). */
+  skills?: string[];
   /** Files of earlier steps the tool is told to read before it starts (paths relative to the folder). */
   reads?: string[];
   /** Files it must write; the step fails when one is missing or was not touched by it. */
@@ -81,6 +83,10 @@ export interface CommandStep extends StepBase {
   kind: "command";
   command: string;
   cwd?: string;
+  /** Files of earlier steps the command uses: it is not started while one is missing. */
+  reads?: string[];
+  /** Files it must leave behind, relative to the folder (not to `cwd`), checked like an AI step's. */
+  writes?: WorkflowFile[];
   /** Stops the workflow when the exit code is not 0. On by default. */
   failOnError?: boolean;
   timeoutMin?: number;

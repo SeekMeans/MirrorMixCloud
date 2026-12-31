@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { api, type RemoteApplication, type RemoteBindCode, type RemoteView } from "./api";
 import { CloseIcon, EyeIcon, EyeOffIcon, Spinner, TrashIcon, WeChatIcon } from "./icons";
 import { ConfirmDialog } from "./ConfirmDialog";
+import type { WechatAccount } from "../../src/shared/types";
+import { WechatAccounts, bindLabel, newlyBound, replacesNote, takesSeveral } from "./WechatAccounts";
 
 import { tr } from "./i18n";
 const STATE_TEXT = (): Record<RemoteView["status"]["state"], string> => ({
@@ -480,6 +482,13 @@ export function RemotePanel() {
     }
   };
 
+  const unbindWechat = async (account: WechatAccount) => {
+    const next = await api.unbindRemoteWechat(account.id);
+    // A read of the view already on its way still has the account in it.
+    revision.current += 1;
+    setView(next);
+  };
+
   if (!view) {
     return (
       <div className="remote-loading">
@@ -492,7 +501,7 @@ export function RemotePanel() {
   const domain = view.domain;
   // Where one applies and binds: the address itself may end up under a forwarding server's own suffix.
   const entry = view.customDomain || view.domain;
-  const bindingInfo = view.binding ?? { bound: false, slug: "", wechat: false, nickname: "" };
+  const bindingInfo = view.binding ?? { bound: false, slug: "", wechat: false, wechats: [], nickname: "" };
   const records = (view.applications ?? []).filter((record) => !record.forUser);
   // The server's own: under a 指定域名 it is the forwarding server's suffix and port, as its DNSMgr said.
   const url = bindingInfo.bound ? view.status.url : "";
@@ -731,15 +740,16 @@ export function RemotePanel() {
                 {bindingInfo.error && <p className="remote-message is-warning">{bindingInfo.error}</p>}
                 {/* 地址所在的服务器装了微信绑定才有：指定域名时是那台执行机（OneMgr 配好小程序密钥后装） */}
                 {bindingInfo.wechatAvailable && <div className="remote-wechat">
-                  <button type="button" className="remote-wechat-button" onClick={() => setWechatOpen(true)} title={tr("绑定微信", "Bind WeChat")}>
-                    <WeChatIcon size={18} />
-                    <span>{tr("绑定微信", "Bind WeChat")}</span>
-                  </button>
-                  <span className="remote-wechat-state">
-                    {bindingInfo.wechat
-                      ? tr(`已绑定微信${bindingInfo.nickname ? `：${bindingInfo.nickname}` : ""}`, `Bound to WeChat${bindingInfo.nickname ? `: ${bindingInfo.nickname}` : ""}`)
-                      : tr("还没绑定微信。绑定后，在 MirrorMixCloud 小程序首页点一下就进这台电脑。", "Not bound yet. Once bound, tap this computer on the MirrorMixCloud mini program's home page to open it.")}
-                  </span>
+                  {bindingInfo.wechats.length > 0 && <WechatAccounts accounts={bindingInfo.wechats} unbind={unbindWechat} />}
+                  <div className="wechat-more">
+                    <button type="button" className="remote-wechat-button" onClick={() => setWechatOpen(true)}>
+                      <WeChatIcon size={18} />
+                      <span>{bindLabel(bindingInfo.wechats)}</span>
+                    </button>
+                    {!bindingInfo.wechats.length ? (
+                      <p>{tr("还没绑定微信。绑定后，在 MirrorMixCloud 小程序首页点一下就进这台电脑。可以绑多个微信。", "Not bound yet. Once bound, tap this computer on the MirrorMixCloud mini program's home page to open it. You can bind several WeChat accounts.")}</p>
+                    ) : !takesSeveral(bindingInfo.wechats) && <p>{replacesNote()}</p>}
+                  </div>
                 </div>}
               </>
             )}
@@ -888,12 +898,12 @@ export function RemotePanel() {
 
       {wechatOpen && (
         <BindDialog
-          start={`${view.binding.wechat}:${view.binding.boundAt ?? ""}`}
+          start={view.binding.wechats}
           loadCode={api.remoteBindCode}
           check={async () => {
             const next = await api.refreshRemote();
             setView(next);
-            return { bound: next.binding.wechat, nickname: next.binding.nickname, boundAt: next.binding.boundAt };
+            return next.binding.wechats;
           }}
           onClose={() => setWechatOpen(false)}
         />
@@ -904,7 +914,7 @@ export function RemotePanel() {
 
 /**
  * 绑定微信: a mini program code that lasts 10 minutes. Scanning it with WeChat opens the mini program, which asks
- * for the avatar and nickname and binds this PC's address to that WeChat account. The dialog notices and closes.
+ * for the avatar and nickname and adds that WeChat account to this PC's address. The dialog notices and closes.
  */
 export function BindDialog({
   start,
@@ -913,11 +923,11 @@ export function BindDialog({
   hint,
   onClose,
 }: {
-  /** The binding when the dialog opened (`bound:boundAt`): a change means someone just scanned and confirmed. */
-  start: string;
+  /** The accounts bound when the dialog opened: a newer one means someone just scanned and confirmed. */
+  start: WechatAccount[];
   loadCode: () => Promise<RemoteBindCode>;
-  /** How the binding stands now. */
-  check: () => Promise<{ bound: boolean; nickname: string; boundAt?: number }>;
+  /** The accounts bound now. */
+  check: () => Promise<WechatAccount[]>;
   /** What binding does, in place of the line for this PC's own address. */
   hint?: string;
   onClose: () => void;
@@ -928,7 +938,7 @@ export function BindDialog({
   const [expiresAt, setExpiresAt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [done, setDone] = useState("");
-  // What the binding looked like when the dialog opened: a change means someone just scanned and confirmed.
+  // The accounts as they were when the dialog opened, not as the page underneath reads them since.
   const before = useRef(start);
   // The page underneath reads the connection state every 2 s and renders again, with a new `check` and `onClose` each
   // time. The timers below must not start over for that: the 3 s one then never ran out, so nobody asked whether the
@@ -968,9 +978,8 @@ export function BindDialog({
     let stopped = false;
     const ask = async () => {
       try {
-        const next = await latest.current.check();
-        const after = `${next.bound}:${next.boundAt ?? ""}`;
-        if (!stopped && next.bound && after !== before.current) return setDone(next.nickname || tr("微信", "WeChat"));
+        const added = newlyBound(before.current, await latest.current.check());
+        if (!stopped && added) return setDone(added.nickname || tr("微信", "WeChat"));
       } catch {
         /* keep showing the code; the next time tries again */
       }
@@ -1019,7 +1028,7 @@ export function BindDialog({
             <CloseIcon />
           </button>
         </header>
-        <p>{hint ?? tr("用微信扫，或在 MirrorMixCloud 小程序的「我的」里点「扫一扫」。绑定后这台电脑会出现在小程序首页，一个微信可以绑多台。管理员也会看到你的微信头像和昵称。", "Scan with WeChat, or with 扫一扫 under 我的 in the MirrorMixCloud mini program. This computer then appears on the mini program's home page; one WeChat can bind several. The administrator sees the avatar and nickname.")}</p>
+        <p>{hint ?? tr("用微信扫，或在 MirrorMixCloud 小程序的「我的」里点「扫一扫」。绑定后这台电脑会出现在小程序首页。一个微信可以绑多台，一台也可以绑多个微信。管理员也会看到你的微信头像和昵称。", "Scan with WeChat, or with 扫一扫 under 我的 in the MirrorMixCloud mini program. This computer then appears on the mini program's home page. One WeChat can bind several computers, and one computer several WeChat accounts. The administrator sees the avatar and nickname.")}</p>
         {(done || loading || code) && (
           <div className={`remote-bind-code${expired ? " is-expired" : ""}`}>
             {done ? (

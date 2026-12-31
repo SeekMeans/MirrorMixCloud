@@ -12,7 +12,7 @@ import { ALL_TOOLS, type SettingsStore } from "../settings/toolSettings";
 import type { ToolId, TranscriptMessage } from "../shared/types";
 import { createTerminalHub, TerminalError } from "./terminals";
 import { createServiceRunner, createServiceStore, detectServices, ServiceError, type ProcessOps } from "./projectServices";
-import { slashCommands } from "../catalog/slashCommands";
+import { slashCommands, toolSkills } from "../catalog/slashCommands";
 import { resolveClaudeDataDir } from "../catalog/claudeData";
 import { insideFolder, listFolder, sendFolderFile } from "./files";
 import { serveStaticFile } from "./staticFiles";
@@ -22,6 +22,8 @@ import type { SshStore } from "../ssh/store";
 import { CommandError, createCommandStore, type CommandStore } from "../settings/commandStore";
 import { TaskError, type CommandTasks } from "../tasks/commandTasks";
 import { ServiceManagerError, type ServiceManager } from "../services/serviceManager";
+import { SkillError } from "../skills/skillError";
+import type { SkillManager } from "../skills/skillManager";
 import { buildConflictPrompt, buildGitAssistPrompt, GitManagerError, type GitManager } from "../git/gitManager";
 import { workspaceTerminalKey, type TerminalProject } from "../shared/terminalScope";
 import { createPreviewPickStore, PreviewPickError, type PreviewPickStore } from "../settings/previewPicks";
@@ -173,6 +175,7 @@ export function memberRefused(method: string, pathname: string): 0 | 403 | 404 {
     /^\/api\/tasks(\/|$)/,
     /^\/api\/service-manager(\/|$)/,
     /^\/api\/git(\/|$)/,
+    /^\/api\/skills(\/|$)/,
     /^\/api\/models(\/|$)/,
     /^\/api\/workflows(\/|$)/,
     /^\/api\/remote(\/|$)/,
@@ -293,6 +296,8 @@ export function createApp(
   local?: LocalWorkspaces,
   /** Git 管理 plugin: multi-repo dashboard, commit/push/pull, diff, branches and conflict handoff. */
   gitManager?: GitManager,
+  /** Skill 管理 plugin: the AI tools' skills, a library of open-source ones, and more from GitHub. */
+  skills?: SkillManager,
 ): http.Server {
   const picks =
     previewPicks ??
@@ -709,6 +714,31 @@ export function createApp(
           throw error;
         }
       }
+      if (skills && (url.pathname === "/api/skills" || url.pathname.startsWith("/api/skills/"))) {
+        response.setHeader("Cache-Control", "no-store");
+        const route = `${request.method} ${url.pathname.slice("/api/skills".length)}`;
+        try {
+          if (route === "GET ") return sendJson(response, 200, skills.overview());
+          if (route === "GET /content") {
+            const library = url.searchParams.get("library");
+            return sendJson(response, 200, skills.content(library ? { library } : { tool: url.searchParams.get("tool") ?? "", name: url.searchParams.get("name") ?? "" }));
+          }
+          if (route === "POST /find") {
+            const { repo } = await readJson<{ repo?: unknown }>(request, 4_000);
+            return sendJson(response, 200, await skills.find(typeof repo === "string" ? repo : ""));
+          }
+          if (route === "POST /install") return sendJson(response, 200, await skills.install(await readJson<unknown>(request, 32_768)));
+          if (route === "POST /remove") {
+            const { tool, folder } = await readJson<{ tool?: unknown; folder?: unknown }>(request, 4_000);
+            await skills.remove(tool, folder);
+            return sendJson(response, 200, { ok: true });
+          }
+          return sendJson(response, 404, { error: "not_found" });
+        } catch (error) {
+          if (error instanceof SkillError) return sendJson(response, error.status, { error: error.code });
+          throw error;
+        }
+      }
       if (gitManager && (url.pathname === "/api/git" || url.pathname.startsWith("/api/git/"))) {
         response.setHeader("Cache-Control", "no-store");
         const localeOf = (value: unknown): "zh-CN" | "en" => (value === "en" ? "en" : "zh-CN");
@@ -1007,6 +1037,15 @@ export function createApp(
       if (models && (url.pathname === "/api/models" || url.pathname.startsWith("/api/models/"))) {
         response.setHeader("Cache-Control", "no-store");
         try {
+          if (url.pathname === "/api/models/available" && request.method === "POST") {
+            // The add and edit forms' list of models to choose from, before anything is saved.
+            try {
+              return sendJson(response, 200, { ok: true, models: await models.available(await readJson<unknown>(request, 16_384)) });
+            } catch (error) {
+              if (error instanceof ModelError) throw error;
+              return sendJson(response, 200, { ok: false, message: (error as Error).message });
+            }
+          }
           const match = url.pathname.match(/^\/api\/models(?:\/([\w-]{1,64})(\/test|\/script)?)?$/);
           if (!match) return sendJson(response, 404, { error: "not_found" });
           const [, id, test] = match;
@@ -1060,6 +1099,14 @@ export function createApp(
             if (request.method === "PUT") return sendJson(response, 200, workflows.setSettings(await readJson<unknown>(request, 8_000)));
             return sendJson(response, 405, { error: "bad_request" });
           }
+          // What an AI step can be given: the tool's skills, and with `flow` those in that workflow's folder.
+          if (url.pathname === "/api/workflows/skills" && request.method === "GET") {
+            const tool = asTool(url.searchParams.get("tool"));
+            if (!tool) return sendJson(response, 400, { error: "bad_request" });
+            const flow = url.searchParams.get("flow");
+            const skills = toolSkills(tool, (flow && workflows.get(flow).folder) || "", os.homedir());
+            return sendJson(response, 200, { skills: skills.map(({ name, description, project }) => ({ name, description, project })) });
+          }
           const runMatch = url.pathname.match(/^\/api\/workflows\/runs\/([\w-]{1,64})(\/stop)?$/);
           if (runMatch) {
             const [, runId, stop] = runMatch;
@@ -1112,7 +1159,7 @@ export function createApp(
       }
       // The address with DNSMgr: apply for a subdomain, bind this PC with it (or let it go), check now, and the
       // mini program code that binds a WeChat account. DNSMgr's own words come back as `message`.
-      if (remote && request.method === "POST" && ["/api/remote/apply", "/api/remote/bind", "/api/remote/unbind", "/api/remote/refresh", "/api/remote/bind-code"].includes(url.pathname)) {
+      if (remote && request.method === "POST" && ["/api/remote/apply", "/api/remote/bind", "/api/remote/unbind", "/api/remote/refresh", "/api/remote/bind-code", "/api/remote/wechat/unbind"].includes(url.pathname)) {
         try {
           if (url.pathname === "/api/remote/apply" || url.pathname === "/api/remote/bind") {
             const body = await readJson<{ subdomain?: unknown; token?: unknown }>(request, 4_096);
@@ -1121,6 +1168,11 @@ export function createApp(
           }
           if (url.pathname === "/api/remote/refresh") return sendJson(response, 200, await remote.refresh());
           if (url.pathname === "/api/remote/unbind") return sendJson(response, 200, await remote.unbind());
+          if (url.pathname === "/api/remote/wechat/unbind") {
+            if (!remote.wechatUnbind) return sendJson(response, 404, { error: "not_found" });
+            const { id } = (await readJson<{ id?: unknown }>(request, 4_096)) ?? {};
+            return sendJson(response, 200, await remote.wechatUnbind(id === undefined ? undefined : String(id)));
+          }
           response.setHeader("Cache-Control", "no-store");
           return sendJson(response, 200, await remote.bindCode());
         } catch (error) {
@@ -1255,15 +1307,29 @@ export function createApp(
         scopeSession(member, tool, body.id);
         return sendJson(response, 200, windowOf(supervisor.open(tool, body.id)));
       }
-      // 绑定微信 in a 用户管理 user's own settings: the WeChat account on their own address, and a code to bind one.
+      // The picture of a WeChat account bound to an address here. Named by its hash, so it never changes under one name.
+      const picture = request.method === "GET" && url.pathname.match(/^\/api\/wechat-avatar\/([0-9a-f]{8,64})$/);
+      if (picture) {
+        const avatar = remote?.wechatAvatar?.(picture[1]);
+        if (!avatar) return sendJson(response, 404, { error: "not_found" });
+        response.writeHead(200, {
+          "Content-Type": avatar.type,
+          "Content-Length": avatar.data.length,
+          "Cache-Control": "private, max-age=86400",
+          "X-Content-Type-Options": "nosniff",
+        });
+        return response.end(avatar.data);
+      }
+      // 绑定微信 in a 用户管理 user's own settings: the WeChat accounts on their own address, and a code to bind one.
       if (url.pathname === "/api/me/wechat" || url.pathname === "/api/me/wechat/code") {
         if (!member || !remote?.userWechat || !remote.userBindCode) return sendJson(response, 404, { error: "not_found" });
         response.setHeader("Cache-Control", "no-store");
         try {
           if (request.method === "GET" && url.pathname === "/api/me/wechat") return sendJson(response, 200, await remote.userWechat(member.slug));
           if (request.method === "DELETE" && url.pathname === "/api/me/wechat" && remote.userWechatUnbind) {
-            await remote.userWechatUnbind(member.slug);
-            return sendJson(response, 200, { bound: false, nickname: "" });
+            // `id` names which of the accounts; the address is always the signed-in user's own.
+            await remote.userWechatUnbind(member.slug, url.searchParams.get("id") ?? undefined);
+            return sendJson(response, 200, await remote.userWechat(member.slug));
           }
           if (request.method === "POST" && url.pathname === "/api/me/wechat/code") return sendJson(response, 200, await remote.userBindCode(member.slug));
         } catch (error) {

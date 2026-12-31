@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type ModelView, type Workflow } from "./api";
 import { BackIcon, EditIcon, FlowIcon, PlusIcon, Spinner, TrashIcon } from "./icons";
 import { flatten } from "./workflowSteps";
@@ -21,7 +21,7 @@ const presetName = (id: string) => presetOf(id)?.name ?? "自定义";
 const ERRORS: Record<string, string> = {
   name_required: "请填写名称",
   bad_url: "接口地址要以 http:// 或 https:// 开头",
-  model_required: "请填写模型名",
+  model_required: "请选择或填写模型",
   name_taken: "已经有同名的模型了",
   not_found: "这个模型已经不在了",
 };
@@ -124,6 +124,21 @@ const formOf = (model: ModelView): Form => ({
   clearKey: false,
 });
 
+/** What the service in the form offers: asked for once its key is typed. */
+interface Offer {
+  busy?: boolean;
+  models?: string[];
+  message?: string;
+}
+
+/**
+ * The form's model once the service has said what it offers: a preset's suggestion the service does not have (names
+ * are retired over time) is emptied, for the person to choose. A name they had saved or typed stays.
+ */
+export function modelOffered(form: Pick<Form, "id" | "provider" | "model">, names: string[]): string {
+  return !form.id && names.length > 0 && form.model === presetOf(form.provider)?.model && !names.includes(form.model) ? "" : form.model;
+}
+
 /** The workflows with a model step that calls this model, by id or by name. */
 function usersOf(model: ModelView, flows: Workflow[] | null): Workflow[] {
   return (flows ?? []).filter((flow) =>
@@ -141,6 +156,43 @@ export function ModelManager() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [checks, setChecks] = useState<Record<string, Check>>(readChecks);
+
+  const [offer, setOffer] = useState<Offer>({});
+  /** The model's name is typed instead of chosen from the list. */
+  const [typing, setTyping] = useState(false);
+  /** The address and key last asked with, so leaving the field again does not ask again; "" after another form opens. */
+  const askedWith = useRef("");
+
+  const fetchOffer = async (from: Form, again = false) => {
+    const using = [from.id ?? "", from.baseUrl.trim(), from.apiKey.trim(), from.clearKey].join("\n");
+    if (!from.baseUrl.trim() || (!again && using === askedWith.current)) return;
+    askedWith.current = using;
+    setOffer({ busy: true });
+    let next: Offer;
+    try {
+      // A saved key about to be taken away is not asked with.
+      const result = await api.availableModels({ id: from.clearKey ? undefined : from.id, baseUrl: from.baseUrl, apiKey: from.apiKey });
+      next = result.ok ? (result.models.length ? { models: result.models } : { message: "这个服务没有列出模型，请手动填写模型名" }) : { message: result.message };
+    } catch (failure) {
+      next = { message: ERRORS[(failure as { code?: string }).code ?? ""] ?? "获取模型列表失败，再试一次" };
+    }
+    // Another address, key or form since: that one's answer counts.
+    if (askedWith.current !== using) return;
+    setOffer(next);
+    const names = next.models;
+    if (names) setForm((current) => (current ? { ...current, model: modelOffered(current, names) } : current));
+  };
+  /** Asks by itself when there is a key to ask with, or none is needed. */
+  const offerFor = (from: Form) => {
+    if (from.apiKey.trim() || (from.hasKey && !from.clearKey) || presetOf(from.provider)?.keyless) void fetchOffer(from);
+  };
+  const openForm = (next: Form) => {
+    askedWith.current = "";
+    setOffer({});
+    setTyping(false);
+    setForm(next);
+    offerFor(next);
+  };
 
   const load = useCallback(async () => {
     try {
@@ -181,7 +233,8 @@ export function ModelManager() {
     const preset = presetOf(id);
     if (!form || !preset) return;
     const named = !form.name || MODEL_PRESETS.some((item) => item.name === form.name);
-    setForm({ ...form, provider: id, baseUrl: preset.baseUrl || form.baseUrl, model: preset.model || form.model, name: named ? preset.name : form.name });
+    // A key typed for one service is not sent to another.
+    openForm({ ...form, provider: id, baseUrl: preset.baseUrl || form.baseUrl, model: preset.model || form.model, name: named ? preset.name : form.name, apiKey: "" });
   };
 
   const save = async () => {
@@ -252,19 +305,13 @@ export function ModelManager() {
               }))}
             />
           </label>
-          <div className="flow-field-row">
-            <label className="flow-field">
-              <span>名称</span>
-              <input value={form.name} maxLength={60} onChange={(event) => setForm({ ...form, name: event.target.value })} />
-            </label>
-            <label className="flow-field">
-              <span>模型名</span>
-              <input value={form.model} placeholder="deepseek-chat" onChange={(event) => setForm({ ...form, model: event.target.value })} />
-            </label>
-          </div>
+          <label className="flow-field">
+            <span>名称</span>
+            <input value={form.name} maxLength={60} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+          </label>
           <label className="flow-field">
             <span>接口地址</span>
-            <input value={form.baseUrl} placeholder="https://…/v1" onChange={(event) => setForm({ ...form, baseUrl: event.target.value })} />
+            <input value={form.baseUrl} placeholder="https://…/v1" onChange={(event) => setForm({ ...form, baseUrl: event.target.value })} onBlur={() => offerFor(form)} />
           </label>
           <label className="flow-field">
             <span>API Key</span>
@@ -274,6 +321,7 @@ export function ModelManager() {
               value={form.apiKey}
               placeholder={form.hasKey && !form.clearKey ? `已保存 ••••${form.keyTail}，留空不改` : keyless ? "本机模型不需要" : "sk-…"}
               onChange={(event) => setForm({ ...form, apiKey: event.target.value })}
+              onBlur={() => offerFor(form)}
             />
             {form.hasKey && (
               <label className="flow-check">
@@ -283,6 +331,43 @@ export function ModelManager() {
             )}
             <em className="flow-hint">{byServer("密钥用 Windows 加密保存在这台电脑上，不会再显示出来。", "密钥加密保存在这台电脑上（解密用的钥匙在 macOS 钥匙串里），不会再显示出来。")}</em>
           </label>
+          <div className="flow-field" role="group" aria-label="使用的模型">
+            <span className="flow-field-head">
+              使用的模型
+              <span className="flow-frames">
+                {offer.models && (
+                  <button type="button" onClick={() => setTyping(!typing)}>
+                    {typing ? "从列表选" : "手动填写"}
+                  </button>
+                )}
+                <button type="button" disabled={offer.busy} onClick={() => void fetchOffer(form, true)}>
+                  {offer.models ? "刷新列表" : "获取模型列表"}
+                </button>
+              </span>
+            </span>
+            {offer.models && !typing ? (
+              <Select
+                ariaLabel="使用的模型"
+                placeholder="选择模型"
+                searchHint="搜索模型"
+                value={form.model}
+                onChange={(model) => setForm({ ...form, model })}
+                options={[
+                  ...(form.model && !offer.models.includes(form.model) ? [{ value: form.model, label: form.model, hint: "不在服务的列表里" }] : []),
+                  ...offer.models.map((model) => ({ value: model, label: model })),
+                ]}
+              />
+            ) : (
+              <input value={form.model} aria-label="模型名" placeholder="模型名，如 deepseek-chat" spellCheck={false} onChange={(event) => setForm({ ...form, model: event.target.value })} />
+            )}
+            {offer.busy ? (
+              <em className="flow-hint" role="status">正在获取模型列表…</em>
+            ) : offer.message ? (
+              <em className="flow-warn" role="status">{offer.message}</em>
+            ) : (
+              <em className="flow-hint">{offer.models ? `共 ${offer.models.length} 个。工作流里选“${form.name || "它"}”时，用的就是这个模型。` : "填好 API Key 后会自动获取可用的模型。"}</em>
+            )}
+          </div>
           <label className="flow-field is-short">
             <span>温度（可不填）</span>
             <input type="number" min={0} max={2} step={0.1} value={form.temperature} placeholder="默认" onChange={(event) => setForm({ ...form, temperature: event.target.value })} />
@@ -319,7 +404,7 @@ export function ModelManager() {
             <span>{presetName(open.provider)}</span>
           </div>
           <span className="model-detail-tools">
-            <button type="button" className="quiet-button" onClick={() => setForm(formOf(open))}>
+            <button type="button" className="quiet-button" onClick={() => openForm(formOf(open))}>
               <EditIcon />
               编辑
             </button>
@@ -436,7 +521,7 @@ export function ModelManager() {
             );
           })}
           <li>
-            <button type="button" className="model-card is-new" onClick={() => setForm(blank())}>
+            <button type="button" className="model-card is-new" onClick={() => openForm(blank())}>
               <PlusIcon />
               <strong>添加模型</strong>
               <span>{models.length ? "DeepSeek、通义千问、Kimi，或任何 OpenAI 兼容的接口" : "添加后，工作流里的“模型”步骤就能直接调用它"}</span>

@@ -2837,11 +2837,18 @@ body.is-resizing-x iframe { pointer-events: none; }
   .remote-pair { grid-template-columns: minmax(0, 1fr); }
   .remote-slug input { height: 44px; font-size: 16px; }
 }
-.remote-wechat { display: flex; align-items: center; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.remote-wechat { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
 .remote-wechat-button { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px; border: 1px solid var(--signal); border-radius: 8px; background: var(--signal-soft); color: var(--signal); font-size: 13px; font-weight: 600; cursor: pointer; }
 .remote-wechat-button:hover { filter: brightness(0.97); }
 .remote-wechat-button:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
-.remote-wechat-state { min-width: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+/* The WeChat accounts bound to an address, one a line, then the button that binds one more. */
+.wechat-accounts { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; padding: 0; list-style: none; }
+.wechat-account { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.wechat-account > .link-button { flex: none; min-width: 44px; min-height: 36px; }
+.wechat-more { display: flex; align-items: center; gap: 12px; }
+.wechat-more > button { flex: none; }
+.wechat-more > p { min-width: 0; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.wechat-bound { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; max-width: 520px; }
 
 .remote-bind-backdrop { z-index: 80; }
 .remote-bind { width: min(380px, 100%); display: grid; gap: 12px; padding: 18px 20px 20px; border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
@@ -2860,7 +2867,7 @@ body.is-resizing-x iframe { pointer-events: none; }
 .remote-bind-foot { display: flex; justify-content: space-between; align-items: center; margin: 0; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 @media (max-width: 760px) {
   .remote-apply input, .remote-apply .quiet-button { height: 44px; font-size: 16px; }
-  .remote-wechat { align-items: flex-start; flex-direction: column; }
+  .wechat-more { align-items: flex-start; flex-direction: column; }
 }
 @media (max-width: 760px) {
   .remote-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -5193,8 +5200,8 @@ button.pref-row:active { background: var(--rail); }
 .pref-title { flex: 1; min-width: 0; }
 .pref-value { flex: none; color: var(--faint); font-size: 14px; font-variant-numeric: tabular-nums; }
 .pref-caret { flex: none; display: grid; color: var(--faint); }
-.wechat-setting { justify-content: space-between; }
-.wechat-setting > .link-button { flex: none; min-height: 44px; min-width: 44px; }
+.pref-row + .wechat-accounts, .wechat-accounts + .pref-row { box-shadow: inset 0 1px 0 var(--line-soft); }
+.wechat-account.pref-row > .link-button { min-height: 44px; }
 .wechat-profile { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .wechat-avatar {
   display: grid;
@@ -5472,20 +5479,28 @@ button.pref-row:active { background: var(--rail); }
 .flow-file-chip.is-read { background: var(--bubble); color: var(--muted); }
 .flow-file-chip.is-write { background: var(--signal-soft); color: var(--signal); }
 .flow-file-chip span { flex: none; font-size: 10px; }
-.flow-files { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line-soft); border-radius: 9px; overflow: hidden; }
+.flow-files { border: 1px solid var(--line-soft); border-radius: 9px; overflow: hidden; }
+.flow-files h4 { margin: 0; padding: 6px 10px; background: var(--bubble); color: var(--muted); font-size: 12px; font-weight: 600; }
+.flow-files ul { display: grid; margin: 0; padding: 0; list-style: none; }
 .flow-files li + li { border-top: 1px solid var(--line-soft); }
-.flow-file-row { display: flex; align-items: center; gap: 8px; padding: 7px 10px; font-size: 13px; cursor: pointer; }
+.flow-file-row { display: flex; align-items: center; gap: 8px; padding-right: 10px; color: var(--ink); font-size: 13px; }
+.flow-file-row label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 7px 0 7px 10px; cursor: pointer; }
 .flow-field .flow-file-row input { width: auto; flex: none; padding: 0; }
-.flow-file-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; color: var(--ink); }
-.flow-file-from { flex: none; color: var(--faint); font-size: 12px; }
+.flow-file-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; }
+.flow-file-from { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 12px; text-align: right; }
+.flow-file-row .link-button { flex: none; font-size: 12px; }
+.flow-skill-row { padding: 7px 6px 7px 10px; }
+.flow-skill-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.flow-skill-text strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.flow-skill-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 12px; }
+.flow-skill-row .icon-button { flex: none; }
 .flow-file-add { display: flex; align-items: center; gap: 6px; }
 .flow-file-add input { flex: 1; }
 .flow-file-add .quiet-button { flex: none; }
 /* One file to leave: its path, then what goes in it; the cross sits by the path. */
-.flow-write-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; padding: 8px; border: 1px solid var(--line-soft); border-radius: 9px; }
+.flow-write-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; padding: 8px; border: 1px solid var(--line-soft); border-radius: 9px; }
+.flow-write-row > div { display: grid; gap: 6px; }
 .flow-field .flow-write-row input:first-child { font-family: var(--mono); font-size: 12.5px; }
-.flow-write-row input:nth-child(2) { grid-column: 1; grid-row: 2; }
-.flow-write-row .icon-button { grid-column: 2; grid-row: 1; align-self: center; }
 .flow-field > .flow-add { justify-self: start; }
 /* 开始 · 输入: one card per input. */
 .flow-inputs-lead { margin: 0; }
@@ -8037,3 +8052,63 @@ button.pref-row:active { background: var(--rail); }
 .git-root.is-mobile .git-card-foot button {
   min-height: 38px;
 }
+
+/* ---------- skill manager plugin ---------- */
+.skills { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 980px; }
+.skill-note { margin: 0; max-width: 72ch; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.skill-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.skill-group > header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 16px; }
+.skill-group h3 { margin: 0; font-size: 14.5px; font-weight: 650; }
+.skill-group header p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.skill-list { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.skill-row + .skill-row { border-top: 1px solid var(--line-soft); }
+.skill-row-head { display: flex; align-items: center; gap: 12px; padding-right: 12px; }
+.skill-row-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 10px 0 10px 12px; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+.skill-row-main:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; border-radius: 8px; }
+.skill-row-caret { flex: none; display: grid; color: var(--faint); transition: transform 120ms ease-out; }
+.skill-row.is-open .skill-row-caret { transform: rotate(90deg); }
+.skill-row-text { min-width: 0; display: grid; gap: 2px; }
+.skill-row-text strong { font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.skill-row-text > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.skill-row-text small { color: var(--faint); font-size: 12px; }
+.skill-files a, .skill-row-text small a { color: var(--signal); }
+.skill-row-text small b { color: var(--amber); font-weight: 500; }
+.skill-chips { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.skill-chips-label { color: var(--faint); font-size: 12px; }
+.skill-chip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); font-size: 12px; cursor: pointer; }
+.skill-chip:hover:not(:disabled) { border-color: var(--signal); color: var(--signal); }
+.skill-chip:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
+.skill-chip:disabled { cursor: default; opacity: 0.6; }
+.skill-chip.is-same, .skill-chip.is-same:disabled { border-color: transparent; background: var(--signal-soft); color: var(--signal); opacity: 1; }
+.skill-chip.is-different { color: var(--amber); }
+.skill-chip svg { width: 13px; height: 13px; }
+.skill-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 2px 16px 16px 32px; }
+.skill-files { margin: 0; color: var(--faint); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.skill-text { max-height: 420px; overflow: auto; overscroll-behavior: contain; padding: 4px 16px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--page); font-size: 13px; }
+.skill-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.skill-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.skill-tools button { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--muted); font-size: 13px; cursor: pointer; }
+.skill-tools button.is-on { border-color: var(--signal); color: var(--ink); font-weight: 600; }
+.skill-tools em { color: var(--faint); font-size: 12px; font-style: normal; font-weight: 400; font-variant-numeric: tabular-nums; }
+.skill-search { flex: 0 1 260px; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--faint); }
+.skill-search:focus-within { border-color: var(--signal); }
+.skill-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--ink); font-size: 13px; }
+.skill-repo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.skill-find { display: flex; gap: 8px; max-width: 620px; }
+.skill-find input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 13.5px; }
+.skill-find input:focus-visible { border-color: var(--signal); outline: 0; }
+.skill-find .quiet-button { height: 36px; }
+.skill-pick { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; cursor: pointer; }
+.skill-pick input { flex: none; margin-top: 3px; }
+.skill-repo-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 0; background: var(--surface); }
+.skill-repo-foot .quiet-button { margin-left: auto; }
+.skill-into { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.skill-done { margin: 0; color: var(--signal); font-size: 13px; }
+.is-mobile .skill-row-head { flex-wrap: wrap; gap: 0 8px; }
+.is-mobile .skill-row-main { flex: 1 1 70%; }
+.is-mobile .skill-row-head > .skill-chips { flex: 1 1 100%; padding: 0 0 12px 32px; }
+.is-mobile .skill-chip { height: 34px; padding: 0 10px; }
+.is-mobile .skill-detail { padding: 2px 12px 14px; }
+.is-mobile .skill-search { flex: 1 1 100%; height: 40px; }
+.is-mobile .skill-search input, .is-mobile .skill-find input { font-size: 16px; }
+@media (prefers-reduced-motion: reduce) { .skill-row-caret { transition: none; } }

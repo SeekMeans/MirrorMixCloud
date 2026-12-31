@@ -40,6 +40,11 @@ export interface ModelStore {
   list(): ModelView[];
   save(value: unknown, id?: string): ModelView;
   remove(id: string): void;
+  /**
+   * The model names a service offers (`GET <baseUrl>/models`), asked with what the form holds before it is saved:
+   * `{ baseUrl, apiKey, id? }`. Without a typed key, the saved one of `id` is used.
+   */
+  available(value: unknown): Promise<string[]>;
   /** Sends the messages and returns the reply's text. */
   chat(id: string, messages: ChatMessage[], options?: { signal?: AbortSignal; timeoutMs?: number; json?: boolean }): Promise<string>;
 }
@@ -108,6 +113,30 @@ export function createModelStore(file: string, box: SecretBox, fetchImpl: Fetch 
     write(models.filter((model) => model.id !== id));
   };
 
+  const available: ModelStore["available"] = async (value) => {
+    const raw = (value ?? {}) as Record<string, unknown>;
+    const baseUrl = text(raw.baseUrl, 500).replace(/\/+$/, "");
+    if (!/^https?:\/\/[^\s]+$/i.test(baseUrl) || !URL.canParse(baseUrl)) throw new ModelError(400, "bad_url");
+    const saved = read().find((item) => item.id === raw.id);
+    // The saved key only goes to the service it was saved for: the address in the form may be another one by now.
+    const same = saved && URL.canParse(saved.baseUrl) && new URL(saved.baseUrl).origin === new URL(baseUrl).origin;
+    const key = text(raw.apiKey, 1_000) || (same ? keyOf(saved) : "");
+    let response: Response;
+    try {
+      response = await fetchImpl(`${baseUrl}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(15_000) });
+    } catch (error) {
+      const late = (error as Error).name === "TimeoutError";
+      throw new Error(late ? `${new URL(baseUrl).host} 没有在 15 秒内回复` : `连不上 ${new URL(baseUrl).host}`);
+    }
+    if (response.status === 401 || response.status === 403) throw new Error("API Key 不对，或没有权限");
+    if (response.status === 404 || response.status === 405) throw new Error("这个服务不提供模型列表，请手动填写模型名");
+    if (!response.ok) throw new Error(`服务返回 ${response.status}`);
+    const body = (await response.json().catch(() => null)) as { data?: unknown } | null;
+    if (!Array.isArray(body?.data)) throw new Error("这个服务不提供模型列表，请手动填写模型名");
+    const names = body.data.map((item) => text((item as { id?: unknown } | null)?.id, 200)).filter(Boolean);
+    return [...new Set(names)].sort((a, b) => a.localeCompare(b)).slice(0, 1_000);
+  };
+
   const chat: ModelStore["chat"] = async (id, messages, options = {}) => {
     const model = read().find((item) => item.id === id || item.name === id);
     if (!model) throw new ModelError(404, "model_not_found");
@@ -146,5 +175,5 @@ export function createModelStore(file: string, box: SecretBox, fetchImpl: Fetch 
     return content.trim();
   };
 
-  return { list, save, remove, chat };
+  return { list, save, remove, available, chat };
 }

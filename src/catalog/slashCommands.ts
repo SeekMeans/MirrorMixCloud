@@ -54,14 +54,19 @@ const BUILTIN: Record<ToolId, Array<[string, string]>> = {
 
 /** The description in a command file's front matter, else its first line of text. */
 function describe(file: string): string {
-  let text = "";
   try {
-    text = readFileSync(file, "utf8").replace(/^﻿/, "");
+    return describeText(readFileSync(file, "utf8"));
   } catch {
     return "";
   }
+}
+
+export function describeText(source: string): string {
+  const text = source.replace(/^\uFEFF/, "");
   const front = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  const described = front?.[1].match(/^description:\s*["']?(.+?)["']?\s*$/m)?.[1];
+  // YAML's block form: `description: >-`, the text on the indented lines below.
+  const block = front?.[1].match(/^description:[ \t]*[>|][+-]?[ \t]*\r?\n((?:[ \t]+.*(?:\r?\n|$)|\r?\n)+)/m)?.[1];
+  const described = block ? block.replace(/\s+/g, " ").trim() : front?.[1].match(/^description:\s*["']?(.+?)["']?\s*$/m)?.[1];
   if (described) return described.trim().slice(0, 160);
   const body = front ? text.slice(front[0].length) : text;
   const first = body.split(/\r?\n/).map((line) => line.replace(/^#+\s*/, "").trim()).find(Boolean) ?? "";
@@ -88,8 +93,23 @@ function commandFiles(dir: string, source: SlashCommand["source"], prefix = "", 
   return found;
 }
 
+/** One skill a tool can use, with the file that says what it does. */
+export interface ToolSkill {
+  /** As the tool names it: `plugin:skill` for one that comes with a plugin. */
+  name: string;
+  description: string;
+  /** Its SKILL.md, absolute. */
+  file: string;
+  /** Kept in the folder worked in, rather than with the tool. */
+  project: boolean;
+}
+
 /** Skills are folders holding SKILL.md; they are called by the folder's (or the front matter's) name. */
 function skills(dir: string, source: SlashCommand["source"], prefix = ""): SlashCommand[] {
+  return skillFolders(dir, prefix).map(({ name, description }) => ({ name, description, source }));
+}
+
+function skillFolders(dir: string, prefix = "", project = false): ToolSkill[] {
   if (!dir || !existsSync(dir)) return [];
   let names: string[] = [];
   try {
@@ -97,7 +117,7 @@ function skills(dir: string, source: SlashCommand["source"], prefix = ""): Slash
   } catch {
     return [];
   }
-  const found: SlashCommand[] = [];
+  const found: ToolSkill[] = [];
   for (const folder of names) {
     const file = path.join(dir, folder, "SKILL.md");
     try {
@@ -105,9 +125,15 @@ function skills(dir: string, source: SlashCommand["source"], prefix = ""): Slash
     } catch {
       continue;
     }
-    const front = readFileSync(file, "utf8").match(/^﻿?---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+    let text = "";
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    const front = text.match(/^﻿?---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
     const name = front.match(/^name:\s*["']?(.+?)["']?\s*$/m)?.[1]?.trim() || folder;
-    found.push({ name: prefix + name, description: describe(file), source });
+    found.push({ name: prefix + name, description: describe(file), file, project });
   }
   return found;
 }
@@ -131,20 +157,25 @@ function pluginName(dir: string, key: string): string {
  * skills and commands as Claude Code names them: /<plugin>:<name>, e.g. /frontend-design:frontend-design.
  */
 function pluginEntries(home: string): SlashCommand[] {
+  return claudePlugins(home).flatMap(({ dir, name }) => [
+    ...skills(path.join(dir, "skills"), "skill", `${name}:`),
+    ...commandFiles(path.join(dir, "commands"), "skill", `${name}:`),
+  ]);
+}
+
+function claudePlugins(home: string): Array<{ dir: string; name: string }> {
   const installed = readJson(path.join(home, ".claude", "plugins", "installed_plugins.json")) as {
     plugins?: Record<string, Array<{ installPath?: unknown }> | { installPath?: unknown }>;
   } | null;
   const settings = readJson(path.join(home, ".claude", "settings.json")) as { enabledPlugins?: Record<string, unknown> } | null;
   const enabled = settings?.enabledPlugins ?? {};
-  const found: SlashCommand[] = [];
+  const found: Array<{ dir: string; name: string }> = [];
   for (const [key, value] of Object.entries(installed?.plugins ?? {})) {
     if (enabled[key] !== true) continue;
     const installs = Array.isArray(value) ? value : [value];
     const dir = installs.map((item) => item?.installPath).find((item): item is string => typeof item === "string" && existsSync(item));
     if (!dir) continue;
-    const name = pluginName(dir, key);
-    found.push(...skills(path.join(dir, "skills"), "skill", `${name}:`));
-    found.push(...commandFiles(path.join(dir, "commands"), "skill", `${name}:`));
+    found.push({ dir, name: pluginName(dir, key) });
   }
   return found;
 }
@@ -228,6 +259,73 @@ export function slashCommands(tool: ToolId, cwd: string, home: string, options: 
   return all.filter((command) => {
     const key = command.name.toLowerCase();
     if (!command.name || /\s/.test(command.name) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * Codex plugins switched on in ~/.codex/config.toml (`[plugins."name@market"]`, `enabled = true`), each from the
+ * newest version in its cache: an update leaves the older ones there.
+ */
+function codexPlugins(home: string): Array<{ dir: string; name: string }> {
+  let config = "";
+  try {
+    config = readFileSync(path.join(home, ".codex", "config.toml"), "utf8");
+  } catch {
+    return [];
+  }
+  const found: Array<{ dir: string; name: string }> = [];
+  for (const section of config.split(/^(?=\s*\[)/m)) {
+    const key = section.match(/^\s*\[plugins\."([^"@\\/]+)@([^"\\/]+)"\]/);
+    if (!key || !/^\s*enabled\s*=\s*true\b/m.test(section)) continue;
+    const versions = subfolders(path.join(home, ".codex", "plugins", "cache", key[2], key[1])).sort((a, b) => b.at - a.at);
+    if (versions[0]) found.push({ dir: versions[0].path, name: key[1] });
+  }
+  return found;
+}
+
+/**
+ * The skills `tool` has when it works in `cwd` ("" for only its own), for a workflow's AI step to be given some.
+ * One in the folder wins over a same-named one of the tool's.
+ */
+export function toolSkills(tool: ToolId, cwd: string, home: string): ToolSkill[] {
+  const all: ToolSkill[] = [];
+  const inFolder = (...parts: string[]) => {
+    if (cwd) all.push(...skillFolders(path.join(cwd, ...parts, "skills"), "", true));
+  };
+  if (tool === "claude") {
+    inFolder(".claude");
+    all.push(...skillFolders(path.join(home, ".claude", "skills")));
+    for (const { dir, name } of claudePlugins(home)) all.push(...skillFolders(path.join(dir, "skills"), `${name}:`));
+    // The Claude account's own skills (docx, pdf…), which Claude Code keeps a copy of per account; the last synced is
+    // the account in use.
+    const synced = subfolders(path.join(home, ".claude", "skills", "synced")).sort((a, b) => b.at - a.at)[0];
+    if (synced) all.push(...skillFolders(synced.path, "anthropic-skills:"));
+  } else if (tool === "codex") {
+    inFolder(".codex");
+    inFolder(".agents");
+    all.push(...skillFolders(path.join(home, ".codex", "skills")));
+    all.push(...skillFolders(path.join(home, ".agents", "skills")));
+    all.push(...skillFolders(path.join(home, ".codex", "skills", ".system")));
+    for (const { dir, name } of codexPlugins(home)) all.push(...skillFolders(path.join(dir, "skills"), `${name}:`));
+  } else if (tool === "cursor") {
+    inFolder(".cursor");
+    inFolder(".agents");
+    all.push(...skillFolders(path.join(home, ".cursor", "skills")));
+    all.push(...skillFolders(path.join(home, ".cursor", "skills-cursor")));
+  } else if (tool === "antigravity") {
+    inFolder(".agent");
+    inFolder(".agents");
+    all.push(...skillFolders(path.join(home, ".gemini", "antigravity", "skills")));
+    all.push(...skillFolders(path.join(home, ".gemini", "antigravity", "builtin", "skills")));
+  } else {
+    inFolder(".agents");
+  }
+  const seen = new Set<string>();
+  return all.filter((skill) => {
+    const key = skill.name.toLowerCase();
+    if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });

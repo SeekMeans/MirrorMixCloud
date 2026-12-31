@@ -1,4 +1,5 @@
-import type { WechatBinding } from "../../src/shared/types";
+import type { SkillInstallResult, SkillOverview, SkillRepo, SkillSource, SkillTool } from "../../src/shared/skills";
+import type { WechatAccount, WechatBinding } from "../../src/shared/types";
 import type {
   GitActionResult,
   GitBranchInfo,
@@ -270,7 +271,7 @@ export interface RemoteView extends RemoteConfig {
    * binding holds for the domain in use, so nothing is connecting and the page asks to bind.
    */
   status: { state: "off" | "starting" | "connected" | "error" | "unbound"; message: string; url: string; retryAt?: number };
-  /** The address this PC is bound to (by its subdomain), and the WeChat account bound to it. */
+  /** The address this PC is bound to (by its subdomain), and the WeChat accounts bound to it. */
   binding: RemoteBinding;
   /** Applications sent from this PC, newest first. */
   applications: RemoteApplication[];
@@ -282,6 +283,8 @@ export interface RemoteBinding {
   wechat: boolean;
   /** The server the address is on can bind a WeChat account, so the page offers it. */
   wechatAvailable?: boolean;
+  /** Every WeChat account bound to this address, the first bound first. `nickname` and `boundAt` are the last one's. */
+  wechats: WechatAccount[];
   nickname: string;
   boundAt?: number;
   /** DNSMgr could not be reached, refused, or said the token no longer works. */
@@ -392,6 +395,13 @@ export interface FolderEntry {
 }
 
 /** An entry of the "/" menu in the message box. */
+export interface WorkflowSkill {
+  name: string;
+  description: string;
+  /** In the workflow's folder, rather than with the tool. */
+  project: boolean;
+}
+
 export interface SlashCommand {
   name: string;
   description: string;
@@ -595,6 +605,9 @@ export const api = {
   saveModel: (model: Record<string, unknown>, id?: string) =>
     request<ModelView>(id ? `/api/models/${id}` : "/api/models", { method: id ? "PUT" : "POST", body: JSON.stringify(model) }),
   deleteModel: (id: string) => request<{ ok: true }>(`/api/models/${id}`, { method: "DELETE" }),
+  /** The model names a service offers. No `apiKey`: the saved key of `id` is used, for the same service only. */
+  availableModels: (input: { id?: string; baseUrl: string; apiKey: string }) =>
+    request<{ ok: true; models: string[] } | { ok: false; message: string }>("/api/models/available", { method: "POST", body: JSON.stringify(input) }),
   testModel: (id: string) =>
     request<{ ok: true; reply: string; ms: number } | { ok: false; message: string; reply?: undefined; ms?: undefined }>(`/api/models/${id}/test`, { method: "POST" }),
   writeScript: (id: string, input: { kind: "linux" | "windows" | "python"; description: string; current?: string }) =>
@@ -602,6 +615,9 @@ export const api = {
   /** 设置 → 工作流: the root folder every workflow gets a folder of its own in ("" while not set). */
   workflowSettings: () => request<{ root: string }>("/api/workflows/settings"),
   setWorkflowSettings: (root: string) => request<{ root: string }>("/api/workflows/settings", { method: "PUT", body: JSON.stringify({ root }) }),
+  /** The skills an AI step of `tool` can be given; `flow`: also those in that workflow's folder. */
+  workflowSkills: (tool: ToolId, flow?: string) =>
+    request<{ skills: WorkflowSkill[] }>(`/api/workflows/skills?tool=${tool}${flow ? `&flow=${encodeURIComponent(flow)}` : ""}`),
   workflows: () => request<{ workflows: Workflow[] }>("/api/workflows"),
   saveWorkflow: (flow: Partial<Workflow>, id?: string) =>
     request<Workflow>(id ? `/api/workflows/${id}` : "/api/workflows", { method: id ? "PUT" : "POST", body: JSON.stringify(flow) }),
@@ -644,9 +660,11 @@ export const api = {
   open: (tool: ToolId, id: string) =>
     request<SessionWindow>("/api/sessions/open", { method: "POST", body: JSON.stringify({ tool, id }) }),
   /** `name` names the session on this page; `folder` (users only) puts it in that folder inside their own folder. */
-  /** 用户管理: the WeChat account bound to the signed-in user's own address. */
+  /** Unlinks one WeChat account from this PC's address: the one with `id`, or the only one a server keeps. */
+  unbindRemoteWechat: (id?: string) => request<RemoteView>("/api/remote/wechat/unbind", { method: "POST", body: JSON.stringify({ id }) }),
+  /** 用户管理: the WeChat accounts bound to the signed-in user's own address. */
   myWechat: () => request<WechatBinding>("/api/me/wechat"),
-  unbindMyWechat: () => request<WechatBinding>("/api/me/wechat", { method: "DELETE" }),
+  unbindMyWechat: (id?: string) => request<WechatBinding>(`/api/me/wechat${id ? `?id=${encodeURIComponent(id)}` : ""}`, { method: "DELETE" }),
   /** 用户管理: a mini program code that binds a WeChat account to the signed-in user's own address. */
   myWechatCode: () => request<RemoteBindCode>("/api/me/wechat/code", { method: "POST" }),
   /** The folders directly inside a 用户管理 user's own folder, to start a new session in. Empty for anyone else. */
@@ -751,6 +769,14 @@ export const api = {
   /** 切换模型 for a Codex session: its command line is started again on the model (`codex resume <id> -m …`). */
   switchModel: (tool: ToolId, id: string, model: string, effort: string) =>
     request<{ model: string; effort: string }>("/api/sessions/model", { method: "POST", body: JSON.stringify({ tool, id, model, effort }) }),
+  /** Skill 管理 plugin. */
+  skills: () => request<SkillOverview>("/api/skills"),
+  skillContent: (of: { library: string } | { tool: SkillTool; name: string }) =>
+    request<{ text: string; files: string[] }>(`/api/skills/content?${new URLSearchParams(of)}`),
+  findSkills: (repo: string) => request<SkillRepo>("/api/skills/find", { method: "POST", body: JSON.stringify({ repo }) }),
+  installSkills: (source: SkillSource, tools: SkillTool[], replace = false) =>
+    request<SkillInstallResult>("/api/skills/install", { method: "POST", body: JSON.stringify({ source, tools, replace }) }),
+  removeSkill: (tool: SkillTool, folder: string) => request<{ ok: true }>("/api/skills/remove", { method: "POST", body: JSON.stringify({ tool, folder }) }),
   gitRepos: (locale: "zh-CN" | "en" = "zh-CN") =>
     request<{ repos: GitRepoSummary[] }>(`/api/git/repos?locale=${encodeURIComponent(locale)}`),
   gitDiscover: () => request<{ repos: GitDiscoveredRepo[] }>("/api/git/discover"),

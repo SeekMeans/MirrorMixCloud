@@ -93,6 +93,12 @@ const files = (value: unknown): WorkflowFile[] | undefined => {
   return out.length ? out : undefined;
 };
 
+const skillNames = (value: unknown): string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const names = [...new Set(value.map((item) => text(item, 200).replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 10);
+  return names.length ? names : undefined;
+};
+
 function steps(value: unknown, count: { n: number }): WorkflowStep[] {
   if (!Array.isArray(value)) return [];
   const out: WorkflowStep[] = [];
@@ -111,6 +117,7 @@ function steps(value: unknown, count: { n: number }): WorkflowStep[] {
         tool,
         session: text(raw.session, 200) || "new",
         prompt: text(raw.prompt),
+        skills: skillNames(raw.skills),
         reads: paths(raw.reads),
         writes: files(raw.writes),
         timeoutMin: minutes(raw.timeoutMin),
@@ -135,6 +142,8 @@ function steps(value: unknown, count: { n: number }): WorkflowStep[] {
         kind: "command",
         command: text(raw.command, 8_000),
         cwd: text(raw.cwd, 1_000) || undefined,
+        reads: paths(raw.reads),
+        writes: files(raw.writes),
         failOnError: raw.failOnError !== false,
         timeoutMin: minutes(raw.timeoutMin),
       });
@@ -181,7 +190,7 @@ export function cleanRoot(value: unknown): string {
   return resolved.length > path.parse(resolved).root.length ? resolved.replace(/[\\/]+$/, "") : resolved;
 }
 
-// ---------- References: {{输入}}, {{步骤名.输出}}, {{步骤名.退出码}}, {{步骤名.字段}} (from a JSON reply), {{循环.当前项}}. ----------
+// ---------- References: {{输入}}, {{步骤名.输出}}, {{步骤名.退出码}}, {{步骤名.字段}} (from a JSON reply), {{文件.路径}}, {{循环.当前项}}. ----------
 
 export interface Scope {
   input: string;
@@ -189,6 +198,8 @@ export interface Scope {
   inputs?: Record<string, string>;
   results: Map<string, { output: string; exitCode?: number }>;
   loop?: { item: string; round: number };
+  /** The text of a file in the workflow's folder, for `{{文件.<path>}}`; empty when it is not there. */
+  file?: (relative: string) => string;
 }
 
 function jsonField(output: string, field: string[]): string {
@@ -214,6 +225,8 @@ export function fillIn(template: string, scope: Scope): string {
       return rest[0] === "次数" || rest[0] === "round" ? String(scope.loop.round) : scope.loop.item;
     }
     const result = scope.results.get(head);
+    // A step the person called 文件 keeps its own references.
+    if (!result && (head === "文件" || head === "file") && rest.length) return scope.file?.(ref.slice(ref.indexOf(".") + 1).trim()) ?? "";
     if (!result) return "";
     const field = rest.join(".");
     if (!field || field === "输出" || field === "output") return result.output;
@@ -288,6 +301,16 @@ export function fileIn(folder: string, relative: string): string {
 
 const READ_LIMIT = 60_000;
 
+/** The files a list of steps leaves, those inside its conditions and loops included. */
+function filesLeft(list: WorkflowStep[]): string[] {
+  return list.flatMap((step) => {
+    if (step.kind === "if") return [...filesLeft(step.then), ...filesLeft(step.else)];
+    if (step.kind === "loop") return filesLeft(step.body);
+    if (step.kind === "model") return step.saveAs ? [step.saveAs] : [];
+    return (step.writes ?? []).map((file) => file.path);
+  });
+}
+
 /**
  * What an AI step is told besides its prompt: which files to read first and which to leave behind. Put after the
  * prompt, so the prompt still opens the message (that is how its reply is found in the transcript).
@@ -304,6 +327,22 @@ export function handoffNote(flowName: string, stepName: string, reads: string[],
     for (const file of writes) lines.push(`- ${file.path}${file.note ? `：${file.note}` : ""}`);
   }
   return lines.join("\n");
+}
+
+/**
+ * The skills an AI step must use, named so the tool calls them its own way (Codex takes `$name` in a message), and
+ * with the file each is described in for one the tool does not load by itself. After the prompt, as handoffNote.
+ */
+export function skillNote(tool: ToolId, skills: { name: string; file?: string }[]): string {
+  if (!skills.length) return "";
+  const how = tool === "claude" ? "用 Skill 工具逐个载入" : "逐个载入";
+  return [
+    "",
+    "",
+    "---",
+    `【Skill】这一步必须使用下面的 skill。开始前先${how}，再按其中的说明来做；载入不了的，就完整阅读它的说明文件：`,
+    ...skills.map(({ name, file }) => `- ${tool === "codex" ? "$" : ""}${name}${file ? ` （说明文件：${file}）` : ""}`),
+  ].join("\n");
 }
 
 // ---------- What a step needs from the rest of MirrorMixCloud. ----------
@@ -345,6 +384,8 @@ export interface WorkflowDeps {
   command?: (request: CommandRequest) => Promise<{ output: string; exitCode: number }>;
   /** A model from 设置 → 模型管理. */
   model?: (request: ModelRequest) => Promise<string>;
+  /** The skills a tool has when it works in a folder. Without it, a step's skills are passed on by name, unchecked. */
+  skills?: (tool: ToolId, workspace: string) => { name: string; file: string }[];
 }
 
 /** 设置 → 工作流: the folder every workflow gets a folder of its own in. */
@@ -586,6 +627,69 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
     save();
 
     const scope: Scope = { input: record.input, inputs: values, results: new Map() };
+    const sameFile = (file: string) => path.normalize(fileIn(workspace, file)).toLowerCase();
+    /** Files a step of this run wrote. */
+    const written = new Set<string>();
+    // Files whose step this run passed over (the other branch of a condition, a loop with nothing to go through) and
+    // that no step has written. A step after the condition may name them all the same: they are left out for it,
+    // rather than failing it or handing it what an earlier run left there.
+    const passedOver = new Set<string>();
+    const passOver = (list: WorkflowStep[]) => {
+      for (const file of filesLeft(list)) {
+        try {
+          const key = sameFile(fillIn(file, scope));
+          if (!written.has(key)) passedOver.add(key);
+        } catch {
+          /* no usable path: its step says so, if it ever runs */
+        }
+      }
+    };
+    const wrote = (file: string) => {
+      written.add(sameFile(file));
+      passedOver.delete(sameFile(file));
+    };
+    scope.file = (relative) => {
+      if (passedOver.has(sameFile(relative))) return "";
+      try {
+        return readFileSync(fileIn(workspace, relative), "utf8").replace(/^\uFEFF/, "").slice(0, OUTPUT_LIMIT);
+      } catch {
+        return "";
+      }
+    };
+    /** What a step reads, its references filled in; fails when one is not there yet. */
+    const readsOf = (list: string[] | undefined): string[] => {
+      const reads = (list ?? [])
+        .map((file) => fillIn(file, scope).trim())
+        .filter((file) => file && !passedOver.has(sameFile(file)));
+      const missing = reads.filter((file) => !existsSync(fileIn(workspace, file)));
+      if (missing.length) throw new Error(`要读的文件还没有：${missing.join("、")}`);
+      return reads;
+    };
+    /** Looked up as the step starts: an earlier one may have put a skill in the folder. Fails on one that is gone. */
+    const skillsOf = (tool: ToolId, names: string[] = []): { name: string; file?: string }[] => {
+      if (!names.length || !deps.skills) return names.map((name) => ({ name }));
+      const known = new Map(deps.skills(tool, workspace).map((skill) => [skill.name.toLowerCase(), skill]));
+      const missing = names.filter((name) => !known.has(name.toLowerCase()));
+      if (missing.length) throw new Error(`找不到 skill：${missing.join("、")}`);
+      return names.map((name) => known.get(name.toLowerCase())!);
+    };
+    const writesOf = (list: WorkflowFile[] | undefined): WorkflowFile[] => {
+      const writes = (list ?? []).map((file) => ({ path: fillIn(file.path, scope).trim(), note: fillIn(file.note, scope) })).filter((file) => file.path);
+      for (const file of writes) fileIn(workspace, file.path);
+      return writes;
+    };
+    /** Each file must be there and written during the step (a second earlier allows for coarse clocks). */
+    const checkWrites = (writes: WorkflowFile[], began: number): NonNullable<StepRun["files"]> =>
+      writes.map((file) => {
+        try {
+          const stat = statSync(fileIn(workspace, file.path));
+          const ok = stat.isFile() && stat.mtimeMs >= began - 1_000;
+          if (ok) wrote(file.path);
+          return { path: file.path, ok, bytes: stat.size };
+        } catch {
+          return { path: file.path, ok: false };
+        }
+      });
     // AI sessions an earlier step used, for "step:<id>".
     const sessions = new Map<string, string>();
 
@@ -620,12 +724,10 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
             const earlier = step.session.startsWith("step:") ? sessions.get(step.session.slice(5)) : undefined;
             if (step.session.startsWith("step:") && !earlier) throw new Error("要接着的那一步还没有会话");
             const sessionId = step.session === "new" ? null : earlier ?? step.session;
-            const reads = (step.reads ?? []).map((file) => fillIn(file, scope).trim()).filter(Boolean);
-            const writes = (step.writes ?? []).map((file) => ({ path: fillIn(file.path, scope).trim(), note: fillIn(file.note, scope) })).filter((file) => file.path);
-            for (const file of [...reads, ...writes.map((item) => item.path)]) fileIn(workspace, file);
-            const missing = reads.filter((file) => !existsSync(fileIn(workspace, file)));
-            if (missing.length) throw new Error(`要读的文件还没有：${missing.join("、")}`);
-            const sent = prompt + handoffNote(flow.name, step.name, reads, writes);
+            const writes = writesOf(step.writes);
+            const reads = readsOf(step.reads);
+            const skills = skillsOf(step.tool, step.skills);
+            const sent = prompt + skillNote(step.tool, skills) + handoffNote(flow.name, step.name, reads, writes);
             entry.input = sent;
             const began = Date.now();
             const reply = await deps.ai({
@@ -645,15 +747,7 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
             entry.session = { tool: step.tool, id: reply.sessionId };
             entry.output = reply.output.slice(0, OUTPUT_LIMIT);
             scope.results.set(step.name, { output: entry.output });
-            // Each file must be there and written during this step (a second earlier allows for coarse clocks).
-            entry.files = writes.map((file) => {
-              try {
-                const stat = statSync(fileIn(workspace, file.path));
-                return { path: file.path, ok: stat.isFile() && stat.mtimeMs >= began - 1_000, bytes: stat.size };
-              } catch {
-                return { path: file.path, ok: false };
-              }
-            });
+            entry.files = checkWrites(writes, began);
             const unwritten = entry.files.filter((file) => !file.ok).map((file) => file.path);
             if (unwritten.length) {
               entry.error = `没有写出：${unwritten.join("、")}`;
@@ -668,13 +762,8 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
             let prompt = fillIn(step.prompt, scope).trim();
             if (!prompt) throw new Error("提示词为空");
             // A model cannot open files, so what it is to read goes into the prompt itself.
-            for (const file of (step.reads ?? []).map((item) => fillIn(item, scope).trim()).filter(Boolean)) {
-              let body: string;
-              try {
-                body = readFileSync(fileIn(workspace, file), "utf8");
-              } catch {
-                throw new Error(`要读的文件还没有：${file}`);
-              }
+            for (const file of readsOf(step.reads)) {
+              const body = readFileSync(fileIn(workspace, file), "utf8");
               prompt += `\n\n【文件 ${file}】\n${body.length > READ_LIMIT ? `${body.slice(0, READ_LIMIT)}\n……（后面省略）` : body}`;
             }
             entry.input = system ? `【提示词框架】\n${system}\n\n【提示词】\n${prompt}` : prompt;
@@ -694,6 +783,7 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
               const target = fileIn(workspace, saveAs);
               mkdirSync(path.dirname(target), { recursive: true });
               writeFileSync(target, reply);
+              wrote(saveAs);
               entry.files = [{ path: saveAs, ok: true, bytes: Buffer.byteLength(reply) }];
             }
             end(entry, "ok");
@@ -702,15 +792,28 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
             entry.input = line;
             if (!line) throw new Error("命令为空");
             const cwd = step.cwd ? path.resolve(workspace, fillIn(step.cwd, scope)) : workspace;
+            const writes = writesOf(step.writes);
+            readsOf(step.reads);
+            // A command that writes docs/x.txt fails when there is no docs yet, unlike an AI tool, which makes it.
+            for (const file of writes) mkdirSync(path.dirname(fileIn(workspace, file.path)), { recursive: true });
+            const began = Date.now();
             const result = await command({ command: line, cwd, timeoutMs: (step.timeoutMin ?? 30) * 60_000, signal: abort.signal });
             if (abort.signal.aborted) throw new Stopped();
             entry.output = result.output;
             entry.exitCode = result.exitCode;
             scope.results.set(step.name, { output: result.output, exitCode: result.exitCode });
+            if (writes.length) entry.files = checkWrites(writes, began);
             if (result.exitCode !== 0 && step.failOnError !== false) {
               entry.error = `退出码 ${result.exitCode}`;
               end(entry, "failed");
               throw new Error(`“${step.name}”失败：退出码 ${result.exitCode}`);
+            }
+            // A command allowed to fail may have left nothing for that reason; the exit code already says so.
+            const unwritten = (entry.files ?? []).filter((file) => !file.ok).map((file) => file.path);
+            if (unwritten.length && result.exitCode === 0) {
+              entry.error = `没有写出：${unwritten.join("、")}`;
+              end(entry, "failed");
+              throw new Error(entry.error);
             }
             end(entry, "ok");
           } else if (step.kind === "if") {
@@ -718,6 +821,7 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
             entry.branch = yes ? "then" : "else";
             entry.input = fillIn(step.condition.source, scope).slice(0, 2_000);
             save();
+            passOver(yes ? step.else : step.then);
             await execute(yes ? step.then : step.else, rounds);
             end(entry, "ok");
           } else {
@@ -730,6 +834,7 @@ export function createWorkflowEngine(deps: WorkflowDeps): WorkflowEngine {
                     .slice(0, step.max)
                 : [];
             const total = step.mode === "each" ? items.length : step.max;
+            if (!total) passOver(step.body);
             let round = 0;
             let met = false;
             while (round < total) {

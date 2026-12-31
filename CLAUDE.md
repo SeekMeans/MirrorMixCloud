@@ -124,6 +124,10 @@ tool data dirs ──> src/transcript/*  (parsers: jsonl, sqlite, screen scrapin
 - **Other plugins**: `src/ssh/` (saved hosts, terminals, SFTP, port forwarding), `src/workflow/` + `src/models/`
   (工作流 and the API models it uses), `src/git/` (Git 管理: a multi-repo dashboard over the `git` CLI under `/api/git/*`,
   spec `2026-12-19-git-manager-plugin-design.md`, wire types in `src/shared/git.ts`), `src/services/` + `src/tasks/` (服务管理 and 任务, run by detached `.cjs` runners).
+- **Skill 管理 (`src/skills/`, `skills-library/`)**: installs skills into each tool's own folder (`~/.claude/skills`,
+  `~/.codex/skills`, …), from `skills-library/` (other people's skills, bundled at the commits in `library.json`; only
+  MIT/Apache-2.0 ones; refresh with `scripts/fetch-skill-library.mts`, never edit them by hand) or from GitHub file by
+  file, each checked against its git hash. Which skills a tool has is `toolSkills` in `src/catalog/slashCommands.ts`.
 - `video/` is a separate Remotion project (its own `package.json`) for promo videos; nothing in the app imports it.
 
 ## macOS

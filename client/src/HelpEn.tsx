@@ -109,7 +109,8 @@ export function HelpEn({ statusLine }: { statusLine: string }) {
 
       <Topic title="Plugins">
         <ul>
-          <li>In My plugins → Plugin market each plugin is a card; Add to My plugins adds it, and clicking again removes it. There are Command tasks, Scheduled tasks and SSH; the first two are added by default.</li>
+          <li>In My plugins → Plugin market each plugin is a card; Add to My plugins adds it, and clicking again removes it. There are Command tasks, Service manager, Scheduled tasks, SSH, Repo manager and Skills; Command tasks and Scheduled tasks are added by default.</li>
+          <li>Skills installs skills for the AI tools: those in Library are open source and need no network, click a tool to install there; From GitHub installs from any public repository. New sessions can use them, and so can AI steps in a workflow.</li>
           <li>
             Click Plugins at the bottom of the far-left bar to open the plugins page: added plugins are in the middle column, and one you click opens on the right; next time it opens on the last one used. Click Home or an AI tool to go back to conversations. On a phone it is the Plugins tab at the bottom.
           </li>

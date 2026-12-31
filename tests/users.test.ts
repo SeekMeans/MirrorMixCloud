@@ -397,14 +397,17 @@ describe("a user at their own address", () => {
   });
 
   it("scopes WeChat status, scan codes and unlinking to the signed-in member", async () => {
-    const unbound: string[] = [];
+    const unbound: Array<[string, string | undefined]> = [];
+    const png = Buffer.from("89504e470d0a1a0a", "hex");
     const remote = {
       origin: () => null,
-      userWechat: async (slug: string) => ({ bound: true, nickname: slug }),
+      userWechat: async (slug: string) => ({ bound: true, nickname: slug, accounts: [{ id: "u_1", nickname: slug }] }),
       userBindCode: async (slug: string) => ({ image: "", ticket: slug, expiresIn: 600 }),
-      userWechatUnbind: async (slug: string) => { unbound.push(slug); },
-    } satisfies Pick<Tunnel, "origin" | "userWechat" | "userBindCode" | "userWechatUnbind">;
-    const { base } = await setup(remote as Tunnel);
+      userWechatUnbind: async (slug: string, id?: string) => { unbound.push([slug, id]); },
+      wechatAvatar: (hash: string) => (hash === "aaaaaaaaaaaa" ? { type: "image/png", data: png } : null),
+      wechatUnbind: async () => { throw new Error("the owner's own address is not a member's to change"); },
+    } satisfies Pick<Tunnel, "origin" | "userWechat" | "userBindCode" | "userWechatUnbind" | "wechatAvatar" | "wechatUnbind">;
+    const { base } = await setup(remote as unknown as Tunnel);
     const host = "alice.mm.example.com";
     const settings = `${base}/api/me/wechat`;
     expect((await fetch(settings, { headers: at(host) })).status).toBe(401);
@@ -414,7 +417,8 @@ describe("a user at their own address", () => {
     const { cookie } = login;
     const headers = at(host, cookie);
     const status = await fetch(settings, { headers });
-    expect(await status.json()).toEqual({ bound: true, nickname: "alice" });
+    const mine = { bound: true, nickname: "alice", accounts: [{ id: "u_1", nickname: "alice" }] };
+    expect(await status.json()).toEqual(mine);
     expect(status.headers.get("cache-control")).toBe("no-store");
 
     const code = await fetch(`${settings}/code`, { method: "POST", headers, body: JSON.stringify({ slug: "bob" }) });
@@ -424,10 +428,18 @@ describe("a user at their own address", () => {
 
     expect((await fetch(settings, { method: "DELETE", headers: at(host) })).status).toBe(401);
     expect((await fetch(settings, { method: "DELETE", headers: at("bob.mm.example.com", cookie) })).status).toBe(401);
-    const unlink = await fetch(`${settings}?slug=bob`, { method: "DELETE", headers });
+    const unlink = await fetch(`${settings}?slug=bob&id=u_2`, { method: "DELETE", headers });
     expect(unlink.status).toBe(200);
-    expect(await unlink.json()).toEqual({ bound: false, nickname: "" });
-    expect(unbound).toEqual(["alice"]);
+    // Answers with the accounts left.
+    expect(await unlink.json()).toEqual(mine);
+    expect((await fetch(settings, { method: "DELETE", headers })).status).toBe(200);
+    expect(unbound).toEqual([["alice", "u_2"], ["alice", undefined]]);
+
+    const picture = await fetch(`${base}/api/wechat-avatar/aaaaaaaaaaaa`, { headers });
+    expect([picture.status, picture.headers.get("content-type"), Buffer.from(await picture.arrayBuffer())]).toEqual([200, "image/png", png]);
+    expect((await fetch(`${base}/api/wechat-avatar/bbbbbbbbbbbb`, { headers })).status).toBe(404);
+    expect((await fetch(`${base}/api/wechat-avatar/aaaaaaaaaaaa`, { headers: at(host) })).status).toBe(401);
+    expect((await fetch(`${base}/api/remote/wechat/unbind`, { method: "POST", headers, body: "{}" })).status).toBe(403);
   });
 
   it("keeps a member's pins their own, and lets them change nothing else in settings", async () => {
