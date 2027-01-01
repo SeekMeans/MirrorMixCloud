@@ -125,10 +125,28 @@ export interface ToolPrompt {
   title: string;
   detail?: string;
   header?: string;
-  options: Array<{ id: string; label: string; description?: string; tone?: "yes" | "no" }>;
+  options: Array<{ id: string; label: string; description?: string; tone?: "yes" | "no"; checked?: boolean }>;
+  /** Several of the options may be picked; they are ticked, then sent together. `checked` is the terminal's tick. */
+  multi?: boolean;
+  /** An answer in the person's own words is taken too: the id of the row it is typed on, and what is on it so far. */
+  text?: { id: string; value?: string };
+  /** The questions asked together with this one, in order, and which already have an answer. */
+  steps?: Array<{ label: string; done: boolean }>;
+  /** The last page of several questions: `detail` lists the answers, to be sent or gone back over. */
+  review?: boolean;
+  /** Esc leaves it unanswered. Absent when Esc would mean something else ("Esc to resume"). */
+  cancel?: boolean;
   via: "terminal" | "window";
   /** Only shown here; it is answered in the tool itself. */
   readOnly?: boolean;
+}
+
+/** As `PromptAnswer` in src/shared/types.ts. */
+export interface PromptAnswer {
+  optionId?: string;
+  optionIds?: string[];
+  text?: string;
+  action?: "cancel" | "back";
 }
 
 export interface WorkspaceGroup {
@@ -752,9 +770,9 @@ export const api = {
     request<ServiceList & TerminalList & { focus?: string }>("/api/services/run", { method: "POST", body: JSON.stringify({ tool, id, action, names }) }),
   answer: (tool: ToolId, id: string, choice: "trust" | "cancel") =>
     request<SessionWindow>("/api/sessions/answer", { method: "POST", body: JSON.stringify({ tool, id, choice }) }),
-  /** Answers what the tool asked (`SessionWindow.prompt`) with one of its options. */
-  answerPrompt: (tool: ToolId, id: string, promptId: string, optionId: string) =>
-    request<SessionWindow>("/api/sessions/prompt", { method: "POST", body: JSON.stringify({ tool, id, promptId, optionId }) }),
+  /** Answers what the tool asked (`SessionWindow.prompt`) : an option, several, own words, or a way out of it. */
+  answerPrompt: (tool: ToolId, id: string, promptId: string, answer: PromptAnswer) =>
+    request<SessionWindow>("/api/sessions/prompt", { method: "POST", body: JSON.stringify({ tool, id, promptId, ...answer }) }),
   /** One key into the session's own terminal, for a question the page cannot show as a menu. */
   pressKey: (tool: ToolId, id: string, key: TerminalKey) =>
     request<{ ok: true }>("/api/sessions/key", { method: "POST", body: JSON.stringify({ tool, id, key }) }),

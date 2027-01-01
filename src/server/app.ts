@@ -9,7 +9,7 @@ import { ApiError, type SessionView, type Supervisor } from "../process/supervis
 import { ACTIVE_WINDOW_MS, createLoginSessions, LOGIN_LIFETIME_MS } from "./loginSessions";
 import { RemoteError, type RemoteUpdate, type Tunnel } from "../remote/tunnel";
 import { ALL_TOOLS, type SettingsStore } from "../settings/toolSettings";
-import type { ToolId, TranscriptMessage } from "../shared/types";
+import type { PromptAnswer, ToolId, TranscriptMessage } from "../shared/types";
 import { createTerminalHub, TerminalError } from "./terminals";
 import { createServiceRunner, createServiceStore, detectServices, ServiceError, type ProcessOps } from "./projectServices";
 import { slashCommands, toolSkills } from "../catalog/slashCommands";
@@ -63,6 +63,19 @@ export interface SessionWindow extends SessionView {
   total: number;
   /** Index of messages[0] within the whole transcript. */
   offset: number;
+}
+
+/** The answer a page sent to a question, or null when it is none of the shapes one can take. */
+export function readPromptAnswer(body: { optionId?: unknown; optionIds?: unknown; text?: unknown; action?: unknown }): PromptAnswer | null {
+  if (body.action !== undefined) return body.action === "cancel" || body.action === "back" ? { action: body.action } : null;
+  const text = typeof body.text === "string" && body.text.trim() && body.text.length <= 4_000 ? body.text : undefined;
+  if (body.text !== undefined && text === undefined) return null;
+  if (body.optionIds !== undefined) {
+    if (!Array.isArray(body.optionIds) || !body.optionIds.every((id) => typeof id === "string") || (!body.optionIds.length && !text)) return null;
+    return { optionIds: body.optionIds as string[], ...(text ? { text } : {}) };
+  }
+  if (typeof body.optionId === "string") return { optionId: body.optionId };
+  return text ? { text } : null;
 }
 
 export function windowOf(view: SessionView, limit = PAGE_SIZE, before?: number): SessionWindow {
@@ -1620,13 +1633,14 @@ export function createApp(
       }
       // Answers what the tool stopped to ask (a permission, a plan, a question) with one of the options it offered.
       if (request.method === "POST" && url.pathname === "/api/sessions/prompt") {
-        const body = await readJson<{ tool: string; id: string; promptId?: string; optionId?: string }>(request);
+        const body = await readJson<{ tool: string; id: string; promptId?: string; optionId?: unknown; optionIds?: unknown; text?: unknown; action?: unknown }>(request);
         const tool = asTool(body.tool);
-        if (!tool || typeof body.id !== "string" || typeof body.promptId !== "string" || typeof body.optionId !== "string") {
+        const answer = readPromptAnswer(body);
+        if (!tool || typeof body.id !== "string" || typeof body.promptId !== "string" || !answer) {
           return sendJson(response, 400, { error: "bad_request" });
         }
         scopeSession(member, tool, body.id);
-        return sendJson(response, 200, windowOf(await supervisor.answerPrompt(tool, body.id, body.promptId, body.optionId)));
+        return sendJson(response, 200, windowOf(await supervisor.answerPrompt(tool, body.id, body.promptId, answer)));
       }
       // One menu key into the session's terminal, for a question the page cannot show as a menu.
       if (request.method === "POST" && url.pathname === "/api/sessions/key") {

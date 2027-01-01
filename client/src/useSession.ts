@@ -127,6 +127,8 @@ export interface SessionHandle {
   trim(): void;
   /** After a send: if the live feed stays quiet, reconnect and read the transcript again, so the message shows. */
   checkLive(): void;
+  /** Lays the view an action came back with over the page, instead of waiting for the live feed to say the same. */
+  apply(view: SessionWindow): void;
 }
 
 export function useSession(): SessionHandle {
@@ -198,6 +200,8 @@ export function useSession(): SessionHandle {
 
   const checkLive = useCallback(() => watch.current?.check(), []);
 
+  const apply = useCallback((view: SessionWindow) => update(latest.current, (current) => applyFrame(current, view, atBottom.current)), [update]);
+
   const close = useCallback(async () => {
     const current = stateRef.current;
     if (!current?.meta) return;
@@ -236,5 +240,5 @@ export function useSession(): SessionHandle {
   }, [update]);
 
   const live = state && target && state.key === keyOf(target.tool, target.id) ? state : null;
-  return { target, state: live, atBottom, select, clear, close, loadOlder, trim, checkLive };
+  return { target, state: live, atBottom, select, clear, close, loadOlder, trim, checkLive, apply };
 }

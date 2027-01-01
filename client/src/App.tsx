@@ -585,6 +585,9 @@ export function App({ onLogout }: { onLogout?: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shownId]);
 
+  /** The session on screen now, for an answer that comes back after the person has moved to another one. */
+  const keyOfShown = useRef("");
+  keyOfShown.current = session.target ? `${session.target.tool}:${session.target.id}` : "";
   const [answering, setAnswering] = useState(false);
   async function answerTrust(choice: "trust" | "cancel") {
     if (!meta) return;
@@ -1353,7 +1356,21 @@ export function App({ onLogout }: { onLogout?: () => void }) {
 
               <MessageList session={session} state={state ?? PLACEHOLDER} />
 
-              {meta?.prompt && meta.prompt.id !== "codex-session-lock" && <PromptCard key={meta.prompt.id} tool={target.tool} sessionId={target.id} prompt={meta.prompt} />}
+              {meta?.prompt && meta.prompt.id !== "codex-session-lock" && (
+                <PromptCard
+                  key={meta.prompt.id}
+                  tool={target.tool}
+                  sessionId={target.id}
+                  prompt={meta.prompt}
+                  onAnswered={(view) => {
+                    // Over the tunnel the live feed can be dead without saying so: the answer's own reply moves the
+                    // page on at once, and the feed is made to prove it still works.
+                    if (keyOfShown.current === `${target.tool}:${target.id}`) session.apply(view);
+                    session.checkLive();
+                  }}
+                  onOpenTerminal={meta.prompt.via === "terminal" ? () => { setCmdMode("terminal"); setCmdOpen(true); } : undefined}
+                />
+              )}
               {/* What the terminal asks in a form the page cannot read as a menu: answered with keys, just above the box. */}
               {meta?.inputPrompt && meta.tool !== "codex" && !meta.prompt && (
                 <TerminalAskCard
@@ -1362,6 +1379,7 @@ export function App({ onLogout }: { onLogout?: () => void }) {
                   sessionId={target.id}
                   screen={meta.inputPrompt}
                   mobile={mobile}
+                  onPressed={() => session.checkLive()}
                   onOpenTerminal={() => { setCmdMode("terminal"); setCmdOpen(true); }}
                 />
               )}

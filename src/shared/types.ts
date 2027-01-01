@@ -35,11 +35,30 @@ export interface ToolPrompt {
   detail?: string;
   /** For a question: the short header above it (AskUserQuestion's chip), when there is one. */
   header?: string;
-  options: Array<{ id: string; label: string; description?: string; tone?: "yes" | "no" }>;
+  options: Array<{ id: string; label: string; description?: string; tone?: "yes" | "no"; checked?: boolean }>;
+  /** Several of the options may be picked; they are ticked, then sent together. `checked` is the terminal's tick. */
+  multi?: boolean;
+  /** An answer in the person's own words is taken too: the id of the row it is typed on, and what is on it so far. */
+  text?: { id: string; value?: string };
+  /** The questions asked together with this one, in order, and which already have an answer. */
+  steps?: Array<{ label: string; done: boolean }>;
+  /** The last page of several questions: `detail` lists the answers, to be sent or gone back over. */
+  review?: boolean;
+  /** Esc leaves it unanswered. Absent when Esc would mean something else ("Esc to resume"). */
+  cancel?: boolean;
   /** Where it is answered: keys in MirrorMixCloud's own terminal, or a click in the app's window. */
   via: "terminal" | "window";
   /** Seen in the transcript only, with no way to answer from here yet: the card says where to answer. */
   readOnly?: boolean;
+}
+
+/** What the person answered on the card: one option, several with ticks, their own words, or a way out of it. */
+export interface PromptAnswer {
+  optionId?: string;
+  optionIds?: string[];
+  text?: string;
+  /** cancel: leave it unanswered (Esc). back: from the review page to the question before it. */
+  action?: "cancel" | "back";
 }
 
 /** What a tool call produced, shaped the way the terminal prints it under `⎿`. */

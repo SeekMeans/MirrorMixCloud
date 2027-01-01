@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api, type TerminalKey, type ToolId } from "./api";
 import { tr } from "./i18n";
+import { CloseIcon } from "./icons";
+import { FoldedPrompt } from "./PromptCard";
 import { errorText, toolName } from "./text";
 
 /** Rows of the terminal shown on the card: the menu and the question above it, not the whole conversation. */
@@ -35,16 +37,20 @@ export function TerminalAskCard({
   screen,
   mobile,
   onOpenTerminal,
+  onPressed,
 }: {
   tool: ToolId;
   sessionId: string;
   screen: string;
   mobile: boolean;
   onOpenTerminal: () => void;
+  /** After a key went in: the live feed is what shows the screen follow, so it is checked. */
+  onPressed?: () => void;
 }) {
   const card = useRef<HTMLElement>(null);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const [error, setError] = useState("");
+  const [folded, setFolded] = useState(false);
   const [pressed, setPressed] = useState<TerminalKey | null>(null);
 
   // On a computer the keyboard answers at once; on a phone focusing would only scroll the page.
@@ -60,6 +66,7 @@ export function TerminalAskCard({
     queue.current = queue.current.then(async () => {
       try {
         await api.pressKey(tool, sessionId, key);
+        onPressed?.();
       } catch (failure) {
         setError(errorText((failure as { code?: string }).code));
       }
@@ -89,6 +96,8 @@ export function TerminalAskCard({
     </button>
   );
 
+  if (folded) return <FoldedPrompt title={tr("终端在等你操作", "The terminal is waiting for you")} onOpen={() => setFolded(false)} />;
+
   return (
     <section
       ref={card}
@@ -104,6 +113,9 @@ export function TerminalAskCard({
           {tr("终端在等你操作", "Waiting on the terminal")}
         </span>
         <span className="prompt-where">{toolName[tool]}</span>
+        <button type="button" className="prompt-close" aria-label={tr("收起", "Put away")} title={tr("收起", "Put away")} onClick={() => setFolded(true)}>
+          <CloseIcon />
+        </button>
       </div>
       <pre className="terminal-ask-screen" aria-live="polite">
         {rows.map((row, index) => (

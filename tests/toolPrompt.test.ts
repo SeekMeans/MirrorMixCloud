@@ -22,9 +22,15 @@ function codexTerminal() {
   );
   const writes: string[] = [];
   let output: (data: string) => void = () => undefined;
+  const show = (lines: string[]) => output("\u001b[2J\u001b[H" + lines.join("\r\n"));
   const pty: PtyLike = {
     pid: 7,
-    write: (data) => void writes.push(data),
+    write: (data) => {
+      writes.push(data);
+      // As the real terminal does: the highlight follows the arrows, and Enter takes the question away.
+      if (data === "\u001b[B\u001b[B") show(approval.map((line) => line.replace("› 1.", "  1.").replace("  3. No", "› 3. No")));
+      if (data === "\r") show(["• Done", "", "› "]);
+    },
     resize() {},
     kill() {},
     onData: (callback) => void (output = callback),
@@ -36,7 +42,7 @@ function codexTerminal() {
     listProcesses: () => [],
     spawn: () => pty,
   });
-  return { supervisor, writes, show: (lines: string[]) => output("\u001b[2J\u001b[H" + lines.join("\r\n")) };
+  return { supervisor, writes, show };
 }
 
 const approval = [
@@ -64,12 +70,13 @@ describe("answering what the tool asks, from the page", () => {
     expect(prompt.options.map((option) => option.label)).toEqual(["Yes, proceed", "Yes, and don't ask again for this command", "No, and tell Codex what to do differently"]);
 
     writes.length = 0;
-    await supervisor.answerPrompt("codex", sessionId, prompt.id, "3");
-    expect(writes).toEqual(["\u001b[B\u001b[B\r"]);
+    await supervisor.answerPrompt("codex", sessionId, prompt.id, { optionId: "3" });
+    // The arrows first, and Enter only once the screen shows the highlight on the wanted row.
+    expect(writes).toEqual(["\u001b[B\u001b[B", "\r"]);
     // An answer meant for a question that is no longer on screen is refused, never typed.
     show(["• Done", "", "› "]);
     await settle();
-    await expect(supervisor.answerPrompt("codex", sessionId, prompt.id, "1")).rejects.toThrow("no_question");
+    await expect(supervisor.answerPrompt("codex", sessionId, prompt.id, { optionId: "1" })).rejects.toThrow("no_question");
     expect(supervisor.getSession("codex", sessionId).prompt).toBeUndefined();
     supervisor.dispose();
   });
@@ -83,7 +90,7 @@ describe("answering what the tool asks, from the page", () => {
     show(approval.map((line) => line.replace("npm run build", "rm -rf dist")));
     await settle();
     writes.length = 0;
-    await expect(supervisor.answerPrompt("codex", sessionId, first.id, "1")).rejects.toThrow("prompt_changed");
+    await expect(supervisor.answerPrompt("codex", sessionId, first.id, { optionId: "1" })).rejects.toThrow("prompt_changed");
     expect(writes).toEqual([]);
     supervisor.dispose();
   });
@@ -127,7 +134,7 @@ describe("answering what the tool asks, from the page", () => {
     const listed = supervisor.catalog().claude.flatMap((group) => group.sessions).find((session) => session.id === "claude-thread");
     expect(listed).toMatchObject({ asking: true, working: true });
 
-    await supervisor.answerPrompt("claude", "claude-thread", prompt.id, "Allow once");
+    await supervisor.answerPrompt("claude", "claude-thread", prompt.id, { optionId: "Allow once" });
     expect(answerWindowPrompt).toHaveBeenCalledWith("claude", "Deploy", "Allow once", "claude-thread");
     supervisor.dispose();
   });

@@ -90,6 +90,39 @@ describe("a question on the terminal screen", () => {
     ]);
   });
 
+  it("reads Claude Code 2.1.33x's AskUserQuestion, with its rule before “Chat about this” and its barred question", () => {
+    // As seen 2026-12-31 while another tool ran in the same round: the rule made it one option, so no card showed.
+    const screen = [
+      "● 对方改的是手机键盘和按钮位置，和我的不冲突。",
+      "",
+      "─".repeat(100),
+      "←  ☐ 上线  ☐ 打包版  ✔ Submit  →",
+      "",
+      "│ 在问助手里选“制定训练计划”、用一段话说要求就直接出计划，这个改好了。现在上线到 wm100fm ",
+      "│ 吗？后端会重启几秒，会先确认没有人正在生成。",
+      "     ",
+      "❯ 1. 现在上线（推荐）",
+      "     复制代码、重启后端，数据库不用改",
+      "  2. 先不上线",
+      "     代码留在独立目录里，等你说再上",
+      "  3. Type something.",
+      "─".repeat(100),
+      "  4. Chat about this",
+      "",
+      "Enter to select · Tab/Arrow keys to navigate · Esc to cancel",
+      "─".repeat(88) + " FitMetric ─",
+    ];
+    const prompt = readScreenPrompt(screen)!;
+    expect(prompt).toMatchObject({
+      kind: "question",
+      title: "在问助手里选“制定训练计划”、用一段话说要求就直接出计划，这个改好了。现在上线到 wm100fm 吗？后端会重启几秒，会先确认没有人正在生成。",
+    });
+    expect(prompt.options.map((option) => option.label)).toEqual(["现在上线（推荐）", "先不上线"]);
+    expect(screenAnswerKeys(screen, prompt.id, "2")).toBe("\u001b[B\r");
+    // A rule under a reply's list, over the input box, still makes no menu.
+    expect(readScreenPrompt(["● Steps:", "  1. Build", "  2. Test", "─".repeat(100), "❯ ", "─".repeat(100)])).toBeNull();
+  });
+
   it("does not take a numbered list in a reply for a menu", () => {
     expect(readScreenPrompt(["● Steps:", "  1. Build", "  2. Test", "", "❯ "])).toBeNull();
     expect(readScreenPrompt(["● Steps:", "  1. Build", "  2. Test"])).toBeNull();

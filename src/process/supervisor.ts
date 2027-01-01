@@ -8,13 +8,14 @@ import { cursorChatMeta, readCursorQueue } from "../catalog/cursor";
 import type { ToolQuota } from "../catalog/quotas";
 import { findClaudeSuccessor, indexSessions, listClaudeSessionFiles, listCodexSessionFiles, readCatalog, readSession, resolveClaudeLineage, type Catalog, type CatalogRoots, type StoredSession } from "../catalog/readCatalog";
 import { readSchedules } from "../schedule/readSchedules";
-import type { LaunchRequest, ParsedSession, ScheduleJob, SessionStatus, ToolBins, ToolId, ToolPrompt, TranscriptMessage } from "../shared/types";
+import type { LaunchRequest, ParsedSession, PromptAnswer, ScheduleJob, SessionStatus, ToolBins, ToolId, ToolPrompt, TranscriptMessage } from "../shared/types";
 import { readScreenPrompt, screenAnswerKeys } from "../transcript/screenPrompt";
 import { TERMINAL_KEYS, type TerminalKey } from "../shared/terminalKeys";
 import { settleBeforeProcess } from "../transcript/claude";
 import { createScreenMirror, type ScreenMirror } from "../transcript/mirror";
-import { asksForCodexUpdate, asksForLogin, asksForTrust, promptDraft, screenBusy, trustKeys } from "../transcript/screen";
+import { asksForCodexUpdate, asksForLogin, asksForTrust, messageInBox, promptDraft, screenBusy, trustKeys } from "../transcript/screen";
 import { AUTO_COMPACT_NOTE, compactBeforeSendDue, compactionOver, inputBoxEmpty, isAutoCompactCommand } from "./autoCompact";
+import { answerOnScreen } from "./promptAnswer";
 import { isOccupied, type ProcessInfo } from "./occupancy";
 import { desktopAppPids } from "../settings/toolSettings";
 import type { DeepseekRun, DeepseekRunResult } from "./deepseekAgent";
@@ -175,6 +176,10 @@ interface Runtime {
   stallRecovery?: { stage: "compact" | "continue"; at: number };
   /** When MirrorMixCloud last started this session's CLI again over a stuck request; it does so at most this often. */
   stallRecoveredAt?: number;
+  /** Keys answering a question are on their way into the terminal. */
+  answeringPrompt?: boolean;
+  /** The message whose Enter is being watched (pressUntilClaudeTook). Cleared by any other key, which ends the watch. */
+  enterWatch?: object;
   filePath?: string;
   buffer: string;
   mirror: ScreenMirror;
@@ -414,6 +419,42 @@ async function typeIntoClaude(terminal: { write(data: string): void }, text: str
   if (!stillOpen()) throw new ApiError(409, "not_idle");
   terminal.write("\r");
 }
+
+/**
+ * Presses Enter again while the message just typed still sits in Claude Code's box. On 2026-12-31 the first message of
+ * a session made a moment before stayed there: its Enter was lost, and the page said 等待送达 for good. A busy PC draws
+ * the words a second or two late, so the screen is watched for a while and not looked at once.
+ *
+ * It ends for good once the message has left the box. `stillOurs` ends it too: after Stop, Claude Code puts the message
+ * back in the box, and Enter would then send what the person had just called off.
+ */
+export async function pressUntilClaudeTook(
+  lines: () => string[],
+  write: (data: string) => void,
+  text: string,
+  stillOurs: () => boolean,
+  { limitMs = 15_000, againMs = 1_000, stepMs = 100 }: { limitMs?: number; againMs?: number; stepMs?: number } = {},
+): Promise<void> {
+  const started = Date.now();
+  let since = 0;
+  let pressed = 0;
+  while (Date.now() - started < limitMs) {
+    await pause(stepMs);
+    if (!stillOurs()) return;
+    const screen = lines();
+    if (!messageInBox(screen, text)) {
+      if (since) return;
+      continue;
+    }
+    since ||= Date.now();
+    if (Date.now() - since < againMs) continue;
+    if (pressed >= 3) return;
+    write("\r");
+    pressed += 1;
+    since = Date.now();
+  }
+}
+
 /** A follow-up just handed to Cursor can take a moment to show up in its queue. */
 const QUEUE_HOLD_MS = 2_000;
 
@@ -570,7 +611,7 @@ export interface Supervisor {
   interrupt(tool: ToolId, id: string): Promise<{ returned: string[] } | void>;
   answer(tool: ToolId, id: string, choice: "trust" | "cancel"): SessionView;
   /** Answers what the tool is asking (`SessionView.prompt`) with one of its options; refused once the question changed. */
-  answerPrompt(tool: ToolId, id: string, promptId: string, optionId: string): Promise<SessionView>;
+  answerPrompt(tool: ToolId, id: string, promptId: string, answer: PromptAnswer): Promise<SessionView>;
   /** One menu key into the session's own terminal, for a question the page cannot show as a menu. */
   pressKey(tool: ToolId, id: string, key: TerminalKey): void;
   /** "trash": its files went to the Recycle Bin. "hidden": an app keeps it, so it only left this list. */
@@ -646,7 +687,10 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     if (runtime.pty) {
       const screen = readScreenPrompt(runtime.mirror.lines());
       // The trust question has its own banner, which also holds back the message box.
-      return screen && screen.kind !== "trust" ? screen : undefined;
+      if (!screen || screen.kind === "trust") return undefined;
+      // A plan longer than the terminal is cut off there; the transcript has all of it.
+      const plan = screen.kind === "plan" && stored ? pendingAsk(stored.messages)?.plan : undefined;
+      return plan ? { ...screen, detail: plan } : screen;
     }
     if (!open) return undefined;
     const ask = stored ? pendingAsk(stored.messages) : undefined;
@@ -658,7 +702,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
   };
 
   /** Answers the session's question with one of its options, where it was asked: keys in the terminal, a click in the window. */
-  const answerPrompt = async (tool: ToolId, id: string, promptId: string, optionId: string): Promise<SessionView> => {
+  const answerPrompt = async (tool: ToolId, id: string, promptId: string, answer: PromptAnswer): Promise<SessionView> => {
     const runtime = runtimeFor(tool, id);
     if (!runtime) throw new ApiError(404, "unknown_session");
     const stored = currentRound(runtime, runtime.filePath ? readSession(runtime.tool, runtime.filePath, options.roots.cursorStateDb) : null);
@@ -666,13 +710,33 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     if (!prompt) throw new ApiError(409, "no_question");
     // The question on screen changed since the page showed it: an answer meant for the earlier one is not given.
     if (prompt.id !== promptId) throw new ApiError(409, "prompt_changed");
-    const option = prompt.options.find((item) => item.id === optionId);
-    if (!option || prompt.readOnly) throw new ApiError(409, "no_option");
+    if (prompt.readOnly) throw new ApiError(409, "no_option");
     if (prompt.via === "terminal") {
-      const keys = runtime.pty ? screenAnswerKeys(runtime.mirror.lines(), promptId, optionId) : null;
-      if (!keys || !runtime.pty) throw new ApiError(409, "prompt_changed");
-      runtime.pty.write(keys);
+      const terminal = runtime.pty;
+      if (!terminal) throw new ApiError(409, "prompt_changed");
+      // One answer at a time: the keys of two (a double click, the phone and the computer) would mix.
+      if (runtime.answeringPrompt) throw new ApiError(409, "answer_running");
+      runtime.answeringPrompt = true;
+      try {
+        const lock = promptId === "codex-session-lock" ? screenAnswerKeys(runtime.mirror.lines(), promptId, answer.optionId ?? "") : null;
+        if (lock) terminal.write(lock);
+        else {
+          await answerOnScreen(
+            { write: (data) => terminal.write(data), lines: () => runtime.mirror.lines(), alive: () => runtime.pty === terminal },
+            promptId,
+            answer,
+          );
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "";
+        if (reason === "prompt_changed" || reason === "no_option") throw new ApiError(409, reason === "no_option" ? "option_gone" : reason);
+        throw new ApiError(502, "answer_not_taken");
+      } finally {
+        runtime.answeringPrompt = false;
+      }
     } else {
+      const option = prompt.options.find((item) => item.id === answer.optionId);
+      if (!option) throw new ApiError(409, "no_option");
       const title = windowTitleOf(runtime, stored?.title);
       if (!title || !options.answerWindowPrompt) throw new ApiError(409, "no_option");
       try {
@@ -919,6 +983,19 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       codexContexts = { at: Date.now(), byId };
     }
     return codexContexts.byId.get(id);
+  };
+
+  /** Types the message and sends it. The check that it left the box goes on behind, so sending is not held up by it. */
+  const submitToClaude = async (runtime: Runtime, terminal: PtyLike, text: string) => {
+    const watch = {};
+    runtime.enterWatch = watch;
+    await typeIntoClaude(terminal, text, () => runtime.pty === terminal);
+    void pressUntilClaudeTook(
+      () => runtime.mirror.lines(),
+      (data) => terminal.write(data),
+      text,
+      () => runtime.pty === terminal && runtime.enterWatch === watch,
+    );
   };
 
   /**
@@ -1539,6 +1616,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     // id: looked up plainly, the keys of the card were refused there and pressing them did nothing.
     const runtime = runtimeFor(tool, id);
     if (!runtime?.pty || runtime.status !== "running") throw new ApiError(404, "unknown_session");
+    runtime.enterWatch = undefined;
     runtime.pty.write(TERMINAL_KEYS[key]);
   };
 
@@ -2217,7 +2295,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         }
       } else {
         const terminal = runtime.pty;
-        await typeIntoClaude(terminal, text, () => runtime.pty === terminal);
+        await submitToClaude(runtime, terminal, text);
       }
     } else {
       throw new ApiError(409, "not_idle");
@@ -2326,7 +2404,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       await pause(150);
     }
     const terminal = runtime.pty;
-    await typeIntoClaude(terminal, text, () => runtime.pty === terminal);
+    await submitToClaude(runtime, terminal, text);
   };
 
   /**
@@ -2384,7 +2462,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       await pressUntilSent(runtime, terminal, text);
     } else {
       const terminal = runtime.pty;
-      await typeIntoClaude(terminal, text, () => runtime.pty === terminal);
+      await submitToClaude(runtime, terminal, text);
     }
   };
 
@@ -2437,6 +2515,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
       if (tool === "claude" && readScreenPrompt(runtime.mirror.lines()) && !screenBusy(runtime.mirror.lines())) {
         throw new ApiError(409, "prompt_open");
       }
+      runtime.enterWatch = undefined;
       runtime.pty.write("\u001b");
       if (tool === "codex") {
         runtime.echo = undefined;
@@ -2558,6 +2637,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         runtime.mirror.resize(resize.cols, resize.rows);
         return;
       }
+      runtime.enterWatch = undefined;
       runtime.pty.write(data);
     });
     socket.onClose(() => runtime.sockets.delete(socket));

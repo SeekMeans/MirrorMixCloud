@@ -36,6 +36,26 @@ export function screenBusy(lines: string[]): boolean {
 }
 
 /**
+ * Whether this message is still sitting in Claude Code's input box. Only a "❯" right under the box's top rule counts:
+ * a message already sent is printed in the conversation with the same "❯", and a question's highlighted row has it too.
+ * A long paste is drawn as "[Pasted text #1 +12 lines]" instead of its words. Spaces and line ends are left out of
+ * the comparison: the box wraps at spaces, so "回复 OK 两个字母…" has only "回复 OK" on its first row.
+ */
+export function messageInBox(lines: string[], text: string): boolean {
+  const start = text.replace(/\s+/g, "").slice(0, 20);
+  if (!start) return false;
+  const rule = /^\s*[─━═]{8,}/;
+  for (let index = lines.length - 1; index > 0; index -= 1) {
+    const match = /^\s*❯\s?(.*)$/.exec(lines[index] ?? "");
+    if (!match || !rule.test(lines[index - 1] ?? "")) continue;
+    const end = lines.findIndex((line, at) => at > index && rule.test(line));
+    const draft = [match[1], ...lines.slice(index + 1, end < 0 ? undefined : end)].join("").replace(/\s+/g, "");
+    return draft.startsWith(start) || /^\[Pastedtext#\d+/.test(draft);
+  }
+  return false;
+}
+
+/**
  * The words in Claude Code's input box ("❯ 1"), or "" when it is empty. Only the bottom rows are looked at, so a
  * "❯" quoted higher up in the conversation does not count, and a numbered menu row is not taken for the box.
  */
